@@ -366,10 +366,9 @@ def parse_xlsx(path: Path) -> tuple[list[dict], list[str], str | None]:
                     out.append(_finish_sheet(idx, _clean(ws.title) or f"Sheet{idx}", cells, truncated))
             finally:
                 wb.close()
-            if not out: return [], [], "xlsx workbook has no sheets"
-            return out, [], None
-        except Exception as exc:
-            return [], [], _clean(f"xlsx parse error: {type(exc).__name__}")
+            if out: return out, [], None
+        except Exception:
+            pass
     out, missing_sheets, tot_chars = [], [], 0
     try:
         with zipfile.ZipFile(path, "r") as z:
