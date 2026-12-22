@@ -27,7 +27,7 @@ class PGConn:
         if sd and sd.startswith("/"):
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.sock.connect(os.path.join(sd, f".s.PGSQL.{port}"))
         else: self.sock = socket.create_connection((u.hostname or "127.0.0.1", port), timeout=15)
-        self.sock.settimeout(30); self._startup(user, pw, db)
+        self.sock.settimeout(60); self._startup(user, pw, db)
 
     def _recv(self, n: int) -> bytes:
         buf = bytearray()
@@ -94,7 +94,7 @@ class PGConn:
     def tx(self):
         self.execute("BEGIN")
         try: yield self; self.execute("COMMIT")
-        except Exception:
+        except BaseException:
             try: self.execute("ROLLBACK")
             except Exception: pass
             raise

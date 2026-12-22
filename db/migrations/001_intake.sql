@@ -19,9 +19,11 @@ CREATE TABLE IF NOT EXISTS raw.file (
   id bigserial PRIMARY KEY, import_id uuid NOT NULL REFERENCES raw.import(id) ON DELETE CASCADE,
   rel_path text NOT NULL, sha256 text NOT NULL REFERENCES raw.blob(sha256), size_bytes bigint NOT NULL CHECK (size_bytes >= 0),
   kind text NOT NULL, read_status text NOT NULL, file_mtime timestamptz, taken_at text,
-  place_status text NOT NULL DEFAULT 'absent' CHECK (place_status IN ('present','absent')),
+  place_status text NOT NULL DEFAULT 'absent' CHECK (place_status IN ('present','absent','unchecked')),
   extracted_text text, meta jsonb NOT NULL DEFAULT '{}'::jsonb, UNIQUE (import_id, rel_path)
 );
+ALTER TABLE raw.file DROP CONSTRAINT IF EXISTS file_place_status_check;
+ALTER TABLE raw.file ADD CONSTRAINT file_place_status_check CHECK (place_status IN ('present','absent','unchecked'));
 CREATE TABLE IF NOT EXISTS raw.sheet (
   id bigserial PRIMARY KEY, import_id uuid NOT NULL REFERENCES raw.import(id) ON DELETE CASCADE,
   file_id bigint NOT NULL REFERENCES raw.file(id) ON DELETE CASCADE, sheet_index int NOT NULL, sheet_name text NOT NULL, header_row_count int NOT NULL DEFAULT 1
@@ -42,8 +44,10 @@ CREATE TABLE IF NOT EXISTS raw.look_file (
 );
 CREATE TABLE IF NOT EXISTS raw.look_table (
   id bigserial PRIMARY KEY, import_id uuid NOT NULL REFERENCES raw.import(id) ON DELETE CASCADE, rel_path text NOT NULL,
-  sheet_name text NOT NULL, row_count int NOT NULL, header_row_count int NOT NULL, columns jsonb NOT NULL, likely_keys jsonb NOT NULL
+  sheet_name text NOT NULL, row_count int NOT NULL, header_row_count int NOT NULL, columns jsonb NOT NULL, likely_keys jsonb NOT NULL,
+  truncated boolean NOT NULL DEFAULT false
 );
+ALTER TABLE raw.look_table ADD COLUMN IF NOT EXISTS truncated boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS raw.look_finding (
   id bigserial PRIMARY KEY, import_id uuid NOT NULL REFERENCES raw.import(id) ON DELETE CASCADE,
   kind text NOT NULL, is_guess boolean NOT NULL DEFAULT false, summary text NOT NULL, detail jsonb NOT NULL DEFAULT '{}'::jsonb
@@ -53,7 +57,7 @@ CREATE OR REPLACE VIEW raw.v_look_imports WITH (security_invoker = true) AS
 SELECT i.id, i.source, i.imported_at, i.actor, i.purpose, i.state, i.committed_at, (SELECT count(*) FROM raw.look_file f WHERE f.import_id = i.id) AS file_count FROM raw.import i;
 CREATE OR REPLACE VIEW raw.v_committed_imports WITH (security_invoker = true) AS SELECT * FROM raw.v_look_imports WHERE state = 'committed';
 CREATE OR REPLACE VIEW raw.v_look_files WITH (security_invoker = true) AS SELECT import_id, rel_path, sha256, size_bytes, kind, read_status, file_mtime, taken_at, place_status FROM raw.look_file;
-CREATE OR REPLACE VIEW raw.v_look_tables WITH (security_invoker = true) AS SELECT import_id, rel_path, sheet_name, row_count, header_row_count, columns, likely_keys FROM raw.look_table;
+CREATE OR REPLACE VIEW raw.v_look_tables WITH (security_invoker = true) AS SELECT import_id, rel_path, sheet_name, row_count, header_row_count, columns, likely_keys, truncated FROM raw.look_table;
 CREATE OR REPLACE VIEW raw.v_look_findings WITH (security_invoker = true) AS SELECT id, import_id, kind, is_guess, summary, detail FROM raw.look_finding;
 
 CREATE OR REPLACE FUNCTION raw.open_import(p_source text, p_actor text, p_purpose text DEFAULT 'unknown')
@@ -81,6 +85,8 @@ END $$;
 CREATE OR REPLACE FUNCTION raw.add_sheet_cells(p_import_id uuid, p_file_id bigint, p_idx int, p_name text, p_hdr int, p_cells jsonb)
 RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$
 DECLARE v_sid bigint; BEGIN
+  IF NOT EXISTS (SELECT 1 FROM raw.import WHERE id = p_import_id AND state = 'open') THEN RAISE EXCEPTION 'import_not_open' USING ERRCODE = 'P0002'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM raw.file WHERE id = p_file_id AND import_id = p_import_id) THEN RAISE EXCEPTION 'file_not_in_import' USING ERRCODE = 'P0002'; END IF;
   INSERT INTO raw.sheet(import_id,file_id,sheet_index,sheet_name,header_row_count) VALUES (p_import_id,p_file_id,p_idx,p_name,p_hdr) RETURNING id INTO v_sid;
   INSERT INTO raw.cell(import_id,sheet_id,row_num,col_num,col_ref,raw_value,formula,is_formula,is_merged,merge_range,is_header)
   SELECT p_import_id,v_sid,x.r,x.c,x.ref,x.v,x.f,COALESCE(x.isf,false),COALESCE(x.ism,false),x.mr,COALESCE(x.ish,false)
@@ -91,6 +97,8 @@ END $$;
 CREATE OR REPLACE FUNCTION raw.add_messages(p_import_id uuid, p_file_id bigint, p_msgs jsonb)
 RETURNS int LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$
 DECLARE v_n int; BEGIN
+  IF NOT EXISTS (SELECT 1 FROM raw.import WHERE id = p_import_id AND state = 'open') THEN RAISE EXCEPTION 'import_not_open' USING ERRCODE = 'P0002'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM raw.file WHERE id = p_file_id AND import_id = p_import_id) THEN RAISE EXCEPTION 'file_not_in_import' USING ERRCODE = 'P0002'; END IF;
   INSERT INTO raw.chat_message(import_id,file_id,seq,sent_at_text,sender,body)
   SELECT p_import_id,p_file_id,x.seq,x.t,x.s,x.b FROM jsonb_to_recordset(p_msgs) AS x(seq int,t text,s text,b text);
   GET DIAGNOSTICS v_n = ROW_COUNT; RETURN v_n;
@@ -98,13 +106,21 @@ END $$;
 
 CREATE OR REPLACE FUNCTION raw.save_look(p_import_id uuid, p_tables jsonb, p_findings jsonb)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$ BEGIN
-  INSERT INTO raw.look_table(import_id,rel_path,sheet_name,row_count,header_row_count,columns,likely_keys)
-  SELECT p_import_id,x.rel_path,x.sheet_name,x.row_count,x.header_row_count,x.columns,x.likely_keys
-  FROM jsonb_to_recordset(p_tables) AS x(rel_path text,sheet_name text,row_count int,header_row_count int,columns jsonb,likely_keys jsonb);
+  IF NOT EXISTS (SELECT 1 FROM raw.import WHERE id = p_import_id AND state = 'open') THEN RAISE EXCEPTION 'import_not_open' USING ERRCODE = 'P0002'; END IF;
+  INSERT INTO raw.look_table(import_id,rel_path,sheet_name,row_count,header_row_count,columns,likely_keys,truncated)
+  SELECT p_import_id,x.rel_path,x.sheet_name,x.row_count,x.header_row_count,x.columns,x.likely_keys,COALESCE(x.truncated,false)
+  FROM jsonb_to_recordset(p_tables) AS x(rel_path text,sheet_name text,row_count int,header_row_count int,columns jsonb,likely_keys jsonb,truncated boolean);
   INSERT INTO raw.look_finding(import_id,kind,is_guess,summary,detail)
   SELECT p_import_id,x.kind,COALESCE(x.is_guess,false),x.summary,COALESCE(x.detail,'{}'::jsonb)
   FROM jsonb_to_recordset(p_findings) AS x(kind text,is_guess boolean,summary text,detail jsonb);
 END $$;
+
+CREATE OR REPLACE FUNCTION raw.orphan_blobs(p_shas jsonb)
+RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$
+  SELECT COALESCE(jsonb_agg(s), '[]'::jsonb)
+  FROM jsonb_array_elements_text(COALESCE(p_shas, '[]'::jsonb)) AS s
+  WHERE NOT EXISTS (SELECT 1 FROM raw.blob b WHERE b.sha256 = s);
+$$;
 
 CREATE OR REPLACE FUNCTION raw.confirm_import(p_import_id uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$ BEGIN
@@ -142,5 +158,5 @@ GRANT SELECT ON raw.import,raw.look_file,raw.look_table,raw.look_finding,
   raw.v_look_imports,raw.v_committed_imports,raw.v_look_files,raw.v_look_tables,raw.v_look_findings TO studio_look_reader;
 GRANT EXECUTE ON FUNCTION raw.open_import(text,text,text), raw.add_file(uuid,text,text,bigint,text,text,timestamptz,text,text,text,jsonb),
   raw.add_sheet_cells(uuid,bigint,int,text,int,jsonb), raw.add_messages(uuid,bigint,jsonb), raw.save_look(uuid,jsonb,jsonb),
-  raw.confirm_import(uuid), raw.abort_import(uuid), raw.destroy_import(uuid) TO studio_intake_writer;
+  raw.orphan_blobs(jsonb), raw.confirm_import(uuid), raw.abort_import(uuid), raw.destroy_import(uuid) TO studio_intake_writer;
 COMMIT;
