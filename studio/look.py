@@ -1,20 +1,43 @@
-import html, json, re
+import hashlib, html, json, re
 from collections import Counter, defaultdict
 from studio.parse import _parse_range
 
 _PHONE, _MONEY = re.compile(r"^01[016789][-\s]?\d{3,4}[-\s]?\d{4}$"), re.compile(r"^[₩￦]?\s*-?\d{1,3}(?:,\d{3})*(?:\s*원)?$|^-?\d+\s*원$")
 _NUM, _DATE = re.compile(r"^-?\d+(?:\.\d+)?$"), re.compile(r"^\d{4}[-./]\d{1,2}[-./]\d{1,2}")
 _FIND_ORDER = {"contradiction": 0, "not_read": 1, "safety_skip": 2, "duplicate_row": 3, "duplicate_file": 4, "empty": 5, "similar_row": 6}
+MAX_CONTRADICTIONS, MAX_DUP_ROWS, MAX_EMPTY_COLS, CLIP_LEN = 200, 200, 200, 200
+
+def _clip(s: str, n: int = CLIP_LEN) -> str: return s if len(s) <= n else s[:n] + "…"
 
 def _kind(v: str, isf: bool) -> str:
     if isf: return "formula"
+    if len(v) > 64: return "text"
     s = v.strip()
     return "phone" if _PHONE.match(s) else "money" if _MONEY.match(s) else "date" if _DATE.match(s) else "number" if _NUM.match(s) else "text"
 
 def _norm(v: str, k: str = "text") -> str:
     s = re.sub(r"\s+", " ", v.strip())
-    if k == "phone" or _PHONE.match(s): return re.sub(r"[-\s]", "", s)
-    return re.sub(r"[₩￦원,\s]", "", s) if (k in ("money", "number") or _MONEY.match(s)) else s.lower()
+    if k == "phone" or (len(s) <= 20 and _PHONE.match(s)): return re.sub(r"[-\s]", "", s)
+    return re.sub(r"[₩￦원,\s]", "", s) if (k in ("money", "number") or (len(s) <= 32 and _MONEY.match(s))) else s.lower()
+
+def _norm_key(v: str, k: str, cache: dict[tuple[str, str], str]) -> str:
+    if len(v) <= 256: return _norm(v, k)
+    ck = (k, v)
+    if (hit := cache.get(ck)) is not None: return hit
+    if len(cache) > 4096: cache.clear()
+    h = "__h:" + hashlib.sha256(_norm(v, k).encode("utf-8", "replace")).hexdigest()
+    cache[ck] = h
+    return h
+
+def _row_sig_and_disp(v: str, cache: dict[str, tuple[str, str]]) -> tuple[str, str]:
+    if len(v) <= 256:
+        s = v.strip(); return s, _clip(s)
+    if (hit := cache.get(v)) is not None: return hit
+    if len(cache) > 4096: cache.clear()
+    s = v.strip()
+    pair = ("__r:" + hashlib.sha256(s.encode("utf-8", "replace")).hexdigest(), _clip(s))
+    cache[v] = pair
+    return pair
 
 def _build_col_names(by_r: dict[int, dict[int, dict]], h_rows: list[int], used_cols: list[int]) -> list[str]:
     merged_hdr: dict[tuple[int, int], str] = {}
@@ -22,7 +45,7 @@ def _build_col_names(by_r: dict[int, dict[int, dict]], h_rows: list[int], used_c
     for r in h_rows:
         non_empty_vals, full_span, has_merge = set(), False, False
         for ci, cell in by_r[r].items():
-            v = str(cell.get("v", "")).strip() if cell.get("v") not in (None, "") else ""
+            v = _clip(str(cell.get("v", "")).strip(), 120) if cell.get("v") not in (None, "") else ""
             if v: non_empty_vals.add(v)
             if v and cell.get("mr") and (box := _parse_range(cell["mr"])):
                 has_merge = True
@@ -39,7 +62,7 @@ def _build_col_names(by_r: dict[int, dict[int, dict]], h_rows: list[int], used_c
         parts: list[str] = []
         for r in active_h:
             v = ""
-            if ci in by_r[r] and by_r[r][ci].get("v") not in (None, ""): v = str(by_r[r][ci]["v"]).strip()
+            if ci in by_r[r] and by_r[r][ci].get("v") not in (None, ""): v = _clip(str(by_r[r][ci]["v"]).strip(), 120)
             elif (r, ci) in merged_hdr: v = merged_hdr[(r, ci)]
             if v and (not parts or parts[-1] != v): parts.append(v)
         raw_names.append(" / ".join(parts) or f"col_{ci}")
@@ -48,95 +71,200 @@ def _build_col_names(by_r: dict[int, dict[int, dict]], h_rows: list[int], used_c
 
 def analyze_import(parsed_files: list[dict], safety_notes: list[dict]) -> tuple[list[dict], list[dict]]:
     tables, findings, sha_paths, grids = [], list(safety_notes), defaultdict(list), []
+    ncache: dict[tuple[str, str], str] = {}
+    rcache: dict[str, tuple[str, str]] = {}
+    dup_emitted, dup_omitted = 0, 0
+    empty_col_emitted, empty_col_omitted = 0, 0
     for pf in parsed_files:
         sha_paths[pf["sha256"]].append(pf["rel_path"])
         if pf["read_status"] != "read":
-            label = "일부만 읽음(상한 초과, 나머지 미읽음)" if pf["read_status"] == "partially read" else f"읽지 않음 ({pf['read_status']})"
+            if pf["read_status"] == "partially read":
+                label = "일부만 읽음(누락 시트/상한 초과, 나머지 미읽음)" if pf.get("meta", {}).get("missing_sheets") else "일부만 읽음(상한 초과, 나머지 미읽음)"
+            else:
+                label = f"읽지 않음 ({pf['read_status']})"
             findings.append({"kind": "not_read", "is_guess": False, "summary": f"{label}: {pf['rel_path']}",
                              "detail": {"file": pf["rel_path"], "kind": pf["kind"], "status": pf["read_status"], "meta": pf["meta"]}})
         for sh in pf["sheets"]:
-            by_r: dict[int, dict[int, dict]] = defaultdict(dict)
-            used_set: set[int] = set()
-            for c in sh["cells"]: by_r[c["r"]][c["c"]] = c; used_set.add(c["c"])
-            used_cols, rows = sorted(used_set), sorted(by_r)
-            h_rows, d_rows = rows[:sh["hdr"]], rows[sh["hdr"]:]
-            if not d_rows or not used_cols:
-                findings.append({"kind": "empty", "is_guess": False, "summary": f"빈 표: {pf['rel_path']} / {sh['name']}", "detail": {"file": pf["rel_path"], "sheet": sh["name"]}}); continue
-            cols = _build_col_names(by_r, h_rows, used_cols)
-            cinfo, lkeys, lkey_idxs = [], [], []
-            for pos, (ci, cn) in enumerate(zip(used_cols, cols)):
-                vals = [(r, by_r[r][ci]) for r in d_rows if ci in by_r[r] and by_r[r][ci].get("v") not in (None, "")]
-                if not vals:
-                    cinfo.append({"name": cn, "filled": 0.0, "kind": "empty"})
-                    findings.append({"kind": "empty", "is_guess": False, "summary": f"빈 열: {pf['rel_path']} / {sh['name']} / {cn}", "detail": {"file": pf["rel_path"], "sheet": sh["name"], "column": cn}}); continue
-                ks = {_kind(str(c["v"]), c["isf"]) for _, c in vals}; kg = next(iter(ks)) if len(ks) == 1 else "mixed"
-                ns = [_norm(str(c["v"]), kg) for _, c in vals]; uniq, filled = len(set(ns)) / len(ns), round(len(vals) / len(d_rows), 2)
-                cinfo.append({"name": cn, "filled": filled, "kind": kg, "unique": round(uniq, 2)})
-                if filled >= 0.7 and uniq >= 0.6 and kg in ("text", "phone") and len(set(ns)) >= 2:
-                    lkeys.append(cn); lkey_idxs.append(pos)
-            tables.append({"rel_path": pf["rel_path"], "sheet_name": sh["name"], "row_count": len(d_rows), "header_row_count": sh["hdr"],
-                           "columns": cinfo, "likely_keys": lkeys, "truncated": bool(sh.get("truncated", False))})
-            seen, recs = {}, []
-            for r in d_rows:
-                vals = tuple(str(by_r[r][ci]["v"]).strip() if ci in by_r[r] and by_r[r][ci].get("v") is not None else "" for ci in used_cols)
-                if any(vals):
-                    if vals in seen:
-                        findings.append({"kind": "duplicate_row", "is_guess": False, "summary": f"중복 행: {pf['rel_path']} / {sh['name']} ({seen[vals]}행, {r}행)", "detail": {"file": pf["rel_path"], "sheet": sh["name"], "rows": [seen[vals], r]}})
-                    else: seen[vals] = r
-                    recs.append((r, vals))
-            grids.append({"file": pf["rel_path"], "sheet": sh["name"], "cols": cols, "col_pos": {cn: i for i, cn in enumerate(cols)}, "keys": lkeys, "key_idxs": lkey_idxs, "rows": recs})
+            try:
+                by_r: dict[int, dict[int, dict]] = defaultdict(dict)
+                used_set: set[int] = set()
+                for c in sh["cells"]: by_r[c["r"]][c["c"]] = c; used_set.add(c["c"])
+                used_cols, rows = sorted(used_set), sorted(by_r)
+                h_rows, d_rows = rows[:sh["hdr"]], rows[sh["hdr"]:]
+                if not d_rows or not used_cols:
+                    if not sh.get("truncated"):
+                        findings.append({"kind": "empty", "is_guess": bool(sh["hdr"] > 1 and rows),
+                                         "summary": f"빈 표: {pf['rel_path']} / {sh['name']}",
+                                         "detail": {"file": pf["rel_path"], "sheet": sh["name"]}})
+                    continue
+                cols = _build_col_names(by_r, h_rows, used_cols)
+                cinfo, lkeys, lkey_idxs = [], [], []
+                for pos, (ci, cn) in enumerate(zip(used_cols, cols)):
+                    vals = [(r, by_r[r][ci]) for r in d_rows if ci in by_r[r] and by_r[r][ci].get("v") not in (None, "")]
+                    if not vals:
+                        cinfo.append({"name": cn, "filled": 0.0, "kind": "empty"})
+                        if empty_col_emitted < MAX_EMPTY_COLS:
+                            findings.append({"kind": "empty", "is_guess": False, "summary": f"빈 열: {pf['rel_path']} / {sh['name']} / {cn}", "detail": {"file": pf["rel_path"], "sheet": sh["name"], "column": cn}})
+                            empty_col_emitted += 1
+                        else: empty_col_omitted += 1
+                        continue
+                    ks = {_kind(str(c["v"]), c["isf"]) for _, c in vals}; kg = next(iter(ks)) if len(ks) == 1 else "mixed"
+                    ns = [_norm_key(str(c["v"]), kg, ncache) for _, c in vals]
+                    uniq_n = len(set(ns)); uniq, filled = uniq_n / len(ns), round(len(vals) / len(d_rows), 2)
+                    cinfo.append({"name": cn, "filled": filled, "kind": kg, "unique": round(uniq, 2)})
+                    max_vlen = max(len(str(c["v"])) for _, c in vals)
+                    if filled >= 0.7 and uniq >= 0.6 and kg in ("text", "phone") and uniq_n >= 2 and max_vlen <= 200:
+                        lkeys.append(cn); lkey_idxs.append(pos)
+                tables.append({"rel_path": pf["rel_path"], "sheet_name": sh["name"], "row_count": len(d_rows), "header_row_count": sh["hdr"],
+                               "columns": cinfo, "likely_keys": lkeys, "truncated": bool(sh.get("truncated", False))})
+                dup_groups: dict[tuple, list] = {}
+                recs = []
+                for r in d_rows:
+                    raw_row = []
+                    sig_row = []
+                    has_any = False
+                    for ci in used_cols:
+                        cell = by_r[r].get(ci)
+                        if cell is not None and cell.get("v") is not None:
+                            sv = str(cell["v"])
+                            kv, disp = _row_sig_and_disp(sv, rcache)
+                            if kv: has_any = True
+                            nk = _norm_key(sv, "text", ncache) if kv else ""
+                            raw_row.append((nk, disp))
+                            sig_row.append((kv, _row_sig_and_disp(str(cell["f"]), rcache)[0] if cell.get("isf") and cell.get("f") else ""))
+                        else:
+                            raw_row.append(("", ""))
+                            sig_row.append(("", ""))
+                    if has_any:
+                        sig_t = tuple(sig_row)
+                        if sig_t in dup_groups:
+                            grp = dup_groups[sig_t]; grp[1] += 1
+                            if len(grp[2]) < 5: grp[2].append(r)
+                        else:
+                            dup_groups[sig_t] = [r, 1, [r]]
+                        recs.append((r, raw_row))
+                for first_r, cnt, rlist in dup_groups.values():
+                    if cnt > 1:
+                        if dup_emitted < MAX_DUP_ROWS:
+                            more = f" 외 {cnt - len(rlist)}행" if cnt > len(rlist) else ""
+                            rtxt = ", ".join(f"{x}행" for x in rlist)
+                            findings.append({"kind": "duplicate_row", "is_guess": False, "summary": f"중복 행: {pf['rel_path']} / {sh['name']} ({rtxt}{more})",
+                                             "detail": {"file": pf["rel_path"], "sheet": sh["name"], "rows": rlist, "count": cnt}})
+                            dup_emitted += 1
+                        else: dup_omitted += 1
+                grids.append({"file": pf["rel_path"], "sheet": sh["name"], "cols": cols, "col_pos": {cn: i for i, cn in enumerate(cols)}, "keys": lkeys, "key_idxs": lkey_idxs, "rows": recs})
+            except Exception as exc:
+                findings.append({"kind": "not_read", "is_guess": False, "summary": f"분석 실패 건너뜀: {pf['rel_path']} / {sh.get('name', '')}",
+                                 "detail": {"file": pf["rel_path"], "sheet": sh.get("name", ""), "error": f"{type(exc).__name__}: {exc}"}})
     for sha, ps in sha_paths.items():
         if len(ps) > 1: findings.append({"kind": "duplicate_file", "is_guess": False, "summary": f"내용이 같은 파일: {', '.join(ps)}", "detail": {"files": ps, "sha256": sha}})
+
+    contra_emitted, contra_omitted = 0, 0
+    def _add_contra(kc: str, kval: str, col: str, l_info: dict, r_info: dict, extra: int = 0):
+        nonlocal contra_emitted, contra_omitted
+        if contra_emitted < MAX_CONTRADICTIONS:
+            suffix = f" 외 {extra}건" if extra > 0 else ""
+            findings.append({"kind": "contradiction", "is_guess": True,
+                             "summary": f"값 충돌(추정, {kc}={kval}, {col}): {l_info['file']} {l_info['row']}행({l_info['value']}) vs {r_info['file']} {r_info['row']}행({r_info['value']}){suffix}",
+                             "detail": {"key": kc, "key_value": kval, "column": col, "left": l_info, "right": r_info, **({"extra_pairs": extra} if extra > 0 else {})}})
+            contra_emitted += 1
+        else:
+            contra_omitted += 1
+
+    def _index_by_key(tbl: dict, kidx: int, col_idxs: list[int]) -> dict[str, dict]:
+        idx: dict[str, dict] = {}
+        for rn, row in tbl["rows"]:
+            nk, dk = row[kidx]
+            if not nk: continue
+            entry = idx.get(nk)
+            if entry is None:
+                entry = {"count": 0, "first_row": rn, "disp": dk, "cols": {ci: [] for ci in col_idxs}}
+                idx[nk] = entry
+            entry["count"] += 1
+            for ci in col_idxs:
+                nv, dv = row[ci]
+                if not nv: continue
+                vals = entry["cols"][ci]
+                if len(vals) < 2 and all(x[0] != nv for x in vals):
+                    vals.append((nv, rn, dv))
+        return idx
+
     for i, t1 in enumerate(grids):
         if t1["key_idxs"]:
-            ki, kc, sk = t1["key_idxs"][0], t1["keys"][0], {}
-            for r1, vals1 in t1["rows"]:
-                v = vals1[ki]
-                if not v: continue
-                nv = _norm(v)
-                if nv in sk:
-                    pr, pvals = sk[nv]
-                    for idx, col in enumerate(t1["cols"]):
-                        if idx == ki: continue
-                        a, b = pvals[idx], vals1[idx]
-                        if a and b and _norm(a) != _norm(b):
-                            findings.append({"kind": "contradiction", "is_guess": True, "summary": f"값 충돌(추정, {kc}={v}, {col}): {t1['file']} {pr}행({a}) vs {t1['file']} {r1}행({b})",
-                                             "detail": {"key": kc, "key_value": v, "column": col, "left": {"file": t1["file"], "sheet": t1["sheet"], "row": pr, "value": a}, "right": {"file": t1["file"], "sheet": t1["sheet"], "row": r1, "value": b}}})
-                else: sk[nv] = (r1, vals1)
+            ki, kc = t1["key_idxs"][0], t1["keys"][0]
+            other_cols = [ci for ci in range(len(t1["cols"])) if ci != ki]
+            idx_self = _index_by_key(t1, ki, other_cols)
+            for entry in idx_self.values():
+                if entry["count"] < 2: continue
+                for ci in other_cols:
+                    vals = entry["cols"][ci]
+                    if len(vals) >= 2:
+                        (_, r1, v1), (_, r2, v2) = vals[0], vals[1]
+                        _add_contra(kc, entry["disp"], t1["cols"][ci],
+                                    {"file": t1["file"], "sheet": t1["sheet"], "row": r1, "value": v1},
+                                    {"file": t1["file"], "sheet": t1["sheet"], "row": r2, "value": v2},
+                                    extra=max(0, entry["count"] - 2))
         for t2 in grids[i + 1:]:
-            scols = [c for c in t1["cols"] if c in t2["col_pos"]]
-            jkeys = [k for k in t1["keys"] if k in t2["col_pos"]] or [k for k in t2["keys"] if k in t1["col_pos"]]
-            if not jkeys: continue
-            kc, k1, k2 = jkeys[0], t1["col_pos"][jkeys[0]], t2["col_pos"][jkeys[0]]
-            idx1 = defaultdict(list)
-            for r1, vals1 in t1["rows"]:
-                if vals1[k1]: idx1[_norm(vals1[k1])].append((r1, vals1))
-            sim_pairs = []
-            for r2, vals2 in t2["rows"]:
-                v2 = vals2[k2]
-                for r1, vals1 in idx1.get(_norm(v2), []) if v2 else []:
-                    sim_pairs.append({"value": v2, "left_row": r1, "right_row": r2})
-                    for col in scols:
-                        if col == kc: continue
-                        a, b = vals1[t1["col_pos"][col]], vals2[t2["col_pos"][col]]
-                        if a and b and _norm(a) != _norm(b):
-                            findings.append({"kind": "contradiction", "is_guess": True, "summary": f"값 충돌(추정, {kc}={v2}, {col}): {t1['file']} {r1}행({a}) vs {t2['file']} {r2}행({b})",
-                                             "detail": {"key": kc, "key_value": v2, "column": col, "left": {"file": t1["file"], "sheet": t1["sheet"], "row": r1, "value": a}, "right": {"file": t2["file"], "sheet": t2["sheet"], "row": r2, "value": b}}})
-            if sim_pairs:
-                sample = ", ".join(f"{p['value']} {p['left_row']}행↔{p['right_row']}행" for p in sim_pairs[:3])
-                more = f" 외 {len(sim_pairs) - 3}건" if len(sim_pairs) > 3 else ""
-                findings.append({"kind": "similar_row", "is_guess": True,
-                                 "summary": f"비슷한 행(추정, {kc} 기준 {len(sim_pairs)}건): {t1['file']} ↔ {t2['file']} ({sample}{more})",
-                                 "detail": {"key": kc, "count": len(sim_pairs), "left": {"file": t1["file"], "sheet": t1["sheet"]}, "right": {"file": t2["file"], "sheet": t2["sheet"]}, "samples": sim_pairs[:10]}})
+            try:
+                scols = [c for c in t1["cols"] if c in t2["col_pos"]]
+                jkeys = [k for k in t1["keys"] if k in t2["col_pos"]] or [k for k in t2["keys"] if k in t1["col_pos"]]
+                if not jkeys: continue
+                kc, k1, k2 = jkeys[0], t1["col_pos"][jkeys[0]], t2["col_pos"][jkeys[0]]
+                cmp_cols = [(col, t1["col_pos"][col], t2["col_pos"][col]) for col in scols if col != kc]
+                idx1 = _index_by_key(t1, k1, [c1 for _, c1, _ in cmp_cols])
+                idx2 = _index_by_key(t2, k2, [c2 for _, _, c2 in cmp_cols])
+                sim_count, sim_samples = 0, []
+                for nk, e2 in idx2.items():
+                    e1 = idx1.get(nk)
+                    if e1 is None: continue
+                    pairs = e1["count"] * e2["count"]
+                    sim_count += pairs
+                    if len(sim_samples) < 10:
+                        sim_samples.append({"value": e2["disp"], "left_row": e1["first_row"], "right_row": e2["first_row"]})
+                    for col, c1, c2 in cmp_cols:
+                        v1s, v2s = e1["cols"][c1], e2["cols"][c2]
+                        if not v1s or not v2s: continue
+                        diff = next(((a, b) for a in v1s for b in v2s if a[0] != b[0]), None)
+                        if diff is not None:
+                            (_, r1, v1), (_, r2, v2) = diff
+                            _add_contra(kc, e2["disp"], col,
+                                        {"file": t1["file"], "sheet": t1["sheet"], "row": r1, "value": v1},
+                                        {"file": t2["file"], "sheet": t2["sheet"], "row": r2, "value": v2},
+                                        extra=max(0, pairs - 1))
+                if sim_count:
+                    sample = ", ".join(f"{p['value']} {p['left_row']}행↔{p['right_row']}행" for p in sim_samples[:3])
+                    more = f" 외 {sim_count - min(3, len(sim_samples))}건" if sim_count > min(3, len(sim_samples)) else ""
+                    findings.append({"kind": "similar_row", "is_guess": True,
+                                     "summary": f"비슷한 행(추정, {kc} 기준 {sim_count}건): {t1['file']} ↔ {t2['file']} ({sample}{more})",
+                                     "detail": {"key": kc, "count": sim_count, "left": {"file": t1["file"], "sheet": t1["sheet"]}, "right": {"file": t2["file"], "sheet": t2["sheet"]}, "samples": sim_samples}})
+            except Exception as exc:
+                findings.append({"kind": "not_read", "is_guess": False, "summary": f"교차 분석 실패 건너뜀: {t1['file']} ↔ {t2['file']}",
+                                 "detail": {"left": t1["file"], "right": t2["file"], "error": f"{type(exc).__name__}: {exc}"}})
+
+    if contra_omitted:
+        findings.append({"kind": "contradiction", "is_guess": True, "summary": f"값 충돌 추가 {contra_omitted}건 생략(상한 {MAX_CONTRADICTIONS}건 초과)", "detail": {"omitted": contra_omitted, "limit": MAX_CONTRADICTIONS}})
+    if dup_omitted:
+        findings.append({"kind": "duplicate_row", "is_guess": False, "summary": f"중복 행 추가 {dup_omitted}건 생략(상한 {MAX_DUP_ROWS}건 초과)", "detail": {"omitted": dup_omitted, "limit": MAX_DUP_ROWS}})
+    if empty_col_omitted:
+        findings.append({"kind": "empty", "is_guess": False, "summary": f"빈 열 추가 {empty_col_omitted}건 생략(상한 {MAX_EMPTY_COLS}건 초과)", "detail": {"omitted": empty_col_omitted, "limit": MAX_EMPTY_COLS}})
     findings.sort(key=lambda f: _FIND_ORDER.get(f["kind"], 99))
     return tables, findings
 
 def ask_import(conn, import_id: str, question: str, max_chars: int = 16000) -> dict:
     toks, cands = [t.lower() for t in re.findall(r"[0-9A-Za-z가-힣]{2,}", question)], []
-    for rel, sh, rn, txt in conn.query("SELECT f.rel_path, s.sheet_name, c.row_num, string_agg(COALESCE(c.raw_value,''), ' | ' ORDER BY c.col_num) FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1 GROUP BY f.rel_path, s.sheet_name, c.row_num ORDER BY f.rel_path, s.sheet_name, c.row_num", [import_id]):
-        cands.append((sum(2 for t in toks if t in (txt or "").lower()) + sum(1 for t in toks if t in rel.lower()), {"file": rel, "sheet": sh, "row": rn, "text": txt}))
+    cell_sql = (
+        "SELECT f.rel_path, s.sheet_name, c.row_num, string_agg("
+        "CASE WHEN c.is_formula AND c.formula IS NOT NULL AND COALESCE(c.raw_value,'') <> '' AND c.raw_value <> c.formula "
+        "THEN c.raw_value || ' (' || c.formula || ')' ELSE COALESCE(c.raw_value, c.formula, '') END, "
+        "' | ' ORDER BY c.col_num) "
+        "FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id "
+        "WHERE c.import_id=$1 GROUP BY f.rel_path, s.sheet_name, c.row_num ORDER BY f.rel_path, s.sheet_name, c.row_num"
+    )
+    for rel, sh, rn, txt in conn.query(cell_sql, [import_id]):
+        t = (txt or "")[:2000]
+        cands.append((sum(2 for tk in toks if tk in t.lower()) + sum(1 for tk in toks if tk in rel.lower()), {"file": rel, "sheet": sh, "row": rn, "text": t}))
     for rel, seq, tm, snd, body in conn.query("SELECT f.rel_path, m.seq, m.sent_at_text, m.sender, m.body FROM raw.chat_message m JOIN raw.file f ON f.id=m.file_id WHERE m.import_id=$1 ORDER BY f.rel_path, m.seq", [import_id]):
-        txt = f"[{tm}] {snd}: {body}"; cands.append((sum(2 for t in toks if t in txt.lower()), {"file": rel, "sheet": "chat", "row": seq, "text": txt}))
+        txt = f"[{tm}] {snd}: {body}"[:2000]; cands.append((sum(2 for t in toks if t in txt.lower()), {"file": rel, "sheet": "chat", "row": seq, "text": txt}))
     for rel, kind, ext_txt in conn.query("SELECT rel_path, kind, extracted_text FROM raw.file WHERE import_id=$1 AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
         for lno, ln in enumerate(ext_txt.splitlines(), 1):
             s = ln.strip()

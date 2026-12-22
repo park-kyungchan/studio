@@ -2,11 +2,12 @@ import argparse, fcntl, json, os, shutil, signal, uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from studio.db import connect
+from studio.db import PGError, connect
 from studio.look import analyze_import, ask_import, render_look_html
-from studio.parse import parse_any_file, sha256_file, walk_safe_folder
+from studio.parse import _clean, parse_any_file, safe_os_text, sha256_file, walk_safe_folder
 
 MIGRATION = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql"
+_STORE_ID_FILE = ".store-identity"
 _env = lambda k: os.environ.get(k, "").strip() or (_ for _ in ()).throw(SystemExit(f"{k} is required"))
 _bpath = lambda root, sha: root / sha[:2] / sha
 init_schema = lambda conn: conn.exec_script(MIGRATION.read_text(encoding="utf-8"))
@@ -30,7 +31,50 @@ def _files_lock(root: Path):
         try: yield
         finally: fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
+def _disk_blob_shas(root: Path) -> list[str]:
+    if not root.is_dir(): return []
+    return [p.name for sub in root.iterdir() if sub.is_dir() and len(sub.name) == 2 and all(c in "0123456789abcdef" for c in sub.name)
+            for p in sub.iterdir() if p.is_file() and len(p.name) == 64]
+
+def _write_store_identity(root: Path, store_id: str, generation: int):
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = root / f"{_STORE_ID_FILE}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+    tmp.write_text(json.dumps({"store_id": store_id, "generation": generation}), encoding="utf-8")
+    os.replace(tmp, root / _STORE_ID_FILE)
+
+def _verify_store(conn, root: Path, allow_bind: bool) -> tuple[str, int]:
+    row = conn.one("SELECT store_id::text, generation FROM raw.store_identity()")
+    if not row or not row[0]: raise RuntimeError("cannot verify database store identity")
+    db_id, db_gen = str(row[0]), int(row[1])
+    id_file = root / _STORE_ID_FILE
+    if id_file.exists():
+        try:
+            data = json.loads(id_file.read_text(encoding="utf-8"))
+            file_id, file_gen = str(data["store_id"]), int(data["generation"])
+        except Exception as exc:
+            raise RuntimeError(f"corrupt STUDIO_FILES store identity: {exc}") from exc
+        if file_id != db_id:
+            raise RuntimeError("STUDIO_FILES belongs to a different database (store_id mismatch)")
+        if db_gen < file_gen:
+            raise RuntimeError(f"database state is older than STUDIO_FILES (generation {db_gen} < {file_gen}); refusing to modify blobs")
+        return db_id, max(db_gen, file_gen)
+    disk_shas = _disk_blob_shas(root)
+    if disk_shas:
+        if not allow_bind:
+            raise RuntimeError("STUDIO_FILES contains blobs without a store identity; refusing to reap")
+        orphans = conn.one("SELECT raw.orphan_blobs($1::jsonb)", [disk_shas])[0] or []
+        if orphans:
+            raise RuntimeError("STUDIO_FILES contains blobs unknown to this database; refusing to adopt")
+    if allow_bind:
+        _write_store_identity(root, db_id, db_gen)
+    return db_id, db_gen
+
+def _sync_store_identity(conn, root: Path):
+    db_id, gen = _verify_store(conn, root, allow_bind=True)
+    _write_store_identity(root, db_id, gen)
+
 def _reap_orphans(conn, root: Path):
+    _verify_store(conn, root, allow_bind=False)
     stg = root / ".staging"
     if stg.is_dir():
         for child in list(stg.iterdir()):
@@ -39,8 +83,7 @@ def _reap_orphans(conn, root: Path):
                 shutil.rmtree(child, ignore_errors=True)
         try: stg.rmdir()
         except OSError: pass
-    disk_shas = [p.name for sub in root.iterdir() if sub.is_dir() and len(sub.name) == 2 and all(c in "0123456789abcdef" for c in sub.name)
-                 for p in sub.iterdir() if p.is_file() and len(p.name) == 64] if root.is_dir() else []
+    disk_shas = _disk_blob_shas(root)
     if disk_shas:
         orphans = conn.one("SELECT raw.orphan_blobs($1::jsonb)", [disk_shas])[0] or []
         for sha in orphans: _unlink_blob(root, sha)
@@ -60,41 +103,50 @@ def cmd_intake(a) -> int:
     for rel, path, st in items:
         try: pf = parse_any_file(rel, path, st)
         except OSError as exc:
-            notes.append({"kind": "not_read", "is_guess": False, "summary": f"파일 읽기 실패 건너뜀: {rel}", "detail": {"file": rel, "error": exc.strerror or str(exc)}}); continue
+            notes.append({"kind": "not_read", "is_guess": False, "summary": f"파일 읽기 실패 건너뜀: {rel}", "detail": {"file": rel, "error": _clean(exc.strerror or str(exc))}}); continue
         parsed.append(pf); src_by_sha.setdefault(pf["sha256"], path)
     tables, finds = analyze_import(parsed, notes)
     prev_term = signal.getsignal(signal.SIGTERM)
     def _on_term(*_): raise SystemExit(143)
     signal.signal(signal.SIGTERM, _on_term)
-    stage_dir, new_shas, committed = None, [], False
+    stage_dir, new_shas, commit_attempted, committed = None, [], False, False
+    src_label = safe_os_text(str(folder.resolve()))
+    who_clean, purp_clean = _clean(a.who) or "unknown", _clean(a.purpose) or "unknown"
     try:
         with _files_lock(fdir):
             stage_dir = fdir / ".staging" / f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
-            with connect(db_url) as conn, conn.tx():
-                conn.execute("SET LOCAL ROLE studio_intake_writer")
-                _reap_orphans(conn, fdir)
-                imp_id = conn.one("SELECT raw.open_import($1,$2,$3)::text", [str(folder.resolve()), a.who, a.purpose])[0]
-                for pf in parsed:
-                    fid = conn.one("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,$8,$9,$10,$11::jsonb)",
-                                   [imp_id, pf["rel_path"], pf["sha256"], pf["size"], pf["kind"], pf["read_status"], pf["mtime"], pf["taken_at"], pf["place_status"], pf["extracted_text"], pf["meta"]])[0]
-                    for sh in pf["sheets"]: conn.execute("SELECT raw.add_sheet_cells($1::uuid,$2::bigint,$3::int,$4,$5::int,$6::jsonb)", [imp_id, fid, sh["idx"], sh["name"], sh["hdr"], sh["cells"]])
-                    if pf["messages"]: conn.execute("SELECT raw.add_messages($1::uuid,$2::bigint,$3::jsonb)", [imp_id, fid, pf["messages"]])
-                conn.execute("SELECT raw.save_look($1::uuid,$2::jsonb,$3::jsonb)", [imp_id, tables, finds])
-                for sha, src in src_by_sha.items():
-                    dst = _bpath(fdir, sha)
-                    if dst.exists(): continue
-                    stage_dir.mkdir(parents=True, exist_ok=True)
-                    tmp = stage_dir / sha
-                    shutil.copy2(src, tmp)
-                    if sha256_file(tmp) != sha: raise ValueError(f"source file changed during intake: {src.name}")
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(tmp, dst); new_shas.append(sha)
-            committed = True
-            if stage_dir.exists(): shutil.rmtree(stage_dir, ignore_errors=True)
-            try: (fdir / ".staging").rmdir()
-            except OSError: pass
-    except BaseException:
-        if not committed:
+            with connect(db_url) as conn:
+                with conn.tx():
+                    conn.execute("SET LOCAL ROLE studio_intake_writer")
+                    _verify_store(conn, fdir, allow_bind=True)
+                    imp_id = conn.one("SELECT raw.open_import($1,$2,$3)::text", [src_label, who_clean, purp_clean])[0]
+                    for pf in parsed:
+                        fid = conn.one("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,$8,$9,$10,$11::jsonb)",
+                                       [imp_id, pf["rel_path"], pf["sha256"], pf["size"], pf["kind"], pf["read_status"], pf["mtime"], pf["taken_at"], pf["place_status"], pf["extracted_text"], pf["meta"]])[0]
+                        for sh in pf["sheets"]: conn.execute("SELECT raw.add_sheet_cells($1::uuid,$2::bigint,$3::int,$4,$5::int,$6::jsonb)", [imp_id, fid, sh["idx"], sh["name"], sh["hdr"], sh["cells"]])
+                        if pf["messages"]: conn.execute("SELECT raw.add_messages($1::uuid,$2::bigint,$3::jsonb)", [imp_id, fid, pf["messages"]])
+                    conn.execute("SELECT raw.save_look($1::uuid,$2::jsonb,$3::jsonb)", [imp_id, tables, finds])
+                    for sha, src in src_by_sha.items():
+                        dst = _bpath(fdir, sha)
+                        if dst.exists(): continue
+                        stage_dir.mkdir(parents=True, exist_ok=True)
+                        tmp = stage_dir / sha
+                        shutil.copy2(src, tmp)
+                        if sha256_file(tmp) != sha: raise ValueError(f"source file changed during intake: {safe_os_text(src.name)}")
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(tmp, dst); new_shas.append(sha)
+                    commit_attempted = True
+                committed = True
+                if stage_dir.exists(): shutil.rmtree(stage_dir, ignore_errors=True)
+                try: (fdir / ".staging").rmdir()
+                except OSError: pass
+                with conn.tx():
+                    conn.execute("SET LOCAL ROLE studio_intake_writer")
+                    _sync_store_identity(conn, fdir)
+                    _reap_orphans(conn, fdir)
+    except BaseException as exc:
+        definitely_rolled_back = (not commit_attempted) or (isinstance(exc, PGError) and exc.code != "08006")
+        if not committed and definitely_rolled_back:
             for sha in new_shas: _unlink_blob(fdir, sha)
         if stage_dir and stage_dir.exists(): shutil.rmtree(stage_dir, ignore_errors=True)
         try: (fdir / ".staging").rmdir()
@@ -130,7 +182,11 @@ def _purge(imp_id: str, fn: str) -> int:
     with _files_lock(fdir), connect(_env("DATABASE_URL")) as conn:
         with conn.tx():
             conn.execute("SET LOCAL ROLE studio_intake_writer")
+            _verify_store(conn, fdir, allow_bind=True)
             rep = conn.one(f"SELECT raw.{fn}($1::uuid)", [imp_id])[0]
+        with conn.tx():
+            conn.execute("SET LOCAL ROLE studio_intake_writer")
+            _sync_store_identity(conn, fdir)
         for sha in rep.get("removed_sha256s", []): _unlink_blob(fdir, sha)
         with conn.tx():
             conn.execute("SET LOCAL ROLE studio_intake_writer")
@@ -142,7 +198,11 @@ def cmd_export(a) -> int:
     with connect(_env("DATABASE_URL")) as conn, conn.tx():
         conn.execute("SET LOCAL ROLE studio_raw_reader")
         rows = conn.query("SELECT rel_path, sha256 FROM raw.file WHERE import_id=$1 ORDER BY rel_path", [a.import_id])
-        skips = [r[0] for r in conn.query("SELECT detail->>'file' FROM raw.look_finding WHERE import_id=$1 AND kind='safety_skip' ORDER BY id", [a.import_id]) if r[0]]
+        skips = [r[0] for r in conn.query(
+            "SELECT lf.detail->>'file' FROM raw.look_finding lf WHERE lf.import_id=$1 AND lf.detail->>'file' IS NOT NULL AND ("
+            "lf.kind='safety_skip' OR (lf.kind='not_read' AND NOT EXISTS (SELECT 1 FROM raw.file f WHERE f.import_id=lf.import_id AND f.rel_path=lf.detail->>'file'))) "
+            "ORDER BY lf.id", [a.import_id]
+        ) if r[0]]
     for rel, sha in rows:
         dst = (out / rel).resolve(); dst.relative_to(out); dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(_bpath(fdir, sha), dst)
         if sha256_file(dst) != sha: raise SystemExit(f"hash mismatch: {rel}")

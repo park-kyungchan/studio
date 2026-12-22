@@ -93,10 +93,15 @@ class PGConn:
     @contextmanager
     def tx(self):
         self.execute("BEGIN")
-        try: yield self; self.execute("COMMIT")
+        in_commit = False
+        try:
+            yield self
+            in_commit = True
+            self.execute("COMMIT")
         except BaseException:
-            try: self.execute("ROLLBACK")
-            except Exception: pass
+            if not in_commit:
+                try: self.execute("ROLLBACK")
+                except Exception: pass
             raise
 
     def close(self):

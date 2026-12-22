@@ -10,6 +10,12 @@ DO $$ DECLARE r text; BEGIN
 END $$;
 
 CREATE TABLE IF NOT EXISTS raw.blob (sha256 text PRIMARY KEY, size_bytes bigint NOT NULL CHECK (size_bytes >= 0), created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS raw.store_meta (
+  id boolean PRIMARY KEY DEFAULT true CHECK (id),
+  store_id uuid NOT NULL DEFAULT gen_random_uuid(),
+  generation bigint NOT NULL DEFAULT 0
+);
+INSERT INTO raw.store_meta(id) VALUES (true) ON CONFLICT (id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS raw.import (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), source text NOT NULL, imported_at timestamptz NOT NULL DEFAULT now(),
   actor text NOT NULL, purpose text NOT NULL DEFAULT 'unknown',
@@ -60,9 +66,15 @@ CREATE OR REPLACE VIEW raw.v_look_files WITH (security_invoker = true) AS SELECT
 CREATE OR REPLACE VIEW raw.v_look_tables WITH (security_invoker = true) AS SELECT import_id, rel_path, sheet_name, row_count, header_row_count, columns, likely_keys, truncated FROM raw.look_table;
 CREATE OR REPLACE VIEW raw.v_look_findings WITH (security_invoker = true) AS SELECT id, import_id, kind, is_guess, summary, detail FROM raw.look_finding;
 
+CREATE OR REPLACE FUNCTION raw.store_identity()
+RETURNS TABLE(store_id uuid, generation bigint) LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$
+  SELECT store_id, generation FROM raw.store_meta WHERE id = true;
+$$;
+
 CREATE OR REPLACE FUNCTION raw.open_import(p_source text, p_actor text, p_purpose text DEFAULT 'unknown')
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$
 DECLARE v_id uuid; BEGIN
+  UPDATE raw.store_meta SET generation = generation + 1 WHERE id = true;
   INSERT INTO raw.import(source, actor, purpose, state)
   VALUES (p_source, COALESCE(NULLIF(trim(p_actor),''),'unknown'), COALESCE(NULLIF(trim(p_purpose),''),'unknown'), 'open') RETURNING id INTO v_id;
   RETURN v_id;
@@ -124,6 +136,7 @@ $$;
 
 CREATE OR REPLACE FUNCTION raw.confirm_import(p_import_id uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$ BEGIN
+  UPDATE raw.store_meta SET generation = generation + 1 WHERE id = true;
   UPDATE raw.import SET state = 'committed', committed_at = now() WHERE id = p_import_id AND state = 'open';
   IF NOT FOUND THEN RAISE EXCEPTION 'import_not_open' USING ERRCODE = 'P0002'; END IF; RETURN true;
 END $$;
@@ -131,6 +144,7 @@ END $$;
 CREATE OR REPLACE FUNCTION raw._purge_import(p_import_id uuid, p_only_open boolean)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, raw AS $$
 DECLARE v_shas text[]; v_del text[]; v_f int; v_s int; v_c int; v_m int; v_st text; BEGIN
+  UPDATE raw.store_meta SET generation = generation + 1 WHERE id = true;
   SELECT state INTO v_st FROM raw.import WHERE id = p_import_id FOR UPDATE;
   IF v_st IS NULL THEN RAISE EXCEPTION 'import_not_found' USING ERRCODE = 'P0002'; END IF;
   IF p_only_open AND v_st <> 'open' THEN RAISE EXCEPTION 'import_not_open' USING ERRCODE = 'P0002'; END IF;
@@ -156,6 +170,7 @@ GRANT SELECT ON raw.blob,raw.import,raw.file,raw.sheet,raw.cell,raw.chat_message
   raw.v_look_imports,raw.v_committed_imports,raw.v_look_files,raw.v_look_tables,raw.v_look_findings TO studio_raw_reader;
 GRANT SELECT ON raw.import,raw.look_file,raw.look_table,raw.look_finding,
   raw.v_look_imports,raw.v_committed_imports,raw.v_look_files,raw.v_look_tables,raw.v_look_findings TO studio_look_reader;
+GRANT EXECUTE ON FUNCTION raw.store_identity() TO studio_intake_writer, studio_raw_reader;
 GRANT EXECUTE ON FUNCTION raw.open_import(text,text,text), raw.add_file(uuid,text,text,bigint,text,text,timestamptz,text,text,text,jsonb),
   raw.add_sheet_cells(uuid,bigint,int,text,int,jsonb), raw.add_messages(uuid,bigint,jsonb), raw.save_look(uuid,jsonb,jsonb),
   raw.orphan_blobs(jsonb), raw.confirm_import(uuid), raw.abort_import(uuid), raw.destroy_import(uuid) TO studio_intake_writer;

@@ -436,4 +436,291 @@ class StudioIntakeTests(unittest.TestCase):
         finally:
             self._run("destroy", imp_id)
 
+    def test_10_b1_store_identity_and_orphan_reap_guards(self):
+        from studio.cli import _reap_orphans
+        # 1. Calling _reap_orphans with a stub/empty DB on an unbound or foreign blob dir must refuse and keep blobs
+        foreign_dir = self.tmp / "foreign_blobs"
+        other_sha = "b" * 64
+        other_blob = foreign_dir / "bb" / other_sha
+        other_blob.parent.mkdir(parents=True, exist_ok=True)
+        other_blob.write_bytes(b"other-db-original")
+        class EmptyStubConn:
+            def one(self, sql, params=None):
+                if "orphan_blobs" in sql: return (params[0],)
+                if "store_identity" in sql: return ("00000000-0000-0000-0000-000000000099", 0)
+                return None
+        with self.assertRaises(Exception):
+            _reap_orphans(EmptyStubConn(), foreign_dir)
+        self.assertTrue(other_blob.exists())
+
+        # 2. Bind a store dir to current DB, then test mismatch (wrong store_id) and older DB (higher folder gen)
+        d = self.tmp / "b1_src"; d.mkdir()
+        (d / "a.csv").write_text("k,v\n1,2\n", encoding="utf-8")
+        b1_dir = self.tmp / "b1_blobs"
+        old_files = os.environ["STUDIO_FILES"]
+        os.environ["STUDIO_FILES"] = str(b1_dir)
+        try:
+            rc, out = self._run("intake", str(d), "--json")
+            self.assertEqual(rc, 0)
+            imp_id = json.loads(out)["import_id"]
+            a_sha = _sha(d / "a.csv")
+            a_blob = b1_dir / a_sha[:2] / a_sha
+            self.assertTrue(a_blob.exists())
+            id_path = b1_dir / ".store-identity"
+            self.assertTrue(id_path.exists())
+            saved_id = json.loads(id_path.read_text(encoding="utf-8"))
+            # Simulate wrong DB (different store_id)
+            id_path.write_text(json.dumps({"store_id": "11111111-1111-1111-1111-111111111111", "generation": 0}), encoding="utf-8")
+            with self.assertRaises(Exception):
+                self._run("intake", str(d), "--json")
+            self.assertTrue(a_blob.exists())
+            # Simulate older restored DB (folder generation ahead of DB)
+            id_path.write_text(json.dumps({"store_id": saved_id["store_id"], "generation": saved_id["generation"] + 50}), encoding="utf-8")
+            with self.assertRaises(Exception):
+                self._run("intake", str(d), "--json")
+            with self.assertRaises(Exception):
+                self._run("destroy", imp_id)
+            self.assertTrue(a_blob.exists())
+            # Restore valid identity and verify orphan is NOT deleted if intake fails before commit
+            id_path.write_text(json.dumps(saved_id), encoding="utf-8")
+            pre_orphan_sha = "c" * 64
+            pre_orphan = b1_dir / "cc" / pre_orphan_sha
+            pre_orphan.parent.mkdir(parents=True, exist_ok=True)
+            pre_orphan.write_bytes(b"pre-orphan")
+            from unittest import mock
+            with mock.patch("studio.cli.shutil.copy2", side_effect=RuntimeError("boom before commit")):
+                d2 = self.tmp / "b1_src2"; d2.mkdir()
+                (d2 / "b.csv").write_text("k,v\n3,4\n", encoding="utf-8")
+                with self.assertRaises(RuntimeError):
+                    self._run("intake", str(d2), "--json")
+            self.assertTrue(pre_orphan.exists())
+            self._run("destroy", imp_id)
+            self.assertFalse(pre_orphan.exists())
+        finally:
+            os.environ["STUDIO_FILES"] = old_files
+
+    def test_11_b2_non_utf8_cp949_and_colliding_filenames(self):
+        d = self.tmp / "cp949_names"; d.mkdir()
+        d_bytes = os.fsencode(d)
+        # CP949 filename 학생.csv, UTF-8 학생.csv (collision), CP949 subdir, arbitrary invalid UTF-8 bytes, normal file
+        (d / "학생.csv").write_text("이름,값\n가,1\n", encoding="utf-8")
+        with open(os.path.join(d_bytes, "학생.csv".encode("cp949")), "wb") as f:
+            f.write("이름,값\n나,2\n".encode("cp949"))
+        sub_b = os.path.join(d_bytes, "출석".encode("cp949"))
+        os.mkdir(sub_b)
+        with open(os.path.join(sub_b, "명단.csv".encode("cp949")), "wb") as f:
+            f.write("이름,값\n다,3\n".encode("cp949"))
+        with open(os.path.join(d_bytes, b"\xff\xfe\x80.csv"), "wb") as f:
+            f.write("이름,값\n라,4\n".encode("utf-8"))
+        (d / "ok.csv").write_text("이름,값\n마,5\n", encoding="utf-8")
+
+        rc, out = self._run("intake", str(d), "--json")
+        self.assertEqual(rc, 0)
+        imp_id = json.loads(out)["import_id"]
+        try:
+            look = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertEqual(len(look["files"]), 5)
+            self.assertTrue(all(f["read_status"] == "read" for f in look["files"]))
+            self.assertIn("출석/명단.csv", {f["rel_path"] for f in look["files"]})
+            html = render_look_html(look)
+            self.assertIn("출석/명단.csv", html)
+            exp = self.tmp / "exp_cp949"
+            exp_out = json.loads(self._run("export", imp_id, str(exp))[1])
+            self.assertEqual(exp_out["exported_files"], 5)
+        finally:
+            self._run("destroy", imp_id)
+
+    def test_12_b3_bounded_analysis_row_pairs_and_shared_strings(self):
+        from studio.look import analyze_import
+        d = self.tmp / "b3_mem"; d.mkdir()
+        # 1. High-cardinality duplicate key ("미정": 40% in A, 100% in B, 2000 rows each)
+        rows_a = ["이름,금액"] + [f"미정,{i}" for i in range(800)] + [f"학생{i},{i}" for i in range(1200)]
+        rows_b = ["이름,금액"] + [f"미정,{i + 5000}" for i in range(2000)]
+        (d / "a.csv").write_text("\n".join(rows_a) + "\n", encoding="utf-8")
+        (d / "b.csv").write_text("\n".join(rows_b) + "\n", encoding="utf-8")
+        # 2. Shared-string amplification xlsx (~17KB): one 1MB shared string referenced by 2,998 cells
+        big_s = "A" * (1024 * 1024)
+        rows_xml = "".join(f'<row r="{i}"><c r="A{i}" t="s"><v>0</v></c></row>' for i in range(1, 2999))
+        with zipfile.ZipFile(d / "ss_bomb.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>')
+            z.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="s1" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+            z.writestr("xl/sharedStrings.xml", f'<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2998" uniqueCount="1"><si><t>{big_s}</t></si></sst>')
+            z.writestr("xl/worksheets/sheet1.xml", f'<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows_xml}</sheetData></worksheet>')
+        (d / "ok.csv").write_text("이름,점수\n가,10\n", encoding="utf-8")
+
+        t0 = time.monotonic()
+        rc, out = self._run("intake", str(d), "--json")
+        self.assertEqual(rc, 0)
+        self.assertLess(time.monotonic() - t0, 10.0)
+        imp_id = json.loads(out)["import_id"]
+        try:
+            look = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertLess(len(look["findings"]), 500)
+            by_p = {f["rel_path"]: f for f in look["files"]}
+            self.assertEqual(by_p["ok.csv"]["read_status"], "read")
+            self.assertEqual(by_p["ss_bomb.xlsx"]["read_status"], "partially read")
+            self.assertTrue(any(f["kind"] == "similar_row" for f in look["findings"]))
+            self.assertTrue(any(f["kind"] == "contradiction" for f in look["findings"]))
+        finally:
+            self._run("destroy", imp_id)
+
+        # Direct analyze_import call with 2,998 cells sharing one 1MB string object must stay fast and bounded
+        t1 = time.monotonic()
+        synth_cells = [{"r": i, "c": 1, "ref": f"A{i}", "v": big_s, "f": None, "isf": False, "ism": False, "mr": None, "ish": i == 1} for i in range(1, 2999)]
+        _, sfinds = analyze_import([{"rel_path": "synth.xlsx", "sha256": "0" * 64, "read_status": "read", "kind": "spreadsheet", "meta": {}, "sheets": [{"idx": 1, "name": "s1", "hdr": 1, "cells": synth_cells, "truncated": False}]}], [])
+        self.assertLess(time.monotonic() - t1, 5.0)
+        self.assertLess(len(sfinds), 500)
+
+    def test_13_b4_commit_interruption_keeps_blobs(self):
+        from unittest import mock
+        from studio.db import PGConn
+        d = self.tmp / "b4_commit"; d.mkdir()
+        u = d / "keep_me.csv"; u.write_text("k,v\n1,important\n", encoding="utf-8")
+        uh = _sha(u)
+        blob_path = self.files_dir / uh[:2] / uh
+        real_exec = PGConn.execute
+        rollback_after_commit = []
+        commit_seen = {"done": False}
+        def cut_at_commit(self_conn, sql, params=None):
+            if sql == "COMMIT" and not commit_seen["done"]:
+                commit_seen["done"] = True
+                real_exec(self_conn, sql, params)
+                raise SystemExit(143)
+            if sql == "ROLLBACK" and commit_seen["done"]:
+                rollback_after_commit.append(True)
+            return real_exec(self_conn, sql, params)
+        with mock.patch.object(PGConn, "execute", autospec=True, side_effect=cut_at_commit):
+            with self.assertRaises(SystemExit) as se:
+                self._run("intake", str(d), "--json")
+            self.assertEqual(se.exception.code, 143)
+        self.assertEqual(rollback_after_commit, [])
+        self.assertTrue(blob_path.exists())
+        with connect(self.db_url) as c:
+            imp_id = c.one("SELECT id::text FROM raw.import WHERE source=$1 ORDER BY imported_at DESC LIMIT 1", [str(d.resolve())])[0]
+        try:
+            exp = self.tmp / "b4_exp"
+            self.assertEqual(self._run("export", imp_id, str(exp))[0], 0)
+            self.assertEqual(_sha(exp / "keep_me.csv"), uh)
+        finally:
+            self._run("destroy", imp_id)
+
+        # Also test timeout at COMMIT when server did NOT commit: blob stays until next intake asks DB and reaps it
+        d2 = self.tmp / "b4_uncommitted"; d2.mkdir()
+        u2 = d2 / "maybe_lost.csv"; u2.write_text("k,v\n2,uncommitted\n", encoding="utf-8")
+        u2h = _sha(u2)
+        blob2 = self.files_dir / u2h[:2] / u2h
+        def timeout_before_commit(self_conn, sql, params=None):
+            if sql == "COMMIT": raise TimeoutError("timed out awaiting COMMIT reply")
+            return real_exec(self_conn, sql, params)
+        with mock.patch.object(PGConn, "execute", autospec=True, side_effect=timeout_before_commit):
+            with self.assertRaises(TimeoutError):
+                self._run("intake", str(d2), "--json")
+        self.assertTrue(blob2.exists())
+        d3 = self.tmp / "b4_next"; d3.mkdir()
+        (d3 / "next.csv").write_text("k,v\n3,ok\n", encoding="utf-8")
+        rc, out3 = self._run("intake", str(d3), "--json")
+        self.assertEqual(rc, 0)
+        try:
+            self.assertFalse(blob2.exists())
+        finally:
+            self._run("destroy", json.loads(out3)["import_id"])
+
+    def test_14_b5_xlsx_shared_formula_no_r_strict_missing_sheet_and_notes(self):
+        from unittest import mock
+        d = self.tmp / "b5_cases"; d.mkdir()
+        # 1. Shared formula with cached values 100 and 200
+        with zipfile.ZipFile(d / "shared_f.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>')
+            z.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="합계표" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+            z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                       '<row r="1"><c r="A1" t="inlineStr"><is><t>이름</t></is></c><c r="B1" t="inlineStr"><is><t>금액</t></is></c></row>'
+                       '<row r="2"><c r="A2" t="inlineStr"><is><t>가</t></is></c><c r="B2"><f t="shared" ref="B2:B4" si="0">SUM(D2:E2)</f><v>100</v></c></row>'
+                       '<row r="3"><c r="A3" t="inlineStr"><is><t>가</t></is></c><c r="B3"><f t="shared" si="0"/><v>200</v></c></row>'
+                       '<row r="4"><c r="A4" t="inlineStr"><is><t>가</t></is></c><c r="B4"><f t="shared" si="0"/><v>300</v></c></row>'
+                       '</sheetData></worksheet>')
+        # 2. Cells without optional r attribute
+        with zipfile.ZipFile(d / "no_r.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>')
+            z.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="목록" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+            z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                       '<row><c t="inlineStr"><is><t>이름</t></is></c><c t="inlineStr"><is><t>점수</t></is></c></row>'
+                       '<row><c t="inlineStr"><is><t>가나다</t></is></c><c><v>95</v></c></row>'
+                       '</sheetData></worksheet>')
+        # 3. Strict Open XML workbook
+        with zipfile.ZipFile(d / "strict.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>')
+            z.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><sheets><sheet name="엄격표" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+            z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"><sheetData>'
+                       '<row r="1"><c r="A1" t="inlineStr"><is><t>과목</t></is></c><c r="B1" t="inlineStr"><is><t>반</t></is></c></row>'
+                       '<row r="2"><c r="A2" t="inlineStr"><is><t>수학</t></is></c><c r="B2" t="inlineStr"><is><t>초등</t></is></c></row>'
+                       '</sheetData></worksheet>')
+        # 4. Missing sheet target part
+        with zipfile.ZipFile(d / "missing_sheet.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>')
+            z.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="있는표" sheetId="1" r:id="rId1"/><sheet name="빠진표" sheetId="2" r:id="rId2"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>')
+            z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>k</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>v</t></is></c></row></sheetData></worksheet>')
+        # 4b. All worksheet parts missing
+        with zipfile.ZipFile(d / "all_missing.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>')
+            z.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="없음" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        # 5. Single-column 1 heading + 1 data row (Note 3)
+        (d / "one_col.csv").write_text("이름\n가나다\n", encoding="utf-8")
+        # 6. Unreadable entry via OSError in parse_any_file (Note 2)
+        (d / "unreadable.csv").write_text("x\n1\n", encoding="utf-8")
+
+        from studio.parse import parse_any_file as real_parse
+        def fail_unreadable(rel, path, st):
+            if rel == "unreadable.csv": raise PermissionError(13, "Permission denied", str(path))
+            return real_parse(rel, path, st)
+
+        for force_stdlib in (False, True):
+            ctx = mock.patch.dict(sys.modules, {"openpyxl": None}) if force_stdlib else mock.MagicMock()
+            with ctx, mock.patch("studio.cli.parse_any_file", side_effect=fail_unreadable):
+                rc, out = self._run("intake", str(d), "--json")
+            self.assertEqual(rc, 0)
+            imp_id = json.loads(out)["import_id"]
+            try:
+                look = json.loads(self._run("look", imp_id, "--json")[1])
+                by_p = {f["rel_path"]: f for f in look["files"]}
+                by_t = {t["rel_path"]: t for t in look["tables"]}
+                # Shared formula: NOT duplicate_row, shifted formulas and cached values kept
+                self.assertFalse(any(f["kind"] == "duplicate_row" and f["detail"].get("file") == "shared_f.xlsx" for f in look["findings"]))
+                ask_res = json.loads(self._run("ask", imp_id, "200 300 SUM")[1])
+                self.assertTrue(any(e["file"] == "shared_f.xlsx" and "200" in e["text"] and "=SUM(D3:E3)" in e["text"] for e in ask_res["evidence"]))
+                self.assertTrue(any(e["file"] == "shared_f.xlsx" and "300" in e["text"] and "=SUM(D4:E4)" in e["text"] for e in ask_res["evidence"]))
+                # No-r sheet: read and has 1 data row, NOT 빈 표
+                self.assertEqual(by_p["no_r.xlsx"]["read_status"], "read")
+                self.assertEqual(by_t["no_r.xlsx"]["row_count"], 1)
+                self.assertFalse(any(f["kind"] == "empty" and f["detail"].get("file") == "no_r.xlsx" for f in look["findings"]))
+                # Strict Open XML: parsed sheet with 1 data row
+                self.assertEqual(by_p["strict.xlsx"]["read_status"], "read")
+                self.assertEqual(by_t["strict.xlsx"]["sheet_name"], "엄격표")
+                self.assertEqual(by_t["strict.xlsx"]["row_count"], 1)
+                # Missing sheet part: partially read + finding; all missing: kept, not read
+                self.assertEqual(by_p["missing_sheet.xlsx"]["read_status"], "partially read")
+                self.assertTrue(any(f["kind"] == "not_read" and "missing_sheet.xlsx" in f["summary"] for f in look["findings"]))
+                self.assertEqual(by_p["all_missing.xlsx"]["read_status"], "kept, not read")
+                # Single-column 2-row list: 1 header, 1 data row, NOT 빈 표
+                self.assertEqual(by_t["one_col.csv"]["header_row_count"], 1)
+                self.assertEqual(by_t["one_col.csv"]["row_count"], 1)
+                self.assertFalse(any(f["kind"] == "empty" and f["detail"].get("file") == "one_col.csv" for f in look["findings"]))
+                # Export skipped_at_intake includes unreadable.csv
+                exp_dir = self.tmp / f"exp_b5_{force_stdlib}"
+                exp_out = json.loads(self._run("export", imp_id, str(exp_dir))[1])
+                self.assertIn("unreadable.csv", exp_out.get("skipped_at_intake", []))
+            finally:
+                self._run("destroy", imp_id)
+
 if __name__ == "__main__": unittest.main()
