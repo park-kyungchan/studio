@@ -23,7 +23,7 @@ def ask_import(conn, import_id: str, question: str, max_chars: int = 16000) -> d
         full = f"[{tm}] {snd}: {body}"; t, cut = clip(full, 2000); cands.append((sum(2 for tk in toks if tk in full.lower()), {"file": rel, "sheet": "chat", "row": seq, "text": t}, cut))
     for rel, kind, ext in conn.query("SELECT rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1 AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
         for lno, ln in enumerate(ext.splitlines(), 1):
-            if (s := ln.strip()): t, cut = clip(s, 1000); cands.append((sum(2 for tk in toks if tk in s.lower()) + sum(1 for tk in toks if tk in rel.lower()), {"file": rel, "sheet": kind, "row": lno, "text": t}, cut))
+            if (s := ln.strip()): sh, rn, tx = ("unmatched", int(m.group(1)), m.group(2) or s) if (kind == "chat" and (m := re.match(r"^L(\d+):\s*(.*)$", s))) else (kind, lno, s); t, cut = clip(tx, 1000); cands.append((sum(2 for tk in toks if tk in tx.lower()) + sum(1 for tk in toks if tk in rel.lower()), {"file": rel, "sheet": sh, "row": rn, "text": t}, cut))
     cands.sort(key=lambda x: (-x[0], x[1]["file"], x[1]["row"]))
     rf = conn.query("SELECT kind,is_guess,summary FROM raw.v_look_findings WHERE import_id=$1 ORDER BY id LIMIT 16", [import_id])
     res, budget = {"import_id": import_id, "question": question, "mode": "raw_unmodeled", "model_called": False, "evidence": [], "findings": [], "truncated": len(rf) > 15}, max(256, max_chars)
@@ -37,7 +37,7 @@ def ask_import(conn, import_id: str, question: str, max_chars: int = 16000) -> d
         if len(json.dumps(res, ensure_ascii=False)) > budget: res["findings"].pop(); res["truncated"] = True; break
     res["truncated"] = res["truncated"] or len(res["evidence"]) < len(cands); return res
 def render_look_html(look: dict) -> str:
-    e, imp, orph = lambda x: html.escape(str("" if x is None else x), quote=True), look["import"], look.get("orphans", {"count": 0, "sha256s": [], "temp_files": []})
+    e, imp, orph = lambda x, lim=400: html.escape((s[:lim] + "…") if len(s := str("" if x is None else x)) > lim else s, quote=True), look["import"], look.get("orphans", {"count": 0, "sha256s": [], "temp_files": []})
     pl = lambda s: "있음" if s == "present" else ("미확인" if s == "unchecked" else "-")
     frows = "".join(f"<tr><td>{e(f['rel_path'])}</td><td>{e(f['kind'])}</td><td>{e(f['size_bytes'])}B</td><td>{e(f['read_status'])}</td><td>{pl(f['place_status'])}</td></tr>" for f in look["files"][:500]) + (f'<tr><td colspan="5">외 {len(look["files"])-500}개 파일</td></tr>' if len(look["files"]) > 500 else "")
     col_li = lambda c: f"<li>{e(c['name'])}: 채움 {round(c['filled']*100)}%{f'(빈칸 {b})' if (b := c.get('blanks', 0)) > 0 else ''}, 종류 추정({e(c['kind'])})</li>"

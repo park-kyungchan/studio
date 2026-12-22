@@ -25,8 +25,7 @@ class PGConn:
     def _msg(self): t = self._recv(1); return t, self._recv(struct.unpack("!I", self._recv(4))[0] - 4)
     def _err(self, b: bytes): f = {chr(p[0]): p[1:].decode("utf-8", "replace") for p in b.split(b"\x00") if p}; return PGError(f.get("C", "XX000"), f.get("M", "postgres error"))
     def _startup(self, user: str, pw: str, db: str):
-        kv = f"user\x00{user}\x00database\x00{db}\x00client_encoding\x00UTF8\x00\x00".encode(); self.sock.sendall(struct.pack("!II", len(kv) + 8, 196608) + kv)
-        cb, sc = f"n=,r={base64.b64encode(os.urandom(18)).decode()}", {}
+        kv = f"user\x00{user}\x00database\x00{db}\x00client_encoding\x00UTF8\x00\x00".encode(); self.sock.sendall(struct.pack("!II", len(kv) + 8, 196608) + kv); cb, sc = f"n=,r={base64.b64encode(os.urandom(18)).decode()}", {}
         while True:
             t, b = self._msg()
             if t == b"R":
@@ -51,8 +50,7 @@ class PGConn:
                 for _ in range(n): end = b.index(b"\x00", pos); oids.append(struct.unpack("!I", b[end + 7:end + 11])[0]); pos = end + 19
             elif t == b"D":
                 (n,), pos, row = struct.unpack("!H", b[:2]), 2, []
-                for i in range(n):
-                    (ln,) = struct.unpack("!i", b[pos:pos + 4]); pos += 4; row.append(None if ln == -1 else _dec(b[pos:pos + ln], oids[i])); pos += max(0, ln)
+                for i in range(n): (ln,) = struct.unpack("!i", b[pos:pos + 4]); pos += 4; row.append(None if ln == -1 else _dec(b[pos:pos + ln], oids[i])); pos += max(0, ln)
                 rows.append(tuple(row))
             elif t == b"E" and err is None: err = self._err(b)
             elif t == b"Z":
@@ -61,10 +59,8 @@ class PGConn:
     def exec_script(self, sql: str): self.sock.sendall(_pack(b"Q", sql.encode("utf-8") + b"\x00")); self._drain()
     def query(self, sql: str, params: list | None = None) -> list[tuple]:
         if not params: self.sock.sendall(_pack(b"Q", sql.encode("utf-8") + b"\x00")); return self._drain()
-        pm, bm = _pack(b"P", b"\x00" + sql.encode("utf-8") + b"\x00\x00\x00"), _pack(b"B", b"\x00\x00\x00\x00" + struct.pack("!H", len(params)) + b"".join(_enc(x) for x in params) + b"\x00\x00")
-        self.sock.sendall(pm + bm + _pack(b"D", b"P\x00") + _pack(b"E", b"\x00\x00\x00\x00\x00") + _pack(b"S", b"")); return self._drain()
-    def execute(self, sql: str, params: list | None = None): self.query(sql, params)
-    def one(self, sql: str, params: list | None = None): return r[0] if (r := self.query(sql, params)) else None
+        self.sock.sendall(_pack(b"P", b"\x00" + sql.encode("utf-8") + b"\x00\x00\x00") + _pack(b"B", b"\x00\x00\x00\x00" + struct.pack("!H", len(params)) + b"".join(_enc(x) for x in params) + b"\x00\x00") + _pack(b"D", b"P\x00") + _pack(b"E", b"\x00\x00\x00\x00\x00") + _pack(b"S", b"")); return self._drain()
+    execute, one = lambda self, s, p=None: self.query(s, p), lambda self, s, p=None: (r[0] if (r := self.query(s, p)) else None)
     @contextmanager
     def tx(self):
         self.execute("BEGIN")
@@ -77,6 +73,5 @@ class PGConn:
         try: self.sock.sendall(_pack(b"X", b""))
         except Exception: pass
         self.sock.close()
-    def __enter__(self): return self
-    def __exit__(self, *_): self.close()
+    __enter__, __exit__ = lambda self: self, lambda self, *_: self.close()
 connect = PGConn

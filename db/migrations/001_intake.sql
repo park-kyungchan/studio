@@ -45,7 +45,7 @@ CREATE OR REPLACE FUNCTION raw.add_finding(p_imp uuid, p_kind text, p_guess bool
 DECLARE v_lim int := 200; v_em int; BEGIN PERFORM raw._need_open(p_imp);
   INSERT INTO raw.look_stat(import_id,kind,emitted,omitted) VALUES (p_imp,p_kind,0,0) ON CONFLICT DO NOTHING;
   SELECT emitted INTO v_em FROM raw.look_stat WHERE import_id=p_imp AND kind=p_kind FOR UPDATE;
-  IF p_cnt=1 AND v_em<v_lim THEN UPDATE raw.look_stat SET emitted=emitted+1 WHERE import_id=p_imp AND kind=p_kind; INSERT INTO raw.look_finding(import_id,kind,is_guess,summary,detail) VALUES (p_imp,p_kind,COALESCE(p_guess,false),p_sum,COALESCE(p_det,'{}'::jsonb)); RETURN true; END IF;
+  IF p_cnt=1 AND v_em<v_lim THEN UPDATE raw.look_stat SET emitted=emitted+1 WHERE import_id=p_imp AND kind=p_kind; INSERT INTO raw.look_finding(import_id,kind,is_guess,summary,detail) VALUES (p_imp,p_kind,COALESCE(p_guess,false),CASE WHEN length(p_sum)>500 THEN left(p_sum,499)||'…' ELSE p_sum END,COALESCE(p_det,'{}'::jsonb)); RETURN true; END IF;
   UPDATE raw.look_stat SET omitted=omitted+GREATEST(1,p_cnt) WHERE import_id=p_imp AND kind=p_kind; RETURN false; END $$;
 CREATE OR REPLACE FUNCTION raw.analyze_import(p_imp uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,raw AS $$
 DECLARE r record; s record; v_rc int; v_cols jsonb; v_keys jsonb; v_kcol int; v_kname text; v_sim boolean := true; v_more int; BEGIN PERFORM raw._need_open(p_imp);
@@ -58,15 +58,15 @@ DECLARE r record; s record; v_rc int; v_cols jsonb; v_keys jsonb; v_kcol int; v_
   CREATE TEMP TABLE _tk(sheet_id bigint PRIMARY KEY, rel_path text, sheet_name text, key_col_num int, key_col_name text) ON COMMIT DROP;
   FOR s IN SELECT sh.id,f.rel_path,sh.sheet_name,sh.header_row_count,sh.truncated FROM raw.sheet sh JOIN raw.file f ON f.id=sh.file_id WHERE sh.import_id=p_imp ORDER BY f.rel_path,sh.sheet_index LOOP
     INSERT INTO raw.sheet_col(import_id,sheet_id,col_num,col_name) SELECT DISTINCT p_imp,s.id,c.col_num,'col_'||c.col_num FROM raw.cell c WHERE c.sheet_id=s.id ON CONFLICT DO NOTHING;
-    SELECT count(DISTINCT row_num) INTO v_rc FROM raw.cell WHERE sheet_id=s.id AND NOT is_header AND COALESCE(raw_value,'')<>'';
+    SELECT count(DISTINCT row_num) INTO v_rc FROM raw.cell WHERE sheet_id=s.id AND NOT is_header AND COALESCE(trim(raw_value),'')<>'';
     IF v_rc=0 THEN IF NOT s.truncated THEN PERFORM raw.add_finding(p_imp,'empty',s.header_row_count>1,'빈 표: '||s.rel_path||' / '||s.sheet_name,jsonb_build_object('file',s.rel_path,'sheet',s.sheet_name)); END IF; CONTINUE; END IF;
-    WITH cv AS (SELECT col_num,raw_value,raw._val_kind(raw_value,is_formula) AS k FROM raw.cell WHERE sheet_id=s.id AND NOT is_header AND COALESCE(raw_value,'')<>''),
+    WITH cv AS (SELECT col_num,raw_value,raw._val_kind(raw_value,is_formula) AS k FROM raw.cell WHERE sheet_id=s.id AND NOT is_header AND COALESCE(trim(raw_value),'')<>''),
       cs AS (SELECT sc.col_num,sc.col_name,count(cv.raw_value) AS fn,CASE WHEN count(DISTINCT cv.k)=1 THEN min(cv.k) WHEN count(cv.raw_value)=0 THEN 'empty' ELSE 'mixed' END AS kg,count(DISTINCT raw._norm_val(cv.raw_value,cv.k)) AS un,COALESCE(max(length(cv.raw_value)),0) AS ml FROM raw.sheet_col sc LEFT JOIN cv ON cv.col_num=sc.col_num WHERE sc.sheet_id=s.id GROUP BY sc.col_num,sc.col_name),
       ks AS (SELECT col_num,col_name FROM cs WHERE fn>0 AND fn::numeric/v_rc>=0.7 AND un::numeric/fn>=0.6 AND kg IN ('text','phone') AND un>=2 AND ml<=200 ORDER BY col_num)
     SELECT COALESCE((SELECT jsonb_agg(CASE WHEN fn=0 THEN jsonb_build_object('name',col_name,'filled',0,'blanks',v_rc,'kind','empty') ELSE jsonb_build_object('name',col_name,'filled',CASE WHEN fn=v_rc THEN 1 ELSE GREATEST(0.01,LEAST(0.99,round(fn::numeric/v_rc,2))) END,'blanks',v_rc-fn,'kind',kg,'unique',round(un::numeric/fn,2)) END ORDER BY col_num) FROM cs),'[]'::jsonb),
       COALESCE((SELECT jsonb_agg(to_jsonb(col_name) ORDER BY col_num) FROM ks),'[]'::jsonb),(SELECT col_num FROM ks LIMIT 1),(SELECT col_name FROM ks LIMIT 1) INTO v_cols,v_keys,v_kcol,v_kname;
     v_more := 0;
-    FOR r IN SELECT sc.col_name,row_number() OVER (ORDER BY sc.col_num) AS rn,count(*) OVER () AS tot FROM raw.sheet_col sc WHERE sc.sheet_id=s.id AND NOT EXISTS (SELECT 1 FROM raw.cell c WHERE c.sheet_id=s.id AND c.col_num=sc.col_num AND NOT c.is_header AND COALESCE(c.raw_value,'')<>'') ORDER BY sc.col_num LIMIT 201 LOOP
+    FOR r IN SELECT sc.col_name,row_number() OVER (ORDER BY sc.col_num) AS rn,count(*) OVER () AS tot FROM raw.sheet_col sc WHERE sc.sheet_id=s.id AND NOT EXISTS (SELECT 1 FROM raw.cell c WHERE c.sheet_id=s.id AND c.col_num=sc.col_num AND NOT c.is_header AND COALESCE(trim(c.raw_value),'')<>'') ORDER BY sc.col_num LIMIT 201 LOOP
       IF r.rn<=200 THEN PERFORM raw.add_finding(p_imp,'empty',false,'빈 열: '||s.rel_path||' / '||s.sheet_name||' / '||r.col_name,jsonb_build_object('file',s.rel_path,'sheet',s.sheet_name,'column',r.col_name)); ELSE v_more := r.tot-200; END IF;
     END LOOP;
     IF v_more>0 THEN PERFORM raw.add_finding(p_imp,'empty',false,'','{}'::jsonb,v_more); END IF;
@@ -85,10 +85,10 @@ DECLARE r record; s record; v_rc int; v_cols jsonb; v_keys jsonb; v_kcol int; v_
     SELECT a.key_col_name,a.kd,a.col_name,a.nv,a.rel_path AS lf,a.sheet_name AS ls,a.row_num AS lr,a.vd AS lv,b.rel_path AS rf,b.sheet_name AS rs,b.row_num AS rr,b.vd AS rv FROM rk a JOIN second b ON a.key_col_name=b.key_col_name AND a.kn=b.kn AND a.col_name=b.col_name WHERE a.rn=1 ORDER BY a.rel_path,a.row_num,a.col_name LOOP
     PERFORM raw.add_finding(p_imp,'contradiction',true,format('값 충돌(추정, %s=%s, %s): %s %s행(%s) vs %s %s행(%s)%s',r.key_col_name,r.kd,r.col_name,r.lf,r.lr,r.lv,r.rf,r.rr,r.rv,CASE WHEN r.nv>2 THEN format(' 외 %s개 값',r.nv-2) ELSE '' END),jsonb_build_object('key',r.key_col_name,'key_value',r.kd,'column',r.col_name,'distinct_values',r.nv,'left',jsonb_build_object('file',r.lf,'sheet',r.ls,'row',r.lr,'value',r.lv),'right',jsonb_build_object('file',r.rf,'sheet',r.rs,'row',r.rr,'value',r.rv)));
   END LOOP;
-  CREATE TEMP TABLE _kd ON COMMIT DROP AS SELECT sheet_id,rel_path,sheet_name,key_col_name,kn,min(row_num) AS fr,min(kd) AS kd FROM _kr GROUP BY sheet_id,rel_path,sheet_name,key_col_name,kn;
+  CREATE TEMP TABLE _kd ON COMMIT DROP AS SELECT DISTINCT ON (sheet_id,key_col_name,kn) sheet_id,rel_path,sheet_name,key_col_name,kn,row_num AS fr,kd FROM _kr ORDER BY sheet_id,key_col_name,kn,row_num;
   CREATE INDEX ON _kd(key_col_name,kn,sheet_id); CREATE INDEX ON _kd(sheet_id);
   FOR s IN SELECT DISTINCT sheet_id,rel_path,sheet_name,key_col_name FROM _kd ORDER BY sheet_id LOOP
-    IF v_sim THEN FOR r IN SELECT b.rel_path,b.sheet_name,count(*) AS cnt,min(a.kd) AS sk,min(a.fr) AS lr,min(b.fr) AS rr FROM _kd a JOIN _kd b ON b.key_col_name=a.key_col_name AND b.kn=a.kn AND b.sheet_id>a.sheet_id WHERE a.sheet_id=s.sheet_id GROUP BY b.sheet_id,b.rel_path,b.sheet_name ORDER BY b.sheet_id LOOP
+    IF v_sim THEN FOR r IN WITH m AS (SELECT b.sheet_id,b.rel_path,b.sheet_name,a.kd,a.fr AS lr,b.fr AS rr,count(*) OVER (PARTITION BY b.sheet_id) AS cnt,row_number() OVER (PARTITION BY b.sheet_id ORDER BY a.fr,b.fr,a.kn) AS rn FROM _kd a JOIN _kd b ON b.key_col_name=a.key_col_name AND b.kn=a.kn AND b.sheet_id>a.sheet_id WHERE a.sheet_id=s.sheet_id) SELECT rel_path,sheet_name,cnt,kd AS sk,lr,rr FROM m WHERE rn=1 ORDER BY sheet_id LOOP
       IF NOT raw.add_finding(p_imp,'similar_row',true,format('비슷한 행(추정, %s 기준 %s건): %s ↔ %s (%s %s행↔%s행)',s.key_col_name,r.cnt,s.rel_path,r.rel_path,r.sk,r.lr,r.rr),jsonb_build_object('key',s.key_col_name,'count',r.cnt,'left',jsonb_build_object('file',s.rel_path,'sheet',s.sheet_name),'right',jsonb_build_object('file',r.rel_path,'sheet',r.sheet_name))) THEN v_sim := false; END IF; END LOOP;
     ELSE SELECT count(*) INTO v_more FROM (SELECT DISTINCT b.sheet_id FROM (SELECT key_col_name,kn FROM _kd WHERE sheet_id=s.sheet_id LIMIT 50) a JOIN _kd b ON b.key_col_name=a.key_col_name AND b.kn=a.kn AND b.sheet_id>s.sheet_id) q;
       IF v_more>0 THEN PERFORM raw.add_finding(p_imp,'similar_row',true,'','{}'::jsonb,v_more); END IF; END IF;

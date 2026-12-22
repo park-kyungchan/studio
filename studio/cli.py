@@ -8,12 +8,12 @@ from studio.parse import IMAGE_EXTS, fit_seg, read_file_isolated, safe_mtime, sa
 MIGRATION, _LOCK = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201
 _env = lambda k: os.environ.get(k, "").strip() or (_ for _ in ()).throw(SystemExit(f"{k} is required"))
 init_schema = lambda conn: conn.exec_script(MIGRATION.read_text(encoding="utf-8"))
-_kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".xls", ".csv") else "chat" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
+_kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".csv") else "chat" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
 @contextmanager
 def _tx(role: str):
     with connect(_env("DATABASE_URL")) as conn, conn.tx(): conn.execute(f"SET LOCAL ROLE {role}"); yield conn
 def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err: str | None):
-    kind_g, done, err_r, sheets, cbuf, mbuf, cur_sid, last_r = _kind_g(ext), None, None, {}, [], [], None, 0
+    kind_g, done, err_r, sheets, cbuf, mbuf, cur_sid, cur_sn, last_r = _kind_g(ext), None, None, {}, [], [], None, "", 0
     flush_c = lambda: (conn.execute("SELECT raw.add_cells($1::uuid,$2::bigint,$3::jsonb)", [imp_id, cur_sid, cbuf]), cbuf.clear()) if (cbuf and cur_sid is not None) else None
     flush_m = lambda: (conn.execute("SELECT raw.add_messages($1::uuid,$2::bigint,$3::jsonb)", [imp_id, fid, mbuf]), mbuf.clear()) if mbuf else None
     try:
@@ -22,7 +22,7 @@ def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err
                 try: obj = json.loads(line)
                 except json.JSONDecodeError: break
                 t = obj.get("t")
-                if t == "sheet": flush_c(); cur_sid = conn.one("SELECT raw.add_sheet($1::uuid,$2::bigint,$3::int,$4,$5::int,$6::jsonb,false)", [imp_id, fid, obj["idx"], obj["name"], obj["hdr"], obj["cols"]])[0]; sheets[obj["idx"]] = cur_sid
+                if t == "sheet": flush_c(); cur_sid = conn.one("SELECT raw.add_sheet($1::uuid,$2::bigint,$3::int,$4,$5::int,$6::jsonb,false)", [imp_id, fid, obj["idx"], obj["name"], obj["hdr"], obj["cols"]])[0]; sheets[obj["idx"]] = cur_sid; cur_sn, last_r = obj["name"], 0
                 elif t == "row": cur_sid = sheets.get(obj["idx"], cur_sid); last_r = max(last_r, int(obj.get("r", 0))); cbuf.extend(obj["cells"]); (flush_c() if len(cbuf) >= 500 else None)
                 elif t == "sheet_trunc": flush_c(); (conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, sid]) if (sid := sheets.get(obj["idx"])) else None)
                 elif t == "msg": last_r = max(last_r, int(obj.get("seq", 0))); mbuf.append({"seq": obj["seq"], "t": obj["tm"], "s": obj["s"], "b": obj["b"]}); (flush_m() if len(mbuf) >= 500 else None)
@@ -31,8 +31,9 @@ def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err
         flush_c(); flush_m()
     finally: Path(nd_path).unlink(missing_ok=True)
     if done and not kill_err: return done["kind"], done["read_status"], done.get("taken_at"), done.get("place_status", "unchecked" if done["kind"] == "image" else "absent"), done.get("extracted_text"), done.get("meta", {})
-    if cur_sid is not None and last_r > 0: conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, cur_sid])
-    return kind_g, (f"read up to row {last_r}" if last_r > 0 else "kept, not read"), None, ("unchecked" if kind_g == "image" else "absent"), None, {"reason": err_r or kill_err or "reader interrupted"}
+    if cur_sid is not None and (last_r > 0 or sheets): conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, cur_sid])
+    rs = (f"read up to row {last_r}" + (f" ({cur_sn})" if len(sheets) > 1 else "")) if last_r > 0 else ("partial (interrupted)" if sheets else "kept, not read")
+    return kind_g, rs, None, ("unchecked" if kind_g == "image" else "absent"), None, {"reason": err_r or kill_err or "reader interrupted"}
 def cmd_intake(a) -> int:
     fdir, folder = Path(_env("STUDIO_FILES")), Path(a.folder)
     items, notes, total_b = walk_safe_folder(folder); fdir.mkdir(parents=True, exist_ok=True)
@@ -48,26 +49,28 @@ def cmd_intake(a) -> int:
                 try: sha, size, dst = stream_store_file(path, fdir)
                 except OSError as exc: conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 읽기 실패 건너뜀: {rel}", {"file": rel, "error": safe_text(exc.strerror or str(exc))}]); continue
                 n_files += 1; mtime, ext = safe_mtime(st.st_mtime), Path(rel).suffix.lower(); fast, nd_path, kill_err = read_file_isolated(dst, rel)
-                if fast is not None: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,NULL,'absent',NULL,$8::jsonb)", [imp_id, rel, sha, size, fast["kind"], fast["read_status"], mtime, fast["meta"]])
-                else:
-                    try:
+                conn.execute("SAVEPOINT f_sp")
+                try:
+                    if fast is not None: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,NULL,'absent',NULL,$8::jsonb)", [imp_id, rel, sha, size, fast["kind"], fast["read_status"], mtime, fast["meta"]])
+                    else:
                         fid = conn.one("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,'other','kept, not read',$5::timestamptz,NULL,'absent',NULL,'{}'::jsonb)", [imp_id, rel, sha, size, mtime])[0]
-                        conn.execute("SAVEPOINT f_sp")
-                        try:
-                            k, rs, tk, pl, et, mt = _ingest_ndjson(conn, imp_id, fid, ext, nd_path, kill_err)
-                            conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8::jsonb)", [imp_id, fid, k, rs, tk, pl, et, mt]); conn.execute("RELEASE SAVEPOINT f_sp")
-                        except PGError as exc:
-                            conn.execute("ROLLBACK TO SAVEPOINT f_sp; RELEASE SAVEPOINT f_sp"); kg = _kind_g(ext)
-                            conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,'kept, not read',NULL,$4,NULL,$5::jsonb)", [imp_id, fid, kg, "unchecked" if kg == "image" else "absent", {"reason": safe_text(str(exc))}])
-                    finally: Path(nd_path).unlink(missing_ok=True)
+                        k, rs, tk, pl, et, mt = _ingest_ndjson(conn, imp_id, fid, ext, nd_path, kill_err)
+                        if rs == "kept, not read": conn.execute("ROLLBACK TO SAVEPOINT f_sp"); conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,$8,$9,NULL,$10::jsonb)", [imp_id, rel, sha, size, k, rs, mtime, tk, pl, mt])
+                        else: conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8::jsonb)", [imp_id, fid, k, rs, tk, pl, et, mt])
+                    conn.execute("RELEASE SAVEPOINT f_sp")
+                except PGError as exc:
+                    conn.execute("ROLLBACK TO SAVEPOINT f_sp; RELEASE SAVEPOINT f_sp"); kg = _kind_g(ext)
+                    conn.execute("SAVEPOINT f_fb")
+                    try: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,'kept, not read',$6::timestamptz,NULL,$7,NULL,$8::jsonb)", [imp_id, rel, sha, size, kg, mtime, "unchecked" if kg == "image" else "absent", {"reason": safe_text(str(exc))}]); conn.execute("RELEASE SAVEPOINT f_fb")
+                    except PGError: conn.execute("ROLLBACK TO SAVEPOINT f_fb; RELEASE SAVEPOINT f_fb"); n_files -= 1; conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 기록 실패 건너뜀: {rel}", {"file": rel, "error": safe_text(str(exc))}])
+                finally: (Path(nd_path).unlink(missing_ok=True) if nd_path else None)
             conn.execute("SELECT raw.analyze_import($1::uuid)", [imp_id])
     finally: signal.signal(signal.SIGTERM, prev_term)
     with _tx("studio_look_reader") as conn: nt, nf = conn.one("SELECT (SELECT count(*) FROM raw.v_look_tables WHERE import_id=$1),(SELECT count(*) FROM raw.v_look_findings WHERE import_id=$1)", [imp_id])
     print(json.dumps({"import_id": imp_id, "state": "open", "files": n_files, "tables": nt, "findings": nf}, ensure_ascii=False) if a.json else f"{imp_id} (open, files={n_files}, findings={nf})"); return 0
 def cmd_look(a) -> int:
-    fdir = Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None
-    with _tx("studio_look_reader") as conn: look = load_look(conn, a.import_id, fdir)
-    if a.html: Path(a.html).write_text(render_look_html(look), encoding="utf-8")
+    with _tx("studio_look_reader") as conn: look = load_look(conn, a.import_id, Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None)
+    (Path(a.html).write_text(render_look_html(look), encoding="utf-8") if a.html else None)
     print(json.dumps(look, ensure_ascii=False) if a.json else "\n".join([f"import={look['import']['id']} state={look['import']['state']} files={len(look['files'])} tables={len(look['tables'])} orphans={look['orphans']['count']}", *[f" - [{f['kind']}]{' (추정)' if f['is_guess'] else ''} {f['summary']}" for f in look["findings"]]])); return 0
 def cmd_destroy(a) -> int:
     fdir, removed = Path(_env("STUDIO_FILES")), []
