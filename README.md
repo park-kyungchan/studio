@@ -1,24 +1,31 @@
-# studio
+# Studio — Raw Intake (Step 1)
 
-Raw folder intake, preview, cited agent Q&A, export, and destruction on Python 3 and PostgreSQL 17.
+Intake for arbitrary business folders into PostgreSQL 17 (`raw` schema) with content-addressed immutable originals (`STUDIO_FILES`), isolated per-file reading, PostgreSQL-based table comparisons, and bounded findings.
 
 ## Commands
 
-Set `DATABASE_URL` (PostgreSQL 17) and `STUDIO_FILES` (content-addressed blob store), then run `bin/studio`:
-
 - `bin/studio intake <folder> [--purpose "..."] [--who "..."] [--json]`
 - `bin/studio look <import_id> [--html out.html] [--json]`
+- `bin/studio orphans [--json]`
 - `bin/studio ask <import_id> "<question>" [--max-chars 16000]`
-- `bin/studio confirm <import_id>` / `bin/studio abort <import_id>`
-- `bin/studio export <import_id> <dest>` / `bin/studio destroy <import_id>`
+- `bin/studio confirm <import_id>`
+- `bin/studio abort <import_id>`
+- `bin/studio export <import_id> <dest>`
+- `bin/studio destroy <import_id>`
 - `bin/studio serve <import_id> [--host 127.0.0.1] [--port 8080]`
 
-Default safety bounds (overridable via env): `STUDIO_MAX_FILES=1000`, `STUDIO_MAX_FILE_BYTES=20971520` (20 MB; larger files are skipped rather than kept/hashed and listed in findings and `export` under `skipped_at_intake`, alongside symlinks, non-regular entries, and unreadable files/folders), `STUDIO_MAX_TOTAL_BYTES=104857600` (100 MB), `STUDIO_MAX_CELLS=100000` per spreadsheet and `STUDIO_MAX_IMPORT_CELLS=250000` per import, `STUDIO_MAX_SHEET_CHARS=5000000` per spreadsheet/chat and `STUDIO_MAX_IMPORT_CHARS=10000000` per import, `STUDIO_MAX_IMPORT_SHEETS=2000` per import, `STUDIO_MAX_MESSAGES=50000` per chat and `STUDIO_MAX_IMPORT_MESSAGES=100000` per import, `STUDIO_MAX_TEXT_CHARS=100000` per PDF/OCR and `STUDIO_MAX_IMPORT_TEXT_CHARS=5000000` per import (truncated or missing/omitted-sheet files are marked `partially read`, and files skipped after hitting an import-wide cap are kept unchanged as `kept, not read`). Findings are capped per category (200 each for contradictions, similar rows, duplicate rows, empty tables/columns, duplicate files, and unread notes; 50,000 table-pair comparisons) with explicit omission counts.
+## Design Guarantees
 
-`STUDIO_FILES` is bound to one database via `.store-identity` (`store_id`, `generation`, and a per-change random `state_token`, with `prev_token` for single-step post-commit crash recovery); `intake`, `confirm`, `abort`, and `destroy` refuse mismatched, diverged, or older restored databases before modifying state or reaping blobs. Formula cells keep both their cached Excel value (with `xl/styles.xml` date formatting in both `openpyxl` and stdlib readers) and formula text for `ask`, matched by worksheet name so chart sheets never shift cells.
+1. **Originals are write-once and never auto-deleted**: every regular file is hashed and copied by streaming to `STUDIO_FILES/<sha[:2]>/<sha>`. Nothing deletes an original except `destroy`, which removes only the files of that import that no other import names. Aborted or cut imports leave their originals on disk; `look` and `orphans` count and list unreferenced originals.
+2. **Disk check before start; only reading has limits**: `intake` refuses to start when the folder exceeds half of free disk. Every file is kept regardless of size.
+3. **Isolated child reader**: each supported file is read in a child process capped at ~600 MB (`RLIMIT_AS`) and 60 s, streaming NDJSON rows to a temporary file so the parent never holds a whole import. Over-limit or killed reads are marked `kept, not read` or `read up to row n`.
+4. **Spreadsheets via `openpyxl` only**: loaded with `data_only=False` and `data_only=True`, matched by sheet title. Formulas without stored values show as formulas; chart sheets, macros, embedded charts/images/pivots, and unread elements are named as unread.
+5. **Single bounded findings function & PostgreSQL comparisons**: `raw.add_finding` caps each finding kind (200) and records omitted counts. Cross-table and within-table comparisons run in PostgreSQL over `raw.cell`.
+6. **Least-privilege roles**: no role can write tables directly; `studio_raw_reader` reads raw data and `studio_look_reader` sees only look views and orphan checks.
 
-## Test
+## Testing
 
-```sh
-DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/studio_test make test
+```bash
+pip install --require-hashes -r requirements.txt
+DATABASE_URL=postgres://... make test
 ```
