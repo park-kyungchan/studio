@@ -13,9 +13,8 @@ def safe_text(s: str | None) -> str | None:
     if s is None: return None
     try: s.encode("utf-8"); return s.replace("\x00", "")
     except UnicodeEncodeError:
-        raw = os.fsencode(s)
-        try: return raw.decode("cp949").replace("\x00", "")
-        except UnicodeDecodeError: return raw.decode("utf-8", "replace").replace("\x00", "")
+        try: return os.fsencode(s).decode("cp949").replace("\x00", "")
+        except UnicodeDecodeError: return os.fsencode(s).decode("utf-8", "replace").replace("\x00", "")
 def fit_seg(seg: str, raw: bytes, limit: int = 235) -> str:
     if len(seg.encode("utf-8")) <= limit: return seg
     tag, p = "__" + hashlib.sha256(raw).hexdigest()[:8], Path(seg); suf = p.suffix if p.suffix and len(p.suffix.encode("utf-8")) <= 32 else ""
@@ -73,7 +72,7 @@ def walk_safe_folder(root: Path):
             except ValueError: notes.append(("safety_skip", False, f"폴더 밖 경로 거부: {rel_raw}", {"file": rel_raw, "reason": "outside_root"})); continue
             except OSError as exc: notes.append(("not_read", False, f"파일 정보 읽기 실패 건너뜀: {rel_raw}", {"file": rel_raw, "error": safe_text(exc.strerror or str(exc))})); continue
             if not stat.S_ISREG(st.st_mode): notes.append(("safety_skip", False, f"일반 파일 아님 건너뜀: {rel_raw}", {"file": rel_raw, "reason": "non_regular"})); continue
-            total += st.st_size; items.append((_safe_rel(rr_rel, used), res, st))
+            total += st.st_size; sr = _safe_rel(rr_rel, used); items.append((sr, res, st)); (notes.append(("not_read", False, f"긴 경로 축약({sr}): 원본 시작 {safe_text(rr_rel)[:200]}", {"file": sr, "original_path_prefix": safe_text(rr_rel)[:300]})) if (sr.startswith("_long_") and not rr_rel.startswith("_long_")) else None)
     return items, notes, total
 _fmt_val = lambda v: None if v is None else ("TRUE" if v else "FALSE") if isinstance(v, bool) else v.strftime("%Y-%m-%d" if (v.hour == v.minute == v.second == 0) else "%Y-%m-%d %H:%M:%S") if isinstance(v, datetime.datetime) else v.isoformat() if isinstance(v, datetime.date) else safe_text(str(v))
 def _header_and_cols(rows: list, merges: list) -> tuple[int, list[dict]]:
@@ -145,14 +144,12 @@ def _stream_rows(fp, idx: int, name: str, row_iter, merges: list, st: dict):
     for rn, cs in row_iter:
         if rn < 1 or rn > 2147483647 or any(c["c"] < 1 or c["c"] > 2147483647 for c in cs): st["bad_coord"] = True; return
         if not cs: continue
-        rc, rch = len(cs), sum(len(c.get("v") or "") + len(c.get("f") or "") for c in cs)
-        if st["cells"] + rc > st["mc"] or st["chars"] + rch > st["mch"]:
-            st["trunc"] = True; (flush_hdr() if (not emitted and buf) else None)
-            (st.__setitem__("trunc_sheet", name) or _emit(fp, {"t": "sheet_trunc", "idx": idx, "last_row": st["last_row"]})) if emitted else st["unread"].append(f"sheet:{name}(limit)"); return
+        if st["cells"] + (rc := len(cs)) > st["mc"] or st["chars"] + (rch := sum(len(c.get("v") or "") + len(c.get("f") or "") for c in cs)) > st["mch"]:
+            st["trunc"] = True; (flush_hdr() if (not emitted and buf) else None); ((st.__setitem__("trunc_sheet", name) or _emit(fp, {"t": "sheet_trunc", "idx": idx, "last_row": st["last_row"]})) if emitted else st["unread"].append(f"sheet:{name}(limit)")); return
         st["cells"] += rc; st["chars"] += rch
         if not emitted: buf.append((rn, cs)); (flush_hdr() if len(buf) >= 4 else None)
         else: _emit(fp, {"t": "row", "idx": idx, "r": rn, "cells": cs}); st["last_row"] = rn
-    if not emitted: flush_hdr()
+    (flush_hdr() if not emitted else None); _emit(fp, {"t": "sheet_done", "idx": idx})
 def _child_parse(path: Path, ext: str, stem: str, fp):
     st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "sheets": 0, "trunc_sheet": "", "unread": [], "bad_coord": False}
     mm, mt = max(1, int(os.environ.get("STUDIO_MAX_MESSAGES", "50000"))), max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "100000")))
@@ -160,41 +157,43 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
     if ext == ".xlsx":
         err, zu = _check_xlsx_zip(path)
         if err: return done("spreadsheet", "kept, not read", {"reason": err})
-        try: import openpyxl, openpyxl.worksheet._reader as _oxr  # type: ignore
+        try: import openpyxl, openpyxl.reader.excel as _oxe, openpyxl.worksheet._reader as _oxr, openpyxl.worksheet.worksheet as _oxw  # type: ignore
         except ImportError: return done("spreadsheet", "kept, not read", {"reason": "openpyxl not installed"})
-        orig_fe, wb_f, wb_v = _oxr.from_excel, None, None
+        orig_fe, orig_cmr, wb_f, wb_v = _oxr.from_excel, _oxw.Worksheet._clean_merge_range, None, None
         def _safe_fe(v, ep=_oxr.WINDOWS_EPOCH, timedelta=False):
-            try: return v if (v is None or (not timedelta and isinstance(v, (int, float)) and (v < 0 or not math.isfinite(v)))) else orig_fe(v, ep, timedelta=timedelta)
+            try: return v if (v is None or (not timedelta and isinstance(v, (int, float)) and (v <= 0 or not math.isfinite(v)))) else orig_fe(v, ep, timedelta=timedelta)
             except (OverflowError, ValueError): return v
-        _oxr.from_excel = _safe_fe
+        def _save_merge(ws, mcr):
+            r1, c1, r2, c2, h = mcr.min_row, mcr.min_col, mcr.max_row, mcr.max_col, ws.__dict__.setdefault("_studio_hidden", {})
+            [h.setdefault((r, c), cl.value) for r, c, cl in (((r, c, ws._cells.get((r, c))) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)) if (r2 - r1 + 1) * (c2 - c1 + 1) <= len(ws._cells) else ((r, c, cl) for (r, c), cl in ws._cells.items() if r1 <= r <= r2 and c1 <= c <= c2)) if (r, c) != (r1, c1) and cl is not None and cl.value is not None]; return orig_cmr(ws, mcr)
+        _oxr.from_excel, _oxw.Worksheet._clean_merge_range = _safe_fe, _save_merge
         try:
             with path.open("rb") as f1, path.open("rb") as f2:
-                wb_f, wb_v = openpyxl.load_workbook(f1, data_only=False, read_only=False), openpyxl.load_workbook(f2, data_only=True, read_only=True)
-                unread = st["unread"]; unread.extend([f"chartsheet:{_fit_title(c.title, 'chart', unread)}" for c in wb_f.chartsheets] + zu + (["macro:vbaProject"] if (getattr(wb_f, "vba_archive", None) and "macro:vbaProject" not in zu) else []))
-                has_media, has_comm = any(u.startswith("images:") for u in zu), any(u.startswith("comments(") for u in zu)
-                for idx, ws in enumerate(wb_f.worksheets, 1):
-                    title = _fit_title(ws.title, f"Sheet{idx}", unread)
+                rd = _oxe.ExcelReader(f1, read_only=False, data_only=False); rd.read(); wb_f, wb_v, unread = rd.wb, openpyxl.load_workbook(f2, data_only=True, read_only=True), st["unread"]
+                unread.extend([f"chartsheet:{_fit_title(c.title, 'chart', unread)}" for c in wb_f.chartsheets] + [f"sheet_missing:{_fit_title(sh.name, 'sheet', unread)}" for sh in rd.parser.sheets if not ((rl := rd.parser.rels.get(sh.id) if sh.id else None) and rl.target in rd.valid_files)] + zu + (["macro:vbaProject"] if (getattr(wb_f, "vba_archive", None) and "macro:vbaProject" not in zu) else []))
+                has_comm, titles = any(u.startswith("comments(") for u in zu), [_fit_title(ws.title, f"Sheet{i}", unread) for i, ws in enumerate(wb_f.worksheets, 1)]; _emit(fp, {"t": "sheet_list", "names": titles, "unread": list(unread)})
+                for idx, (ws, title) in enumerate(zip(wb_f.worksheets, titles), 1):
                     if st["trunc"]: unread.append(f"sheet:{title}(limit)"); continue
-                    unread += [f"{lbl}:{title}({n})" for attr, lbl in (("_charts", "charts"), ("_pivots", "pivots")) + (() if has_media else (("_images", "images"),)) if (n := len(getattr(ws, attr, ())))]
-                    merges = [(m.min_row, m.min_col, m.max_row, m.max_col, str(m)) for m in ws.merged_cells.ranges]
-                    f_coords = {(c.row, c.column) for c in ws._cells.values() if (isinstance(c.value, str) and c.value.startswith("=")) or hasattr(c.value, "text") or type(c.value).__name__.endswith("Formula")}
-                    cached = {}
-                    if f_coords and ws.title in wb_v.sheetnames:
-                        ws_v = wb_v[ws.title]; (ws_v.reset_dimensions() if hasattr(ws_v, "reset_dimensions") else None)
-                        cached = {(vc.row, vc.column): vc.value for vrow in ws_v.iter_rows() for vc in vrow if vc.value is not None and (vc.row, vc.column) in f_coords}
-                    by_r: dict[int, list[dict]] = {}
-                    for cl in sorted(ws._cells.values(), key=lambda x: (x.row, x.column)):
-                        if not has_comm and getattr(cl, "comment", None) is not None: unread.append(f"comments:{title}"); has_comm = True
-                        mr = next((rng for r1, c1, r2, c2, rng in merges if r1 <= cl.row <= r2 and c1 <= cl.column <= c2), None)
-                        if cl.value is None and mr is None: continue
-                        isf = (cl.row, cl.column) in f_coords; fm = _formula_str(cl.value) if isf else None
-                        val = (_fmt_val(cv_v) if (cv_v := cached.get((cl.row, cl.column))) is not None else fm) if isf else _fmt_val(cl.value)
-                        by_r.setdefault(cl.row, []).append({"r": cl.row, "c": cl.column, "ref": cl.coordinate, "v": val, "f": fm, "isf": isf, "ism": mr is not None, "mr": mr, "ish": False})
-                    _stream_rows(fp, idx, title, sorted(by_r.items()), merges, st)
+                    unread += [f"{lbl}:{title}({n})" for attr, lbl in (("_charts", "charts"), ("_pivots", "pivots")) if (n := len(getattr(ws, attr, ())))]
+                    merges, m_map, big_m = [(m.min_row, m.min_col, m.max_row, m.max_col, str(m)) for m in ws.merged_cells.ranges], {}, []
+                    for r1, c1, r2, c2, rng in merges: ([m_map.setdefault((r, c), rng) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)] if (r2 - r1 + 1) * (c2 - c1 + 1) <= 10000 and len(m_map) < 200000 else big_m.append((r1, c1, r2, c2, rng)))
+                    hid, cached = ws.__dict__.get("_studio_hidden", {}), {}; cv = lambda c: hid.get((c.row, c.column), c.value)
+                    f_coords = {(c.row, c.column) for c in ws._cells.values() if (isinstance((v := cv(c)), str) and v.startswith("=")) or hasattr(v, "text") or type(v).__name__.endswith("Formula")}
+                    if f_coords and ws.title in wb_v.sheetnames: ws_v = wb_v[ws.title]; (ws_v.reset_dimensions() if hasattr(ws_v, "reset_dimensions") else None); cached = {(vc.row, vc.column): vc.value for vrow in ws_v.iter_rows() for vc in vrow if vc.value is not None and (vc.row, vc.column) in f_coords}
+                    def _ws_rows():
+                        nonlocal has_comm
+                        for rn, grp in itertools.groupby(sorted(ws._cells.values(), key=lambda x: (x.row, x.column)), key=lambda x: x.row):
+                            cs = []
+                            for cl in grp:
+                                if not has_comm and getattr(cl, "comment", None) is not None: unread.append(f"comments:{title}"); has_comm = True
+                                mr = m_map.get((cl.row, cl.column)) or (next((rng for r1, c1, r2, c2, rng in big_m if r1 <= cl.row <= r2 and c1 <= cl.column <= c2), None) if big_m else None)
+                                if (v := cv(cl)) is None and mr is None: continue
+                                isf = (cl.row, cl.column) in f_coords; fm = _formula_str(v) if isf else None; cs.append({"r": cl.row, "c": cl.column, "ref": cl.coordinate, "v": (_fmt_val(cv_v) if (cv_v := cached.get((cl.row, cl.column))) is not None else fm) if isf else _fmt_val(v), "f": fm, "isf": isf, "ism": mr is not None, "mr": mr, "ish": False})
+                            if cs: yield rn, cs
+                    _stream_rows(fp, idx, title, _ws_rows(), merges, st)
                     if st["bad_coord"]: return done("spreadsheet", "kept, not read", {"reason": "cell coordinate out of range"})
-                rs = ((f"read up to row {st['last_row']}" + (f" ({st['trunc_sheet']})" if len(wb_f.worksheets) > 1 else "")) if st["last_row"] else ("partial (sheet limit)" if st["sheets"] else "kept, not read")) if st["trunc"] else ("read" if wb_f.worksheets else "kept, not read")
-                done("spreadsheet", rs, {"unread_parts": unread} if unread else {})
-        finally: (wb_f.close() if wb_f else None); (wb_v.close() if wb_v else None); _oxr.from_excel = orig_fe
+                done("spreadsheet", ((f"read up to row {st['last_row']}" + (f" ({st['trunc_sheet']})" if len(wb_f.worksheets) > 1 else "")) if st["last_row"] else ("partial (sheet limit)" if st["sheets"] else "kept, not read")) if st["trunc"] else (("partial (unread parts)" if unread else "read") if wb_f.worksheets else "kept, not read"), {"unread_parts": unread} if unread else {})
+        finally: (wb_f.close() if wb_f else None); (wb_v.close() if wb_v else None); _oxr.from_excel, _oxw.Worksheet._clean_merge_range = orig_fe, orig_cmr
     elif ext == ".csv":
         text, enc, err = _decode_strict(path.read_bytes())
         if err or text is None: return done("spreadsheet", "kept, not read", {"reason": err})
@@ -206,7 +205,7 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
                 prev = row
             if prev is not None and prev != [mk[:-1]]: st["unread"].append("csv:unclosed_quote"); (prev.__setitem__(-1, prev[-1][:-len(mk)]) if (prev and prev[-1].endswith(mk)) else None); yield mk_c(ri + 1, prev)
         _stream_rows(fp, 1, _fit_title(stem, "csv", st["unread"]), _csv_it(), [], st)
-        done("spreadsheet", (f"read up to row {st['last_row']}" if st["last_row"] else "kept, not read") if st["trunc"] else ("partial (unclosed quote)" if "csv:unclosed_quote" in st["unread"] else "read"), {"encoding": enc, **({"unread_parts": st["unread"]} if st["unread"] else {})})
+        done("spreadsheet", (f"read up to row {st['last_row']}" if st["last_row"] else "kept, not read") if st["trunc"] else ("partial (unclosed quote)" if "csv:unclosed_quote" in st["unread"] else ("partial (unread parts)" if st["unread"] else "read")), {"encoding": enc, **({"unread_parts": st["unread"]} if st["unread"] else {})})
     elif ext == ".txt":
         text, enc, err = _decode_strict(path.read_bytes())
         if err or text is None: return done("other", "kept, not read", {"reason": err})
@@ -227,7 +226,7 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
             else: unm.append((lno, ln))
         flush()
         if not seq: return done("other", "kept, not read", {"encoding": enc})
-        if unm: utxt = "\n".join(f"L{n}: {t}" for n, t in unm); utr = len(utxt) > mt; return done("chat", f"read up to row {seq}" if trunc else f"partial ({len(unm)} unmatched lines{', text cut' if utr else ''})", {"encoding": enc, "unmatched_lines": len(unm), "unread_parts": [f"unmatched_lines:{len(unm)}(L{','.join(str(n) for n, _ in unm[:10])}{'...' if len(unm) > 10 else ''}{',truncated' if utr else ''})"], **({"unmatched_truncated": True} if utr else {})}, extracted_text=utxt[:mt])
+        if unm: utxt = "\n".join(f"L{n}: {t}" for n, t in unm); utr = len(utxt) > mt; cut_u = (utxt[:mt].rsplit("\n", 1)[0] if "\n" in utxt[:mt] else "") if (utr and not re.match(r"^L\d+:", utxt[:mt].rsplit("\n", 1)[-1])) else utxt[:mt]; return done("chat", f"read up to row {seq}" if trunc else f"partial ({len(unm)} unmatched lines{', text cut' if utr else ''})", {"encoding": enc, "unmatched_lines": len(unm), "unread_parts": [f"unmatched_lines:{len(unm)}(L{','.join(str(n) for n, _ in unm[:10])}{'...' if len(unm) > 10 else ''}{',truncated' if utr else ''})"], **({"unmatched_truncated": True} if utr else {})}, extracted_text=cut_u)
         done("chat", f"read up to row {seq}" if trunc else "read", {"encoding": enc})
     elif ext in IMAGE_EXTS or ext == ".pdf":
         taken, place = _inspect_exif(path, ext) if ext in IMAGE_EXTS else (None, "absent"); txt, trunc, meta, empty_p = None, False, {}, []
@@ -238,7 +237,7 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
                 pages = r.stdout.split("\x0c")[:-1] if r.stdout.endswith("\x0c") else (r.stdout.split("\x0c") if r.stdout else []); empty_p = [i for i, pg in enumerate(pages, 1) if not pg.strip()]
                 if (raw_t := safe_text(r.stdout.strip())): txt, trunc = ((raw_t[:mt], True) if len(raw_t) > mt else (raw_t, False)); (meta.__setitem__("unread_parts", [f"pdf_pages_no_text:{len(empty_p)}(p{','.join(str(x) for x in empty_p[:10])}{'...' if len(empty_p) > 10 else ''})"]) if empty_p else None)
         except (subprocess.TimeoutExpired, OSError): meta["reason"] = "ocr timeout" if ext in IMAGE_EXTS else "pdf timeout"
-        done("image" if ext in IMAGE_EXTS else "pdf", "read up to row 1" if trunc else (f"partial ({len(empty_p)} unread pages)" if (txt and meta.get("unread_parts")) else ("read" if txt else "not read")), meta, extracted_text=txt, **({"taken_at": taken, "place_status": place} if ext in IMAGE_EXTS else {}))
+        (meta.setdefault("unread_parts", []).append("text_truncated") if trunc else None); done("image" if ext in IMAGE_EXTS else "pdf", (f"partial (text cut, {len(empty_p)} unread pages)" if empty_p else "partial (text cut)") if trunc else (f"partial ({len(empty_p)} unread pages)" if (txt and empty_p) else ("read" if txt else "not read")), meta, extracted_text=txt, **({"taken_at": taken, "place_status": place} if ext in IMAGE_EXTS else {}))
 def _kill_child(pid: int):
     for fn in (os.killpg, os.kill):
         try: fn(pid, signal.SIGKILL)
@@ -249,8 +248,7 @@ def read_file_isolated(blob: Path, rel: str):
     ext = Path(rel).suffix.lower()
     if ext in ARCHIVE_EXTS or ext in MACRO_EXTS: return {"kind": "archive" if ext in ARCHIVE_EXTS else "other", "read_status": "kept, not read", "meta": {"reason": "archive not unpacked" if ext in ARCHIVE_EXTS else "macro not run"}}, None, None
     if ext not in (".xlsx", ".csv", ".txt", ".pdf") and ext not in IMAGE_EXTS: return {"kind": "other", "read_status": "kept, not read", "meta": {}}, None, None
-    tf = tempfile.NamedTemporaryFile(prefix="studio_nd_", suffix=".jsonl", delete=False); tf.close()
-    mem, tmo = int(os.environ.get("STUDIO_CHILD_MEM_BYTES", str(600 * 1024 * 1024))), float(os.environ.get("STUDIO_CHILD_TIMEOUT", "60")); sys.stdout.flush(); sys.stderr.flush()
+    tf = tempfile.NamedTemporaryFile(prefix="studio_nd_", suffix=".jsonl", delete=False); tf.close(); mem, tmo = int(os.environ.get("STUDIO_CHILD_MEM_BYTES", str(600 * 1024 * 1024))), float(os.environ.get("STUDIO_CHILD_TIMEOUT", "60")); sys.stdout.flush(); sys.stderr.flush()
     if (pid := os.fork()) == 0:
         code = 0
         try:

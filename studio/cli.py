@@ -1,5 +1,5 @@
 import argparse, json, os, shutil, signal
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from studio.db import PGError, connect
@@ -13,7 +13,7 @@ _kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".csv") else "chat" if e
 def _tx(role: str):
     with connect(_env("DATABASE_URL")) as conn, conn.tx(): conn.execute(f"SET LOCAL ROLE {role}"); yield conn
 def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err: str | None):
-    kind_g, done, err_r, sheets, cbuf, mbuf, cur_sid, cur_sn, last_r = _kind_g(ext), None, None, {}, [], [], None, "", 0
+    kind_g, done, err_r, sheets, done_s, slist, pre_u, cbuf, mbuf, cur_i, cur_sid, cur_sn, last_r = _kind_g(ext), None, None, {}, set(), [], [], [], [], 0, None, "", 0
     flush_c = lambda: (conn.execute("SELECT raw.add_cells($1::uuid,$2::bigint,$3::jsonb)", [imp_id, cur_sid, cbuf]), cbuf.clear()) if (cbuf and cur_sid is not None) else None
     flush_m = lambda: (conn.execute("SELECT raw.add_messages($1::uuid,$2::bigint,$3::jsonb)", [imp_id, fid, mbuf]), mbuf.clear()) if mbuf else None
     try:
@@ -22,8 +22,10 @@ def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err
                 try: obj = json.loads(line)
                 except json.JSONDecodeError: break
                 t = obj.get("t")
-                if t == "sheet": flush_c(); cur_sid = conn.one("SELECT raw.add_sheet($1::uuid,$2::bigint,$3::int,$4,$5::int,$6::jsonb,false)", [imp_id, fid, obj["idx"], obj["name"], obj["hdr"], obj["cols"]])[0]; sheets[obj["idx"]] = cur_sid; cur_sn, last_r = obj["name"], 0
+                if t == "sheet_list": slist, pre_u = obj.get("names", []), list(obj.get("unread", []))
+                elif t == "sheet": flush_c(); cur_i = int(obj["idx"]); cur_sid = conn.one("SELECT raw.add_sheet($1::uuid,$2::bigint,$3::int,$4,$5::int,$6::jsonb,false)", [imp_id, fid, cur_i, obj["name"], obj["hdr"], obj["cols"]])[0]; sheets[cur_i] = cur_sid; cur_sn, last_r = obj["name"], 0
                 elif t == "row": cur_sid = sheets.get(obj["idx"], cur_sid); last_r = max(last_r, int(obj.get("r", 0))); cbuf.extend(obj["cells"]); (flush_c() if len(cbuf) >= 500 else None)
+                elif t == "sheet_done": flush_c(); done_s.add(int(obj["idx"]))
                 elif t == "sheet_trunc": flush_c(); (conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, sid]) if (sid := sheets.get(obj["idx"])) else None)
                 elif t == "msg": last_r = max(last_r, int(obj.get("seq", 0))); mbuf.append({"seq": obj["seq"], "t": obj["tm"], "s": obj["s"], "b": obj["b"]}); (flush_m() if len(mbuf) >= 500 else None)
                 elif t == "done": done = obj
@@ -31,9 +33,9 @@ def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err
         flush_c(); flush_m()
     finally: Path(nd_path).unlink(missing_ok=True)
     if done and not kill_err: return done["kind"], done["read_status"], done.get("taken_at"), done.get("place_status", "unchecked" if done["kind"] == "image" else "absent"), done.get("extracted_text"), done.get("meta", {})
-    if cur_sid is not None and (last_r > 0 or sheets): conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, cur_sid])
-    rs = (f"read up to row {last_r}" + (f" ({cur_sn})" if len(sheets) > 1 else "")) if last_r > 0 else ("partial (interrupted)" if sheets else "kept, not read")
-    return kind_g, rs, None, ("unchecked" if kind_g == "image" else "absent"), None, {"reason": err_r or kill_err or "reader interrupted"}
+    if (inc := cur_sid is not None and cur_i not in done_s): conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, cur_sid])
+    un = pre_u + [f"sheet:{nm}(interrupted)" for i, nm in enumerate(slist, 1) if i not in done_s and not (inc and i == cur_i and last_r > 0)]
+    return kind_g, (f"read up to row {last_r}" + (f" ({cur_sn})" if max(len(sheets), len(slist)) > 1 and cur_sn else "")) if (last_r > 0 and (inc or not sheets)) else ("partial (interrupted)" if sheets else "kept, not read"), None, ("unchecked" if kind_g == "image" else "absent"), None, {"reason": err_r or kill_err or "reader interrupted", **({"unread_parts": un} if un else {})}
 def cmd_intake(a) -> int:
     fdir, folder = Path(_env("STUDIO_FILES")), Path(a.folder)
     items, notes, total_b = walk_safe_folder(folder); fdir.mkdir(parents=True, exist_ok=True)
@@ -80,11 +82,9 @@ def cmd_destroy(a) -> int:
             with conn.tx(): conn.execute("SET LOCAL ROLE studio_intake_writer"); rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
             for sha in rep.get("unreferenced_sha256s", []):
                 if (p := fdir / sha[:2] / sha).exists(): p.unlink(); removed.append(sha)
-                try: p.parent.rmdir()
-                except OSError: pass
+                with suppress(OSError): p.parent.rmdir()
         finally:
-            try: conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
-            except Exception: pass
+            with suppress(Exception): conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
     rep["removed_sha256s"], rep["removed_blobs"] = removed, len(removed); print(json.dumps(rep, ensure_ascii=False)); return 0
 def cmd_export(a) -> int:
     fdir, out = Path(_env("STUDIO_FILES")), Path(a.dest).resolve()

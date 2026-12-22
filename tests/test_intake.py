@@ -11,50 +11,31 @@ _RELS = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://sche
 _col = lambda n: ("" if n <= 0 else _col((n - 1) // 26) + chr(65 + (n - 1) % 26))
 _sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
 
-def _make_raw_xlsx(path: Path, sheets: list[tuple[str, str]], extra: dict[str, bytes | str] | None = None):
+def _make_raw_xlsx(path: Path, sheets: list[tuple[str, str]], extra: dict[str, bytes | str] | None = None, zip_names: dict[int, str | None] | None = None):
     ov = "".join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(1, len(sheets) + 1))
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", f'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>{ov}</Types>')
         z.writestr("_rels/.rels", _RELS)
         z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + "".join(f'<sheet name="{nm}" sheetId="{i}" r:id="rId{i}"/>' for i, (nm, _) in enumerate(sheets, 1)) + '</sheets></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in range(1, len(sheets) + 1)) + '</Relationships>')
-        for i, (_, xml) in enumerate(sheets, 1): z.writestr(f"xl/worksheets/sheet{i}.xml", xml)
+        for i, (_, xml) in enumerate(sheets, 1):
+            zn = (zip_names or {}).get(i, f"xl/worksheets/sheet{i}.xml")
+            if zn: z.writestr(zn, xml)
         for k, v in (extra or {}).items(): z.writestr(k, v)
-
 def _make_xlsx(path: Path, sheet_name: str, rows: list[list], merges: list[str] = (), xxe: bool = False):
-    rx = []
-    for ri, row in enumerate(rows, 1):
-        cs = []
-        for ci, v in enumerate(row, 1):
-            if v is None: continue
-            ref = f"{_col(ci)}{ri}"
-            if isinstance(v, tuple) and v[0] == "F":
-                cs.append(f'<c r="{ref}"><f>{v[1]}</f>{"" if v[2] is None else f"<v>{v[2]}</v>"}</c>')
-            elif isinstance(v, str) and v.startswith("="): cs.append(f'<c r="{ref}"><f>{v[1:]}</f><v>0</v></c>')
-            else: cs.append(f'<c r="{ref}" t="inlineStr"><is><t>{str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}</t></is></c>')
-        rx.append(f'<row r="{ri}">{"".join(cs)}</row>')
+    rx = [f'<row r="{ri}">' + "".join(f'<c r="{_col(ci)}{ri}"><f>{v[1]}</f>{"" if v[2] is None else f"<v>{v[2]}</v>"}</c>' if (isinstance(v, tuple) and v[0] == "F") else f'<c r="{_col(ci)}{ri}"><f>{v[1:]}</f><v>0</v></c>' if (isinstance(v, str) and v.startswith("=")) else f'<c r="{_col(ci)}{ri}" t="inlineStr"><is><t>{str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}</t></is></c>' for ci, v in enumerate(row, 1) if v is not None) + "</row>" for ri, row in enumerate(rows, 1)]
     mg = f'<mergeCells count="{len(merges)}">' + "".join(f'<mergeCell ref="{m}"/>' for m in merges) + "</mergeCells>" if merges else ""
-    doc = '<!DOCTYPE foo [<!ENTITY xxe "bad">]>' if xxe else ""
-    _make_raw_xlsx(path, [(sheet_name, f'<?xml version="1.0" encoding="UTF-8"?>{doc}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{"".join(rx)}</sheetData>{mg}</worksheet>')])
-
+    _make_raw_xlsx(path, [(sheet_name, f'<?xml version="1.0" encoding="UTF-8"?>{"<!DOCTYPE foo [<!ENTITY xxe \"bad\">]>" if xxe else ""}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{"".join(rx)}</sheetData>{mg}</worksheet>')])
 def _make_jpeg(path: Path, gps: bool = False, orig_dt: bytes | None = None, mod_dt: bytes = b"2026:03:02 10:15:00\x00"):
     if orig_dt is None:
         es = [struct.pack("<HHII", 0x0132, 2, len(mod_dt), 38)] + ([struct.pack("<HHII", 0x8825, 4, 1, 58)] if gps else [])
-        ifd = struct.pack("<H", len(es)) + b"".join(es) + struct.pack("<I", 0)
-        tiff = b"II" + struct.pack("<HI", 42, 8) + ifd + b"\x00" * (38 - 8 - len(ifd)) + mod_dt + (b"37.5123,127.0456\x00\x00" if gps else b"")
+        ifd = struct.pack("<H", len(es)) + b"".join(es) + struct.pack("<I", 0); tiff = b"II" + struct.pack("<HI", 42, 8) + ifd + b"\x00" * (38 - 8 - len(ifd)) + mod_dt + (b"37.5123,127.0456\x00\x00" if gps else b"")
     else:
-        # IFD0 at 8: 0x0132 (mod_dt at 64), 0x8769 (Exif sub-IFD at 96), optional 0x8825 (GPS at 140)
         es = [struct.pack("<HHII", 0x0132, 2, len(mod_dt), 64), struct.pack("<HHII", 0x8769, 4, 1, 96)] + ([struct.pack("<HHII", 0x8825, 4, 1, 140)] if gps else [])
-        ifd0 = struct.pack("<H", len(es)) + b"".join(es) + struct.pack("<I", 0)
-        exif_ifd = struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(orig_dt), 116) + struct.pack("<I", 0)
-        buf = bytearray(b"II" + struct.pack("<HI", 42, 8) + ifd0)
-        buf.extend(b"\x00" * (64 - len(buf)) + mod_dt)
-        buf.extend(b"\x00" * (96 - len(buf)) + exif_ifd)
-        buf.extend(b"\x00" * (116 - len(buf)) + orig_dt)
-        if gps: buf.extend(b"\x00" * (140 - len(buf)) + b"37.5123,127.0456\x00\x00")
-        tiff = bytes(buf)
-    app1 = b"Exif\x00\x00" + tiff
-    path.write_bytes(b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9")
+        buf = bytearray(b"II" + struct.pack("<HI", 42, 8) + struct.pack("<H", len(es)) + b"".join(es) + struct.pack("<I", 0))
+        buf.extend(b"\x00" * (64 - len(buf)) + mod_dt); buf.extend(b"\x00" * (96 - len(buf)) + struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(orig_dt), 116) + struct.pack("<I", 0)); buf.extend(b"\x00" * (116 - len(buf)) + orig_dt)
+        (buf.extend(b"\x00" * (140 - len(buf)) + b"37.5123,127.0456\x00\x00") if gps else None); tiff = bytes(buf)
+    app1 = b"Exif\x00\x00" + tiff; path.write_bytes(b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9")
 
 class StudioIntakeTests(unittest.TestCase):
     @classmethod
@@ -193,34 +174,23 @@ class StudioIntakeTests(unittest.TestCase):
             with connect(self.db_url) as c: self.assertEqual(c.one("SELECT count(*) FROM raw.cell WHERE import_id=$1 AND raw_value='01000000009'", [imp_id])[0], 1)
 
     def test_04_bombs_30_full_sheets_streaming_and_free_disk_refusal(self):
-        d = self.tmp / "bombs"; d.mkdir()
-        (d / "ok.csv").write_text("이름,값\n가,1\n나,2\n", encoding="utf-8")
-        # 1. Zip bomb (60 MB uncompressed) and XXE
+        d = self.tmp / "bombs"; d.mkdir(); (d / "ok.csv").write_text("이름,값\n가,1\n나,2\n", encoding="utf-8")
         with zipfile.ZipFile(d / "zip_bomb.xlsx", "w", zipfile.ZIP_DEFLATED) as z: z.writestr("xl/worksheets/sheet1.xml", "A" * (60 * 1024 * 1024))
         _make_xlsx(d / "xxe.xlsx", "s1", [["a", "b"]], xxe=True)
-        # 2. Shared-formula bomb (~1 MB formula x 1000 followers -> hits child RLIMIT_AS 600MB)
-        big_f = '"' + ("A" * (1024 * 1024)) + '"&amp;A1'
-        sf_rows = '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B1000" si="0">' + big_f + '</f><v>1</v></c></row>' + "".join(f'<row r="{i}"><c r="B{i}"><f t="shared" si="0"/><v>{i}</v></c></row>' for i in range(2, 1001))
+        sf_rows = '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B1000" si="0">"' + ("A" * (1024 * 1024)) + '"&amp;A1</f><v>1</v></c></row>' + "".join(f'<row r="{i}"><c r="B{i}"><f t="shared" si="0"/><v>{i}</v></c></row>' for i in range(2, 1001))
         _make_raw_xlsx(d / "sf_bomb.xlsx", [("s1", f'<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{sf_rows}</sheetData></worksheet>')])
-        # 3. Huge merge bomb (A1:XFD1048576 -> hits child RLIMIT_AS/timeout)
         _make_xlsx(d / "huge_merge.xlsx", "s1", [["k", "v"], ["a", "1"]], merges=["A1:XFD1048576"])
-        # 4. 30 full sheets (30 sheets x 120 rows x 4 cols = 14,400 cells, tested with STUDIO_MAX_CELLS=2000 -> read up to row n)
         rx = '<row r="1"><c r="A1" t="inlineStr"><is><t>k</t></is></c><c r="B1" t="inlineStr"><is><t>v1</t></is></c><c r="C1" t="inlineStr"><is><t>v2</t></is></c><c r="D1" t="inlineStr"><is><t>v3</t></is></c></row>' + "".join(f'<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}"><v>{r}</v></c><c r="C{r}"><v>{r}</v></c><c r="D{r}"><v>{r}</v></c></row>' for r in range(2, 121))
         _make_raw_xlsx(d / "thirty_sheets.xlsx", [(f"S{i}", f'<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rx}</sheetData></worksheet>') for i in range(1, 31)])
-        # 5. Large binary file kept by streaming (no per-file size rejection)
-        big_bin = d / "large_stream.bin"; big_bin.write_bytes(b"Z" * (2 * 1024 * 1024))
-
-        # Free disk refusal: folder > half of free disk refuses to start before writing anything
-        Usage = namedtuple("usage", ["total", "used", "free"])
+        big_bin = d / "large_stream.bin"; big_bin.write_bytes(b"Z" * (2 * 1024 * 1024)); Usage = namedtuple("usage", ["total", "used", "free"])
         with mock.patch("studio.cli.shutil.disk_usage", return_value=Usage(10_000_000, 9_000_000, 1_000_000)):
             with self.assertRaises(ValueError): self._run("intake", str(d), "--json")
         self.assertFalse((self.files_dir / _sha(big_bin)[:2] / _sha(big_bin)).exists())
-
         with mock.patch.dict(os.environ, {"STUDIO_CHILD_TIMEOUT": "6", "STUDIO_MAX_CELLS": "2000"}), self._intake(d) as (_, look):
             by_f = {f["rel_path"]: f for f in look["files"]}
-            self.assertEqual(by_f["ok.csv"]["read_status"], "read"); self.assertEqual(by_f["zip_bomb.xlsx"]["read_status"], "kept, not read"); self.assertEqual(by_f["xxe.xlsx"]["read_status"], "kept, not read")
+            self.assertEqual((by_f["ok.csv"]["read_status"], by_f["zip_bomb.xlsx"]["read_status"], by_f["xxe.xlsx"]["read_status"]), ("read", "kept, not read", "kept, not read"))
             for k in ("sf_bomb.xlsx", "huge_merge.xlsx"): self.assertTrue(by_f[k]["read_status"] == "kept, not read" or by_f[k]["read_status"].startswith("read up to row "))
-            self.assertTrue(by_f["thirty_sheets.xlsx"]["read_status"].startswith("read up to row ")); self.assertEqual(by_f["large_stream.bin"]["read_status"], "kept, not read"); self.assertEqual(by_f["large_stream.bin"]["sha256"], _sha(big_bin))
+            self.assertTrue(by_f["thirty_sheets.xlsx"]["read_status"].startswith("read up to row ")); self.assertEqual((by_f["large_stream.bin"]["read_status"], by_f["large_stream.bin"]["sha256"]), ("kept, not read", _sha(big_bin)))
             self.assertTrue(any(t["rel_path"] == "thirty_sheets.xlsx" and t["truncated"] for t in look["tables"])); self.assertIn("일부만 읽음", render_look_html(look))
     def test_05_365_daily_files_sql_comparisons_and_single_finding_cap(self):
         d = self.tmp / "daily365"; d.mkdir(); body = "이름,출석\n" + "\n".join(f"학생{j:02d},출석" for j in range(1, 21)) + "\n"
@@ -232,49 +202,30 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertTrue(any("생략" in f["summary"] and f["detail"].get("omitted", 0) > 60000 for f in sims)); self.assertLess(len(render_look_html(look)), 200_000)
 
     def test_06_cut_import_abort_orphans_and_shared_originals(self):
-        # 1. Cut import (SIGTERM after blob written, before DB commit) leaves 0 DB rows, keeps blob, shown by orphans & look
-        d_cut = self.tmp / "cut"; d_cut.mkdir()
-        f_cut = d_cut / "cut_only.csv"; f_cut.write_text("k,v\n1,2\n", encoding="utf-8"); cut_sha = _sha(f_cut)
-        cut_blob = self.files_dir / cut_sha[:2] / cut_sha
+        d_cut = self.tmp / "cut"; d_cut.mkdir(); f_cut = d_cut / "cut_only.csv"; f_cut.write_text("k,v\n1,2\n", encoding="utf-8"); cut_sha = _sha(f_cut); cut_blob = self.files_dir / cut_sha[:2] / cut_sha
         from studio import parse as pmod
         real_store = pmod.stream_store_file
-        def term_after_store(src, fdir):
-            res = real_store(src, fdir); os.kill(os.getpid(), signal.SIGTERM); return res
+        def term_after_store(src, fdir): res = real_store(src, fdir); os.kill(os.getpid(), signal.SIGTERM); return res
         with mock.patch("studio.cli.stream_store_file", side_effect=term_after_store):
             with self.assertRaises(SystemExit) as se: self._run("intake", str(d_cut), "--json")
             self.assertEqual(se.exception.code, 143)
         self.assertTrue(cut_blob.exists())
         with connect(self.db_url) as c: self.assertEqual(c.one("SELECT count(*) FROM raw.import WHERE source=$1", [str(d_cut.resolve())])[0], 0)
-        orph = json.loads(self._run("orphans", "--json")[1])
-        self.assertIn(cut_sha, orph["sha256s"]); self.assertEqual(orph["count"], 1)
-
-        # 2. Shared originals, abort leaves files, destroy deletes ONLY that import's unshared files
+        orph = json.loads(self._run("orphans", "--json")[1]); self.assertIn(cut_sha, orph["sha256s"]); self.assertEqual(orph["count"], 1)
         d1, d2 = self.tmp / "sh1", self.tmp / "sh2"; d1.mkdir(); d2.mkdir()
         (d1 / "shared.csv").write_text("이름,값\n가,1\n나,2\n", encoding="utf-8"); (d1 / "only1.txt").write_text("one", encoding="utf-8")
         shutil.copy2(d1 / "shared.csv", d2 / "shared.csv"); (d2 / "only2.txt").write_text("two", encoding="utf-8")
         s_sha, o1_sha, o2_sha = _sha(d1 / "shared.csv"), _sha(d1 / "only1.txt"), _sha(d2 / "only2.txt")
-        imp1 = json.loads(self._run("intake", str(d1), "--json")[1])["import_id"]
-        imp2_ab = json.loads(self._run("intake", str(d2), "--json")[1])["import_id"]
-        # look shows orphan count/list
-        look1 = json.loads(self._run("look", imp1, "--json")[1])
-        self.assertIn(cut_sha, look1["orphans"]["sha256s"])
-        # abort removes DB rows, leaves originals on disk (now o2_sha is an orphan too!)
-        ab_rep = json.loads(self._run("abort", imp2_ab)[1])
-        self.assertEqual(ab_rep["deleted_blobs"], 0); self.assertTrue((self.files_dir / o2_sha[:2] / o2_sha).exists())
+        imp1, imp2_ab = json.loads(self._run("intake", str(d1), "--json")[1])["import_id"], json.loads(self._run("intake", str(d2), "--json")[1])["import_id"]
+        self.assertIn(cut_sha, json.loads(self._run("look", imp1, "--json")[1])["orphans"]["sha256s"])
+        ab_rep = json.loads(self._run("abort", imp2_ab)[1]); self.assertEqual(ab_rep["deleted_blobs"], 0); self.assertTrue((self.files_dir / o2_sha[:2] / o2_sha).exists())
         with connect(self.db_url) as c: self.assertEqual(c.one("SELECT count(*) FROM raw.import WHERE id=$1", [imp2_ab])[0], 0)
         self.assertEqual(set(json.loads(self._run("orphans", "--json")[1])["sha256s"]), {cut_sha, o2_sha})
-        # Re-import d2 so shared.csv is referenced by imp1 and imp2
         imp2 = json.loads(self._run("intake", str(d2), "--json")[1])["import_id"]
-        # destroy imp1: deletes ONLY o1_sha, keeps s_sha, o2_sha, and unrelated orphan cut_sha!
-        rep1 = json.loads(self._run("destroy", imp1)[1])
-        self.assertEqual(rep1["removed_sha256s"], [o1_sha]); self.assertEqual(rep1["kept_shared_blobs"], 1)
-        self.assertFalse((self.files_dir / o1_sha[:2] / o1_sha).exists())
-        self.assertTrue((self.files_dir / s_sha[:2] / s_sha).exists()); self.assertTrue(cut_blob.exists())
-        # destroy imp2: deletes s_sha and o2_sha, still leaves unrelated orphan cut_sha untouched
-        rep2 = json.loads(self._run("destroy", imp2)[1])
-        self.assertEqual(set(rep2["removed_sha256s"]), {s_sha, o2_sha})
-        self.assertFalse((self.files_dir / s_sha[:2] / s_sha).exists()); self.assertTrue(cut_blob.exists())
-        cut_blob.unlink()
+        rep1 = json.loads(self._run("destroy", imp1)[1]); self.assertEqual((rep1["removed_sha256s"], rep1["kept_shared_blobs"]), ([o1_sha], 1))
+        self.assertFalse((self.files_dir / o1_sha[:2] / o1_sha).exists()); self.assertTrue((self.files_dir / s_sha[:2] / s_sha).exists() and cut_blob.exists())
+        rep2 = json.loads(self._run("destroy", imp2)[1]); self.assertEqual(set(rep2["removed_sha256s"]), {s_sha, o2_sha})
+        self.assertFalse((self.files_dir / s_sha[:2] / s_sha).exists()); self.assertTrue(cut_blob.exists()); cut_blob.unlink()
 
     def test_07_non_utf8_names_walk_skips_and_role_rights(self):
         d = self.tmp / "cp949_and_roles"; d.mkdir(); db = os.fsencode(d)
@@ -334,26 +285,15 @@ class StudioIntakeTests(unittest.TestCase):
         finally: self._run("destroy", imp_id)
 
     def test_08_workbook_unread_parts_datatable_stale_dim_hostile_coord_and_midrow(self):
-        d = self.tmp / "wb_edge"; d.mkdir()
-        (d / "good.csv").write_text("이름,값\n가,1\n나,2\n", encoding="utf-8")
-        # 1. Embedded PNG + drawing + cell comment (no Pillow installed)
-        pic_wb = d / "pic_comment.xlsx"
+        d = self.tmp / "wb_edge"; d.mkdir(); (d / "good.csv").write_text("이름,값\n가,1\n나,2\n", encoding="utf-8"); pic_wb = d / "pic_comment.xlsx"
         _make_xlsx(pic_wb, "시트1", [["이름", "금액"], ["가", "1000"]])
         with zipfile.ZipFile(pic_wb, "a", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("xl/media/image1.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
-            z.writestr("xl/drawings/drawing1.xml", '<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>')
-            z.writestr("xl/comments1.xml", '<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><commentList><comment ref="B2"><text><t>미납! 실제 2000</t></text></comment></commentList></comments>')
-        # 2. DataTableFormula + stale <dimension> tag (cached value 42 outside A1:A1)
+            z.writestr("xl/media/image1.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16); z.writestr("xl/drawings/drawing1.xml", '<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>'); z.writestr("xl/comments1.xml", '<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><commentList><comment ref="B2"><text><t>미납! 실제 2000</t></text></comment></commentList></comments>')
         _make_raw_xlsx(d / "datatable.xlsx", [("표", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:A1"/><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>이름</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>가</t></is></c><c r="B2"><f t="dataTable" ref="B2:B2" dt2D="1" r1="A1" r2="A2"/><v>42</v></c></row></sheetData></worksheet>')])
-        # 3. Hostile coordinate > int4 max (including after a valid first sheet -> must NOT fail sibling files or leave sheet 1 stored)
-        _make_raw_xlsx(d / "big_row.xlsx", [
-            ("Valid1", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>k</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>ok</t></is></c></row></sheetData></worksheet>'),
-            ("Bad2", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3000000000"><c r="A3000000000"><v>7</v></c></row></sheetData></worksheet>'),
-        ])
-
+        _make_raw_xlsx(d / "big_row.xlsx", [("Valid1", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>k</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>ok</t></is></c></row></sheetData></worksheet>'), ("Bad2", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3000000000"><c r="A3000000000"><v>7</v></c></row></sheetData></worksheet>')])
         with self._intake(d) as (imp_id, look):
             by_f = {f["rel_path"]: f for f in look["files"]}
-            self.assertEqual(by_f["good.csv"]["read_status"], "read"); self.assertEqual(by_f["big_row.xlsx"]["read_status"], "kept, not read"); self.assertFalse(any(t["rel_path"] == "big_row.xlsx" for t in look["tables"]))
+            self.assertEqual((by_f["good.csv"]["read_status"], by_f["big_row.xlsx"]["read_status"]), ("read", "kept, not read")); self.assertFalse(any(t["rel_path"] == "big_row.xlsx" for t in look["tables"]))
             nr = [f["summary"] for f in look["findings"] if f["kind"] == "not_read" and "pic_comment.xlsx" in f["summary"]]; self.assertTrue(any("images" in s and "drawings" in s and "comments" in s for s in nr), nr)
             with connect(self.db_url) as c: dt_cell = c.one("SELECT c.raw_value,c.formula FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1 AND f.rel_path='datatable.xlsx' AND c.col_ref='B2'", [imp_id])
             self.assertEqual(dt_cell, ("42", "=TABLE(A1,A2)")); self.assertNotIn("object at 0x", self._run("ask", imp_id, "42")[1])
@@ -460,4 +400,47 @@ class StudioIntakeTests(unittest.TestCase):
             def one(self, *_): self.i += 1; return (self.i,)
             def execute(self, *_): pass
         self.assertEqual(_ingest_ndjson(_StubC(), "00000000-0000-0000-0000-000000000000", 1, ".xlsx", nd2.name, "time limit (60.0s)")[1], "read up to row 2 (S2)")
+
+    def test_13_r3_killed_sheet_missing_merged_hidden_and_notes(self):
+        import openpyxl  # type: ignore
+        from openpyxl.chart import BarChart  # type: ignore
+        d = self.tmp / "r3_cases"; d.mkdir(); ok_s = '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>k</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>v</t></is></c></row></sheetData></worksheet>'
+        _make_raw_xlsx(d / "missing_sh.xlsx", [("A", ok_s), ("B", ok_s), ("C", ok_s)], zip_names={2: "xl/worksheets/Sheet2.xml", 3: None})
+        _make_raw_xlsx(d / "merge_val.xlsx", [("M", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>이름</t></is></c><c r="B1" t="inlineStr"><is><t>값</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>가</t></is></c><c r="B2"><v>100</v></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>나</t></is></c><c r="B3"><v>55555</v></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>다</t></is></c><c r="B4"><f>1+2</f></c></row></sheetData><mergeCells count="1"><mergeCell ref="B2:B4"/></mergeCells></worksheet>')])
+        m_rows = ['<row r="1"><c r="A1" t="inlineStr"><is><t>k</t></is></c><c r="B1" t="inlineStr"><is><t>v</t></is></c></row>'] + [f'<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}"><v>{r}</v></c><c r="C{r}"><v>{r}</v></c></row>' for r in range(2, 3002)]
+        _make_raw_xlsx(d / "many_merges.xlsx", [("S1", f'<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{"".join(m_rows)}</sheetData><mergeCells count="3000">{"".join(f"<mergeCell ref=\"A{r}:B{r}\"/>" for r in range(2, 3002))}</mergeCells></worksheet>')])
+        wb0 = openpyxl.Workbook(); w0 = wb0.active; w0.title = "날짜0"; w0.append(["이름", "날짜"]); w0.append(["가", 0]); w0["B2"].number_format = "yyyy-mm-dd"
+        for i in range(6): wb0.create_chartsheet(title=f"차트{i}_" + ("긴" * 95)).add_chart(BarChart())
+        wb0.save(d / "long_unread_name.xlsx"); (d / "tabs.csv").write_text("이름,메모\n가,값\n나,\"\t\n\"\n다,값2\n", encoding="utf-8"); (d / "cut_prefix.txt").write_text("메모1: 가나다라마바사\n메모2: 둘째줄\n[A] [오전 9:00] ok\n", encoding="utf-8")
+        deep = d
+        for i in range(16): deep = deep / f"p0_{i:02d}_{'x' * 180}"
+        deep.mkdir(parents=True); (deep / "deep_leaf.csv").write_text("이름,값\n가,1\n", encoding="utf-8"); t0 = time.monotonic()
+        with mock.patch.dict(os.environ, {"STUDIO_MAX_TEXT_CHARS": "17"}), self._intake(d) as (imp_id, look):
+            self.assertLess(time.monotonic() - t0, 20.0); by_f = {f["rel_path"]: f for f in look["files"]}; self.assertNotEqual(by_f["missing_sh.xlsx"]["read_status"], "read")
+            self.assertTrue(any("missing_sh.xlsx" in f["summary"] and "sheet_missing:B" in f["summary"] and "sheet_missing:C" in f["summary"] for f in look["findings"] if f["kind"] == "not_read"), look["findings"])
+            with connect(self.db_url) as c:
+                mc = {r[0]: r[1:] for r in c.query("SELECT c.col_ref,c.raw_value,c.formula,c.is_merged,c.merge_range FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1 AND f.rel_path='merge_val.xlsx'", [imp_id])}
+                dz = c.one("SELECT c.raw_value FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1 AND f.rel_path='long_unread_name.xlsx' AND c.col_ref='B2'", [imp_id])[0]
+            self.assertEqual((mc["B3"], mc["B4"], dz), (("55555", None, True, "B2:B4"), ("=1+2", "=1+2", True, "B2:B4"), "0"))
+            self.assertTrue(any(e["file"] == "merge_val.xlsx" and "55555" in e["text"] for e in json.loads(self._run("ask", imp_id, "55555")[1])["evidence"]))
+            self.assertTrue(any(f["kind"] == "not_read" and "미읽음 요소" in f["summary"] and "long_unread_name.xlsx" in f["summary"] for f in look["findings"]), look["findings"])
+            self.assertEqual(next(c for c in next(t for t in look["tables"] if t["rel_path"] == "tabs.csv")["columns"] if c["name"] == "메모")["blanks"], 1)
+            self.assertTrue(any(f["kind"] == "not_read" and "p0_00_" in f["summary"] for f in look["findings"]), look["findings"])
+            self.assertFalse(any(e["sheet"] == "chat" and e["text"].startswith("L") for e in json.loads(self._run("ask", imp_id, "L ok")[1])["evidence"] if e["file"] == "cut_prefix.txt"))
+        class _TrackC:
+            def __init__(self): self.i, self.truncs = 0, []
+            def one(self, *_): self.i += 1; return (self.i,)
+            def execute(self, sql, ps=None): (self.truncs.append(ps[1]) if "mark_sheet_truncated" in sql else None)
+        for lines, exp_rs, exp_tr, exp_un in [
+            (['{"t":"sheet_list","names":["표지","원장","끝"],"unread":[]}', '{"t":"sheet","idx":1,"name":"표지","hdr":1,"cols":[]}', '{"t":"row","idx":1,"r":3,"cells":[]}', '{"t":"sheet_done","idx":1}'], "partial (interrupted)", [], ["sheet:원장(interrupted)", "sheet:끝(interrupted)"]),
+            (['{"t":"sheet_list","names":["A","B","C"],"unread":[]}', '{"t":"sheet","idx":1,"name":"A","hdr":1,"cols":[]}', '{"t":"row","idx":1,"r":3,"cells":[]}', '{"t":"sheet_done","idx":1}', '{"t":"sheet","idx":2,"name":"B","hdr":1,"cols":[]}', '{"t":"row","idx":2,"r":12,"cells":[]}'], "read up to row 12 (B)", [2], ["sheet:C(interrupted)"]),
+            (['{"t":"sheet_list","names":["A","B","C"],"unread":[]}', '{"t":"sheet","idx":1,"name":"A","hdr":1,"cols":[]}', '{"t":"row","idx":1,"r":2,"cells":[]}'], "read up to row 2 (A)", [1], ["sheet:B(interrupted)", "sheet:C(interrupted)"]),
+        ]:
+            tc, nd = _TrackC(), tempfile.NamedTemporaryFile("w+", delete=False); nd.write("\n".join(lines) + "\n"); nd.close()
+            _, rs, _, _, _, mt = _ingest_ndjson(tc, "00000000-0000-0000-0000-000000000000", 1, ".xlsx", nd.name, "memory limit"); self.assertEqual((rs, tc.truncs, mt.get("unread_parts")), (exp_rs, exp_tr, exp_un))
+        wb3 = openpyxl.Workbook(); wb3.active.title = "S1"; wb3.active.append(["k", "v"]); wb3.create_sheet("S2").append(["k", "v"]); p3 = d / "three.xlsx"; wb3.save(p3); evs = self._parse_ev(p3, ".xlsx", "three")
+        self.assertEqual((evs[0]["t"], evs[0]["names"], [e["idx"] for e in evs if e["t"] == "sheet_done"]), ("sheet_list", ["S1", "S2"], [1, 2]))
+        p_pdf = d / "big.pdf"; p_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        with mock.patch.dict(os.environ, {"STUDIO_MAX_TEXT_CHARS": "20"}), mock.patch("studio.parse.shutil.which", return_value="/usr/bin/pdftotext"), mock.patch("studio.parse.subprocess.run", return_value=subprocess.CompletedProcess(["pdftotext"], 0, ("A" * 50) + "\x0c\x0c", "")): ev_p = self._parse_ev(p_pdf, ".pdf", "big")[0]
+        self.assertNotIn("row 1", ev_p["read_status"]); self.assertIn("text cut", ev_p["read_status"]); self.assertIn("text_truncated", ev_p["meta"].get("unread_parts", []))
 if __name__ == "__main__": unittest.main()

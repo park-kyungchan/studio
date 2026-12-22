@@ -1,7 +1,6 @@
 import html, json, re
 from pathlib import Path
-_ORDER = {"contradiction": 0, "not_read": 1, "safety_skip": 2, "duplicate_row": 3, "duplicate_file": 4, "empty": 5, "similar_row": 6}
-_HEX = set("0123456789abcdef")
+_ORDER, _HEX = {"contradiction": 0, "not_read": 1, "safety_skip": 2, "duplicate_row": 3, "duplicate_file": 4, "empty": 5, "similar_row": 6}, set("0123456789abcdef")
 def find_orphans(conn, fdir: Path | None) -> dict:
     shas = sorted(p.name for s in fdir.iterdir() if s.is_dir() and len(s.name) == 2 and set(s.name) <= _HEX for p in s.iterdir() if p.is_file() and len(p.name) == 64 and set(p.name) <= _HEX) if (fdir and fdir.is_dir()) else []
     tmps = sorted(p.name for p in fdir.iterdir() if p.is_file() and p.name.startswith(".tmp.")) if (fdir and fdir.is_dir()) else []
@@ -23,7 +22,8 @@ def ask_import(conn, import_id: str, question: str, max_chars: int = 16000) -> d
         full = f"[{tm}] {snd}: {body}"; t, cut = clip(full, 2000); cands.append((sum(2 for tk in toks if tk in full.lower()), {"file": rel, "sheet": "chat", "row": seq, "text": t}, cut))
     for rel, kind, ext in conn.query("SELECT rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1 AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
         for lno, ln in enumerate(ext.splitlines(), 1):
-            if (s := ln.strip()): sh, rn, tx = ("unmatched", int(m.group(1)), m.group(2) or s) if (kind == "chat" and (m := re.match(r"^L(\d+):\s*(.*)$", s))) else (kind, lno, s); t, cut = clip(tx, 1000); cands.append((sum(2 for tk in toks if tk in tx.lower()) + sum(1 for tk in toks if tk in rel.lower()), {"file": rel, "sheet": sh, "row": rn, "text": t}, cut))
+            if not (s := ln.strip()) or (kind == "chat" and not (m := re.match(r"^L(\d+):\s*(.*)$", s))): continue
+            sh, rn, tx = ("unmatched", int(m.group(1)), m.group(2) or s) if kind == "chat" else (kind, lno, s); t, cut = clip(tx, 1000); cands.append((sum(2 for tk in toks if tk in tx.lower()) + sum(1 for tk in toks if tk in rel.lower()), {"file": rel, "sheet": sh, "row": rn, "text": t}, cut))
     cands.sort(key=lambda x: (-x[0], x[1]["file"], x[1]["row"]))
     rf = conn.query("SELECT kind,is_guess,summary FROM raw.v_look_findings WHERE import_id=$1 ORDER BY id LIMIT 16", [import_id])
     res, budget = {"import_id": import_id, "question": question, "mode": "raw_unmodeled", "model_called": False, "evidence": [], "findings": [], "truncated": len(rf) > 15}, max(256, max_chars)
