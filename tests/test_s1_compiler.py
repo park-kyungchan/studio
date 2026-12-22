@@ -9,50 +9,25 @@ BASE = json.loads((ROOT / "examples" / "civic_club.v1.json").read_text(encoding=
 
 # Second example: 3 object types, 2 links, 2-hop forward & reverse paths, non-admin property policy, no civic_club names
 PROJECT_HUB = {
-    "format": "studio-model/v1", "org_domain": "project_hub", "version": 1, "roles": ["director", "lead", "analyst"],
+    "format": "studio-model/v1", "org_domain": "project_hub", "version": 1, "roles": ["director", "lead", "analyst"], "migrations": [],
     "value_types": {"vt_slots": {"base": "integer", "min": 1, "max": 50}, "vt_assign_state": {"base": "string", "enum": ["open", "done"]}},
     "object_types": {
         "ot_workspace": {
-            "api_name": "Workspace", "display_name": "Workspace", "plural_display_name": "Workspaces", "status": "active",
-            "primary_key": {"id": "pr_ws_oid", "type": "uuid"}, "title": "pr_ws_name", "unique": [["pr_ws_name"]], "append_only": False,
-            "properties": {
-                "pr_ws_name": {"api_name": "name", "type": "string", "max_bytes": 80, "required": True, "status": "active"},
-                "pr_ws_owner": {"api_name": "ownerActor", "type": "uuid", "is_person_id": True, "on_erase": "keep_without_person", "required": True, "status": "active"},
-                "pr_ws_budget": {"api_name": "budgetNote", "type": "string", "max_bytes": 200, "required": False, "status": "active"},
-            },
-            "object_policy": {"any": [
-                {"role": "director"}, {"role": "lead", "actor_match": "pr_ws_owner"},
-                {"role": "analyst", "path": [{"link": "lk_tk_ws", "dir": "reverse"}, {"link": "lk_as_tk", "dir": "reverse", "where": {"eq": ["pr_as_state", "open"]}, "actor_match": "pr_as_person"}]},
-            ]},
+            "api_name": "Workspace", "display_name": "Workspace", "plural_display_name": "Workspaces", "status": "active", "primary_key": {"id": "pr_ws_oid", "type": "uuid"}, "title": "pr_ws_name", "unique": [["pr_ws_name"]], "append_only": False,
+            "properties": {"pr_ws_name": {"api_name": "name", "type": "string", "max_bytes": 80, "required": True, "status": "active"}, "pr_ws_owner": {"api_name": "ownerActor", "type": "uuid", "is_person_id": True, "on_erase": "keep_without_person", "required": True, "status": "active"}, "pr_ws_budget": {"api_name": "budgetNote", "type": "string", "max_bytes": 200, "required": False, "status": "active"}},
+            "object_policy": {"any": [{"role": "director"}, {"role": "lead", "actor_match": "pr_ws_owner"}, {"role": "analyst", "path": [{"link": "lk_tk_ws", "dir": "reverse"}, {"link": "lk_as_tk", "dir": "reverse", "where": {"eq": ["pr_as_state", "open"]}, "actor_match": "pr_as_person"}]}]},
             "property_policies": {"pp_lead_budget": {"properties": ["pr_ws_budget"], "policy": {"any": [{"role": "director"}, {"role": "lead"}]}}},
         },
         "ot_task": {
-            "api_name": "Task", "display_name": "Task", "plural_display_name": "Tasks", "status": "active",
-            "primary_key": {"id": "pr_tk_oid", "type": "uuid"}, "title": "pr_tk_label", "unique": [["pr_tk_ws", "pr_tk_label"]], "append_only": False,
-            "properties": {
-                "pr_tk_ws": {"api_name": "workspace", "type": {"ref": "ot_workspace"}, "required": True, "status": "active"},
-                "pr_tk_label": {"api_name": "label", "type": "string", "max_bytes": 80, "required": True, "status": "active"},
-                "pr_tk_limit": {"api_name": "slotLimit", "type": {"value_type": "vt_slots"}, "required": True, "status": "active"},
-            },
-            "object_policy": {"any": [
-                {"role": "director"},
-                {"role": "lead", "path": [{"link": "lk_tk_ws", "dir": "forward", "actor_match": "pr_ws_owner"}]},
-                {"role": "analyst", "path": [{"link": "lk_as_tk", "dir": "reverse", "where": {"eq": ["pr_as_state", "open"]}, "actor_match": "pr_as_person"}]},
-            ]},
+            "api_name": "Task", "display_name": "Task", "plural_display_name": "Tasks", "status": "active", "primary_key": {"id": "pr_tk_oid", "type": "uuid"}, "title": "pr_tk_label", "unique": [["pr_tk_ws", "pr_tk_label"]], "append_only": False,
+            "properties": {"pr_tk_ws": {"api_name": "workspace", "type": {"ref": "ot_workspace"}, "required": True, "status": "active"}, "pr_tk_label": {"api_name": "label", "type": "string", "max_bytes": 80, "required": True, "status": "active"}, "pr_tk_limit": {"api_name": "slotLimit", "type": {"value_type": "vt_slots"}, "required": True, "status": "active"}},
+            "object_policy": {"any": [{"role": "director"}, {"role": "lead", "path": [{"link": "lk_tk_ws", "dir": "forward", "actor_match": "pr_ws_owner"}]}, {"role": "analyst", "path": [{"link": "lk_as_tk", "dir": "reverse", "where": {"eq": ["pr_as_state", "open"]}, "actor_match": "pr_as_person"}]}]},
             "property_policies": {},
         },
         "ot_assignment": {
-            "api_name": "Assignment", "display_name": "Assignment", "plural_display_name": "Assignments", "status": "active",
-            "primary_key": {"id": "pr_as_oid", "type": "uuid"}, "title": "pr_as_state", "unique": [["pr_as_tk", "pr_as_person"]], "append_only": False,
-            "properties": {
-                "pr_as_tk": {"api_name": "task", "type": {"ref": "ot_task"}, "required": True, "status": "active"},
-                "pr_as_person": {"api_name": "assigneeActor", "type": "uuid", "is_person_id": True, "on_erase": "delete", "required": True, "status": "active"},
-                "pr_as_state": {"api_name": "state", "type": {"value_type": "vt_assign_state"}, "required": True, "status": "active"},
-            },
-            "object_policy": {"any": [
-                {"role": "director"}, {"role": "analyst", "actor_match": "pr_as_person"},
-                {"role": "lead", "path": [{"link": "lk_as_tk", "dir": "forward"}, {"link": "lk_tk_ws", "dir": "forward", "actor_match": "pr_ws_owner"}]},
-            ]},
+            "api_name": "Assignment", "display_name": "Assignment", "plural_display_name": "Assignments", "status": "active", "primary_key": {"id": "pr_as_oid", "type": "uuid"}, "title": "pr_as_state", "unique": [["pr_as_tk", "pr_as_person"]], "append_only": False,
+            "properties": {"pr_as_tk": {"api_name": "task", "type": {"ref": "ot_task"}, "required": True, "status": "active"}, "pr_as_person": {"api_name": "assigneeActor", "type": "uuid", "is_person_id": True, "on_erase": "delete", "required": True, "status": "active"}, "pr_as_state": {"api_name": "state", "type": {"value_type": "vt_assign_state"}, "required": True, "status": "active"}},
+            "object_policy": {"any": [{"role": "director"}, {"role": "analyst", "actor_match": "pr_as_person"}, {"role": "lead", "path": [{"link": "lk_as_tk", "dir": "forward"}, {"link": "lk_tk_ws", "dir": "forward", "actor_match": "pr_ws_owner"}]}]},
             "property_policies": {},
         },
     },
@@ -61,44 +36,16 @@ PROJECT_HUB = {
         "lk_as_tk": {"from": "ot_assignment", "via": "pr_as_tk", "to": "ot_task", "cardinality": "many_to_one", "names": {"forward": "task", "reverse": "assignments"}, "status": "active"},
     },
     "action_types": {
-        "ac_new_ws": {
-            "api_name": "createWorkspace", "status": "active", "locks": [],
-            "parameters": {"name": {"type": "string", "max_bytes": 80, "required": True}, "ownerActor": {"type": "uuid", "is_person_id": True, "required": True}, "budgetNote": {"type": "string", "max_bytes": 200, "required": False}},
-            "submission_criteria": [{"code": "director_only", "view": "as_caller", "all": [{"actor_role": "director"}]}],
-            "rules": [{"create_object": "ot_workspace", "set": {"pr_ws_name": "$name", "pr_ws_owner": "$ownerActor", "pr_ws_budget": "$budgetNote"}}],
-        },
-        "ac_new_task": {
-            "api_name": "createTask", "status": "active", "locks": ["$workspace"],
-            "parameters": {"workspace": {"type": {"ref": "ot_workspace"}, "required": True}, "label": {"type": "string", "max_bytes": 80, "required": True}, "slotLimit": {"type": {"value_type": "vt_slots"}, "required": True}},
-            "submission_criteria": [{"code": "not_owner_or_director", "view": "as_caller", "any": [{"actor_role": "director"}, {"all": [{"actor_role": "lead"}, {"actor_match": "$workspace.pr_ws_owner"}]}]}],
-            "rules": [{"create_object": "ot_task", "set": {"pr_tk_ws": "$workspace", "pr_tk_label": "$label", "pr_tk_limit": "$slotLimit"}}],
-        },
-        "ac_assign": {
-            "api_name": "assignAnalyst", "status": "active", "locks": ["$task"],
-            "parameters": {"task": {"type": {"ref": "ot_task"}, "required": True}, "assigneeActor": {"type": "uuid", "is_person_id": True, "required": True}},
-            "submission_criteria": [
-                {"code": "not_lead_or_director", "view": "as_caller", "any": [{"actor_role": "director"}, {"all": [{"actor_role": "lead"}, {"actor_match": "$task.pr_tk_ws.pr_ws_owner"}]}]},
-                {"code": "dup_assign", "view": "as_system", "none": [{"linked": {"from": "$task", "link": "lk_as_tk", "dir": "reverse", "where": {"eq": ["pr_as_person", "$assigneeActor"]}}}]},
-                {"code": "task_full", "view": "as_system", "all": [{"lt": [{"count_linked": {"from": "$task", "link": "lk_as_tk", "dir": "reverse", "where": {"eq": ["pr_as_state", "open"]}}}, "$task.pr_tk_limit"]}]},
-            ],
-            "rules": [{"create_object": "ot_assignment", "set": {"pr_as_tk": "$task", "pr_as_person": "$assigneeActor", "pr_as_state": "open"}}],
-        },
-        "ac_close_assign": {
-            "api_name": "closeAssignment", "status": "active", "locks": ["$assignment.pr_as_tk"],
-            "parameters": {"assignment": {"type": {"ref": "ot_assignment"}, "required": True}},
-            "submission_criteria": [
-                {"code": "not_allowed_close", "view": "as_caller", "any": [{"actor_role": "director"}, {"all": [{"actor_role": "analyst"}, {"actor_match": "$assignment.pr_as_person"}]}, {"all": [{"actor_role": "lead"}, {"actor_match": "$assignment.pr_as_tk.pr_tk_ws.pr_ws_owner"}]}]},
-                {"code": "not_open", "view": "as_caller", "all": [{"eq": ["$assignment.pr_as_state", "open"]}]},
-            ],
-            "rules": [{"modify_object": "ot_assignment", "target": "$assignment", "set": {"pr_as_state": "done"}}],
-        },
+        "ac_new_ws": {"api_name": "createWorkspace", "status": "active", "locks": [], "parameters": {"name": {"type": "string", "max_bytes": 80, "required": True}, "ownerActor": {"type": "uuid", "is_person_id": True, "required": True}, "budgetNote": {"type": "string", "max_bytes": 200, "required": False}}, "submission_criteria": [{"code": "director_only", "view": "as_caller", "all": [{"actor_role": "director"}]}], "rules": [{"create_object": "ot_workspace", "set": {"pr_ws_name": "$name", "pr_ws_owner": "$ownerActor", "pr_ws_budget": "$budgetNote"}}]},
+        "ac_new_task": {"api_name": "createTask", "status": "active", "locks": ["$workspace"], "parameters": {"workspace": {"type": {"ref": "ot_workspace"}, "required": True}, "label": {"type": "string", "max_bytes": 80, "required": True}, "slotLimit": {"type": {"value_type": "vt_slots"}, "required": True}}, "submission_criteria": [{"code": "not_owner_or_director", "view": "as_caller", "any": [{"actor_role": "director"}, {"all": [{"actor_role": "lead"}, {"actor_match": "$workspace.pr_ws_owner"}]}]}], "rules": [{"create_object": "ot_task", "set": {"pr_tk_ws": "$workspace", "pr_tk_label": "$label", "pr_tk_limit": "$slotLimit"}}]},
+        "ac_assign": {"api_name": "assignAnalyst", "status": "active", "locks": ["$task"], "parameters": {"task": {"type": {"ref": "ot_task"}, "required": True}, "assigneeActor": {"type": "uuid", "is_person_id": True, "required": True}}, "submission_criteria": [{"code": "not_lead_or_director", "view": "as_caller", "any": [{"actor_role": "director"}, {"all": [{"actor_role": "lead"}, {"actor_match": "$task.pr_tk_ws.pr_ws_owner"}]}]}, {"code": "dup_assign", "view": "as_system", "none": [{"linked": {"from": "$task", "link": "lk_as_tk", "dir": "reverse", "where": {"eq": ["pr_as_person", "$assigneeActor"]}}}]}, {"code": "task_full", "view": "as_system", "all": [{"lt": [{"count_linked": {"from": "$task", "link": "lk_as_tk", "dir": "reverse", "where": {"eq": ["pr_as_state", "open"]}}}, "$task.pr_tk_limit"]}]}], "rules": [{"create_object": "ot_assignment", "set": {"pr_as_tk": "$task", "pr_as_person": "$assigneeActor", "pr_as_state": "open"}}]},
+        "ac_close_assign": {"api_name": "closeAssignment", "status": "active", "locks": ["$assignment.pr_as_tk"], "parameters": {"assignment": {"type": {"ref": "ot_assignment"}, "required": True}}, "submission_criteria": [{"code": "not_allowed_close", "view": "as_caller", "any": [{"actor_role": "director"}, {"all": [{"actor_role": "analyst"}, {"actor_match": "$assignment.pr_as_person"}]}, {"all": [{"actor_role": "lead"}, {"actor_match": "$assignment.pr_as_tk.pr_tk_ws.pr_ws_owner"}]}]}, {"code": "not_open", "view": "as_caller", "all": [{"eq": ["$assignment.pr_as_state", "open"]}]}], "rules": [{"modify_object": "ot_assignment", "target": "$assignment", "set": {"pr_as_state": "done"}}]},
     },
     "grants": [
         {"role": "director", "metadata": True, "read": ["ot_workspace", "ot_task", "ot_assignment"], "actions": ["ac_new_ws", "ac_new_task", "ac_assign", "ac_close_assign"], "action_log_read": True},
         {"role": "lead", "metadata": True, "read": ["ot_workspace", "ot_task", "ot_assignment"], "actions": ["ac_new_task", "ac_assign", "ac_close_assign"], "action_log_read": False},
         {"role": "analyst", "metadata": True, "read": ["ot_workspace", "ot_task", "ot_assignment"], "actions": ["ac_close_assign"], "action_log_read": False},
     ],
-    "migrations": [],
 }
 
 def strip_stored_model(sql: str) -> str:
@@ -161,8 +108,8 @@ class StudioS1CompilerTests(unittest.TestCase):
         self.assertIn("FORCE ROW LEVEL SECURITY", sql)
         self.assertIn("SET search_path = pg_catalog, ont_auth, pg_temp", sql)
         self.assertIn("transaction_isolation", sql)
-        self.assertIn('COALESCE((EXISTS (SELECT 1 FROM ont_data."ot_enrolment"', sql)
-        self.assertIn("), true)", sql)  # fail-closed none
+        self.assertIn("SELECT COALESCE(((NOT (", sql)  # pure 3VL to root, coalesced once
+        self.assertNotIn("COALESCE((EXISTS", sql)  # no inner COALESCE inside none
 
     def test_refusals_01_to_12(self):
         m = copy.deepcopy(BASE); m["object_types"]["ot_session"]["object_policy"]["any"][0]["raw_sql"] = "1=1"; self._refuse(m, "raw_sql")

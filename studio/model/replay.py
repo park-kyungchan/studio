@@ -37,7 +37,7 @@ def validate_replay(replay: dict, m: Model):
     if not isinstance(replay["cases"], list) or not replay["cases"]: raise ValueError("replay.cases empty")
     for ci, case in enumerate(replay["cases"]):
         _chk_keys(case, {"id", "rules", "why", "steps", "forbid"}, {"id", "rules", "why", "steps"}, f"case[{ci}]")
-        if ("forbid" in case and (not isinstance(case["forbid"], list) or any(not isinstance(x, str) or not x for x in case["forbid"]))) or not isinstance(case["steps"], list): raise ValueError(f"case[{ci}]")
+        if ("forbid" in case and (not isinstance(case["forbid"], list) or any(not isinstance(x, str) or not x for x in case["forbid"]))) or not isinstance(case["steps"], list) or not case["steps"]: raise ValueError(f"case[{ci}]")
         for si, st in enumerate(case["steps"]):
             ctx = f"{case['id']}[{si}]"
             if not isinstance(st, dict) or st.get("op") not in _STEP_KEYS: raise ValueError(f"{ctx}: unknown op")

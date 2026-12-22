@@ -82,8 +82,10 @@ class StudioS1RuntimeTests(unittest.TestCase):
             with c.tx():
                 c.execute("SELECT ont_auth.bind_actor($1)", [self._tok(PID_STAFF, ["staff"])])
                 captured = c.one("SELECT current_setting('ont.bound', true)")[0]; self.assertTrue(captured)
+                c.execute("SET LOCAL TimeZone = 'Asia/Seoul'; SET LOCAL DateStyle = 'SQL, DMY'")
+                self.assertEqual(c.one("SELECT ont_auth.actor_pid()")[0], PID_STAFF)  # UTC timestamp invariant to TZ/DateStyle
             with c.tx():
-                c.execute("SELECT set_config('ont.bound', $1, true)", [captured])
+                c.execute("SET LOCAL TimeZone = 'UTC'"); c.execute("SELECT set_config('ont.bound', $1, true)", [captured])
                 self.assertIsNone(c.one("SELECT ont_auth.actor_pid()")[0]); self.assertEqual(c.query('SELECT * FROM ont_api."Session"'), [])
             c.execute("SELECT set_config('ont.bound', $1, false)", [captured])
             with c.tx(): self.assertIsNone(c.one("SELECT ont_auth.actor_pid()")[0])
@@ -178,7 +180,7 @@ class StudioS1RuntimeTests(unittest.TestCase):
         validate_replay_coverage(MODEL, v1)
         rep = run_replay(self.admin_url, MODEL, v1, app_pw=self.app_pw)
         self.assertEqual(rep["failed"], [], f"replay failures: {rep['failed']}")
-        self.assertGreaterEqual(len(rep["passed"]), 30)
+        self.assertEqual(len(rep["passed"]), 43)
         # Prove runner catches a wrong direct_write refusal word and wrong read answer
         bad = {"format": "studio-replay/v1", "seed": v1["seed"], "cases": [
             {"id": "bad_dw", "rules": [7], "why": "wrong expected word", "steps": [{"caller": "sam", "op": "direct_write", "type": "Session", "kind": "delete", "expect": {"refused": "rule"}}]},
