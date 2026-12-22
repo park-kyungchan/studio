@@ -1,0 +1,198 @@
+{
+  "format": "ontology-schema/v1",
+  "domain": "studio",
+  "version": 1,
+  "interfaces": {
+    "branch_scoped": {
+      "description": "Every branch-owned operational record with row version.",
+      "properties": {"id": {"type": "uuid", "required": true}, "branch_id": {"type": "uuid", "required": true}, "version": {"type": "integer", "required": true}}
+    },
+    "claim_subject": {
+      "description": "Any object that epistemic claims and decision gaps can attach to.",
+      "properties": {"id": {"type": "uuid", "required": true}}
+    }
+  },
+  "value_types": {
+    "role_name": {"base": "string", "enum": ["owner", "manager", "desk", "teacher", "guardian", "agent"]},
+    "person_kind": {"base": "string", "enum": ["member", "staff", "guardian", "agent"]},
+    "claim_kind": {"base": "string", "enum": ["asserted", "guess", "not_applicable", "unknown"]},
+    "claim_state": {"base": "string", "enum": ["unknown", "not_applicable", "guess", "contradiction", "stale", "known"]},
+    "fact_requirement": {"base": "string", "enum": ["must", "should"]},
+    "action_outcome": {"base": "string", "enum": ["applied", "refused", "failed"]},
+    "outbox_status": {"base": "string", "enum": ["pending", "sent", "cancelled", "failed"]}
+  },
+  "object_types": {
+    "branch": {
+      "description": "One branch of this business.", "table": "branch", "primary_key": ["id"], "title": "name", "implements": ["claim_subject"],
+      "properties": {
+        "id": {"type": "uuid", "required": true}, "name": {"type": "string", "required": true}, "timezone": {"type": "string", "required": true},
+        "active": {"type": "boolean", "required": true}, "version": {"type": "integer", "required": true}, "created_at": {"type": "timestamptz", "required": true}
+      },
+      "security_policy": {"rls": true, "write": "action_only", "rows_by_role": {"owner": "all", "manager": "own_branch", "desk": "own_branch", "teacher": "own_branch", "guardian": "own_branch", "agent": "own_branch"}}
+    },
+    "person": {
+      "description": "Member, staff, guardian, or agent identified by UUID.", "table": "person", "primary_key": ["id"], "title": "display_name", "implements": ["branch_scoped", "claim_subject"],
+      "properties": {
+        "id": {"type": "uuid", "required": true}, "branch_id": {"type": "uuid", "required": true}, "display_name": {"type": "string", "required": true, "restricted": true},
+        "kind": {"type": {"value_type": "person_kind"}, "required": true}, "merged_into_id": {"type": "uuid", "required": false},
+        "version": {"type": "integer", "required": true}, "created_at": {"type": "timestamptz", "required": true}
+      },
+      "security_policy": {"rls": true, "write": "action_only", "rows_by_role": {"owner": "all", "manager": "own_branch", "desk": "own_branch", "teacher": "self", "guardian": "self_or_active_wards", "agent": "self"}}
+    },
+    "guardianship": {
+      "description": "Active or revoked link between ward and guardian.", "table": "guardianship", "primary_key": ["id"], "title": "relation", "implements": ["branch_scoped"],
+      "properties": {
+        "id": {"type": "uuid", "required": true}, "branch_id": {"type": "uuid", "required": true}, "ward_id": {"type": "uuid", "required": true}, "guardian_id": {"type": "uuid", "required": true},
+        "relation": {"type": "string", "required": true}, "can_consent": {"type": "boolean", "required": true}, "can_pay": {"type": "boolean", "required": true},
+        "version": {"type": "integer", "required": true}, "created_at": {"type": "timestamptz", "required": true}, "revoked_at": {"type": "timestamptz", "required": false}
+      },
+      "security_policy": {"rls": true, "write": "action_only", "rows_by_role": {"owner": "all", "manager": "own_branch", "desk": "own_branch", "teacher": "self_linked", "guardian": "self_linked", "agent": "none"}}
+    },
+    "consent": {
+      "description": "Per-purpose consent record, withdrawable anytime.", "table": "consent", "primary_key": ["id"], "title": "purpose", "implements": ["branch_scoped"],
+      "properties": {
+        "id": {"type": "uuid", "required": true}, "branch_id": {"type": "uuid", "required": true}, "person_id": {"type": "uuid", "required": true}, "guardian_id": {"type": "uuid", "required": false},
+        "purpose": {"type": "string", "required": true}, "basis": {"type": "string", "required": true},
+        "version": {"type": "integer", "required": true}, "granted_at": {"type": "timestamptz", "required": true}, "withdrawn_at": {"type": "timestamptz", "required": false}
+      },
+      "security_policy": {"rls": true, "write": "action_only", "rows_by_role": {"owner": "all", "manager": "own_branch", "desk": "own_branch", "teacher": "self", "guardian": "self_or_active_wards", "agent": "none"}}
+    },
+    "claim": {
+      "description": "Epistemic assertion with source, expiry, and supersession.", "table": "claim", "primary_key": ["id"], "title": "name", "implements": ["branch_scoped"],
+      "properties": {
+        "id": {"type": "uuid", "required": true}, "branch_id": {"type": "uuid", "required": true}, "subject": {"type": "uuid", "required": true}, "name": {"type": "string", "required": true},
+        "value": {"type": "jsonb", "required": false}, "kind": {"type": {"value_type": "claim_kind"}, "required": true}, "source": {"type": "string", "required": true},
+        "said_by": {"type": "uuid", "required": false}, "said_at": {"type": "timestamptz", "required": true}, "good_until": {"type": "timestamptz", "required": false},
+        "superseded_by": {"type": "uuid", "required": false}, "reason": {"type": "string", "required": false}, "version": {"type": "integer", "required": true}
+      },
+      "security_policy": {"rls": true, "write": "action_only", "rows_by_role": {"owner": "all", "manager": "own_branch", "desk": "own_branch", "teacher": "self", "guardian": "self_or_active_wards", "agent": "self"}}
+    },
+    "needed_fact": {
+      "description": "Declared must/should facts per action.", "table": "needed_fact", "primary_key": ["action_name", "fact_name"], "title": "fact_name",
+      "properties": {
+        "action_name": {"type": "string", "required": true}, "fact_name": {"type": "string", "required": true},
+        "requirement": {"type": {"value_type": "fact_requirement"}, "required": true}, "description": {"type": "string", "required": true}
+      },
+      "security_policy": {"rls": false, "write": "migration_only", "rows_by_role": {"owner": "all", "manager": "all", "desk": "all", "teacher": "all", "guardian": "all", "agent": "all"}}
+    },
+    "action_log": {
+      "description": "Append-only decision lineage for every action attempt.", "table": "action_log", "primary_key": ["id"], "title": "action_name",
+      "properties": {
+        "id": {"type": "uuid", "required": true}, "request_id": {"type": "uuid", "required": true}, "branch_id": {"type": "uuid", "required": false},
+        "action_name": {"type": "string", "required": true}, "actor_id": {"type": "uuid", "required": false}, "actor_role": {"type": "string", "required": true},
+        "application": {"type": "string", "required": true}, "ontology_version": {"type": "integer", "required": true}, "subject_id": {"type": "uuid", "required": false},
+        "occurred_at": {"type": "timestamptz", "required": true}, "outcome": {"type": {"value_type": "action_outcome"}, "required": true},
+        "objects_read": {"type": "jsonb", "required": true}, "options_shown": {"type": "jsonb", "required": true}, "chosen_option": {"type": "string", "required": true},
+        "facts_used": {"type": "jsonb", "required": true}, "facts_missing": {"type": "jsonb", "required": true},
+        "error_code": {"type": "string", "required": false}, "error_message": {"type": "string", "required": false}, "result": {"type": "jsonb", "required": true}
+      },
+      "security_policy": {"rls": true, "write": "action_only", "rows_by_role": {"owner": "all", "manager": "own_branch", "desk": "own_actions", "teacher": "own_actions", "guardian": "own_actions", "agent": "own_actions"}}
+    },
+    "outbox": {
+      "description": "Queued outbound notices; unsent by core.", "table": "outbox", "primary_key": ["id"], "title": "purpose", "implements": ["branch_scoped"],
+      "properties": {
+        "id": {"type": "uuid", "required": true}, "branch_id": {"type": "uuid", "required": true}, "person_id": {"type": "uuid", "required": true},
+        "channel": {"type": "string", "required": true}, "purpose": {"type": "string", "required": true}, "payload": {"type": "jsonb", "required": true},
+        "status": {"type": {"value_type": "outbox_status"}, "required": true}, "request_id": {"type": "uuid", "required": true},
+        "version": {"type": "integer", "required": true}, "created_at": {"type": "timestamptz", "required": true}, "updated_at": {"type": "timestamptz", "required": true}
+      },
+      "security_policy": {"rls": true, "write": "action_only", "rows_by_role": {"owner": "all", "manager": "own_branch", "desk": "own_branch", "teacher": "none", "guardian": "none", "agent": "none"}}
+    }
+  },
+  "link_types": {
+    "person_branch": {"from": "person", "via": "branch_id", "to": "branch", "cardinality": "many_to_one", "names": {"forward": "branch", "reverse": "persons"}},
+    "person_merged_into": {"from": "person", "via": "merged_into_id", "to": "person", "cardinality": "many_to_one", "names": {"forward": "canonical_person", "reverse": "merged_duplicates"}},
+    "guardianship_branch": {"from": "guardianship", "via": "branch_id", "to": "branch", "cardinality": "many_to_one", "names": {"forward": "branch", "reverse": "guardianships"}},
+    "guardianship_ward": {"from": "guardianship", "via": "ward_id", "to": "person", "cardinality": "many_to_one", "names": {"forward": "ward", "reverse": "guardians"}},
+    "guardianship_guardian": {"from": "guardianship", "via": "guardian_id", "to": "person", "cardinality": "many_to_one", "names": {"forward": "guardian", "reverse": "wards"}},
+    "consent_branch": {"from": "consent", "via": "branch_id", "to": "branch", "cardinality": "many_to_one", "names": {"forward": "branch", "reverse": "consents"}},
+    "consent_person": {"from": "consent", "via": "person_id", "to": "person", "cardinality": "many_to_one", "names": {"forward": "person", "reverse": "consents"}},
+    "consent_guardian": {"from": "consent", "via": "guardian_id", "to": "person", "cardinality": "many_to_one", "names": {"forward": "guardian", "reverse": "granted_consents"}},
+    "claim_branch": {"from": "claim", "via": "branch_id", "to": "branch", "cardinality": "many_to_one", "names": {"forward": "branch", "reverse": "claims"}},
+    "claim_said_by": {"from": "claim", "via": "said_by", "to": "person", "cardinality": "many_to_one", "names": {"forward": "speaker", "reverse": "spoken_claims"}},
+    "claim_superseded_by": {"from": "claim", "via": "superseded_by", "to": "claim", "cardinality": "many_to_one", "names": {"forward": "superseded_by", "reverse": "supersedes"}},
+    "action_log_branch": {"from": "action_log", "via": "branch_id", "to": "branch", "cardinality": "many_to_one", "names": {"forward": "branch", "reverse": "actions"}},
+    "action_log_actor": {"from": "action_log", "via": "actor_id", "to": "person", "cardinality": "many_to_one", "names": {"forward": "actor", "reverse": "actions"}},
+    "outbox_branch": {"from": "outbox", "via": "branch_id", "to": "branch", "cardinality": "many_to_one", "names": {"forward": "branch", "reverse": "outbox_items"}},
+    "outbox_person": {"from": "outbox", "via": "person_id", "to": "person", "cardinality": "many_to_one", "names": {"forward": "recipient", "reverse": "outbox_items"}}
+  },
+  "views": {
+    "claim_state": {"security_invoker": true, "description": "Computed epistemic state per (branch_id, subject, name)."},
+    "gaps": {"security_invoker": true, "description": "Active missing-fact counts per action; vanishes when its source resolves."}
+  },
+  "functions": {
+    "sign_in": {"db_function": "sign_in", "parameters": ["p_token", "p_local", "p_application"], "returns": "void"},
+    "sign_out": {"db_function": "sign_out", "parameters": ["p_local"], "returns": "void"},
+    "current_person_id": {"db_function": "current_person_id", "parameters": [], "returns": "uuid"},
+    "current_app_role": {"db_function": "current_app_role", "parameters": [], "returns": "string"},
+    "current_branch_id": {"db_function": "current_branch_id", "parameters": [], "returns": "uuid"},
+    "read_claim": {"db_function": "read_claim", "parameters": ["p_subject", "p_name"], "returns": "claim_state_row"},
+    "has_active_consent": {"db_function": "has_active_consent", "parameters": ["p_person_id", "p_purpose"], "returns": "boolean"}
+  },
+  "action_types": {
+    "open_branch": {
+      "description": "Open a new branch.", "db_function": "open_branch", "allowed_roles": ["owner"],
+      "parameters": [{"name": "p_request_id", "type": "uuid", "required": true}, {"name": "p_name", "type": "string", "required": true}, {"name": "p_timezone", "type": "string", "required": false, "default": "Asia/Seoul"}, {"name": "p_context", "type": "jsonb", "required": false, "default": {}}],
+      "needed_facts": [], "submission_criteria": ["role_is_owner", "nonempty_name"],
+      "rules": [{"create_object": "branch"}], "side_effects": ["append_action_log"],
+      "returns": {"ok": "boolean", "outcome": "action_outcome", "branch_id": "uuid"}
+    },
+    "register_person": {
+      "description": "Register a person with a meaningless UUID key.", "db_function": "register_person", "allowed_roles": ["owner", "manager", "desk"],
+      "parameters": [{"name": "p_request_id", "type": "uuid", "required": true}, {"name": "p_display_name", "type": "string", "required": true}, {"name": "p_kind", "type": {"value_type": "person_kind"}, "required": false, "default": "member"}, {"name": "p_branch_id", "type": "uuid", "required": false, "default": null}, {"name": "p_context", "type": "jsonb", "required": false, "default": {}}],
+      "needed_facts": [], "submission_criteria": ["role_in_owner_manager_desk", "same_branch_unless_owner"],
+      "rules": [{"create_object": "person"}], "side_effects": ["append_action_log"],
+      "returns": {"ok": "boolean", "outcome": "action_outcome", "person_id": "uuid", "branch_id": "uuid"}
+    },
+    "merge_person": {
+      "description": "Merge duplicate person into canonical person keeping both keys.", "db_function": "merge_person", "allowed_roles": ["owner", "manager", "desk"],
+      "parameters": [{"name": "p_request_id", "type": "uuid", "required": true}, {"name": "p_source_id", "type": "uuid", "required": true}, {"name": "p_target_id", "type": "uuid", "required": true}, {"name": "p_context", "type": "jsonb", "required": false, "default": {}}],
+      "needed_facts": [], "submission_criteria": ["same_branch", "distinct_persons", "neither_merged"],
+      "rules": [{"modify_object": "person", "set": ["merged_into_id", "version"]}], "side_effects": ["revoke_source_tokens", "append_action_log"],
+      "returns": {"ok": "boolean", "outcome": "action_outcome", "source_id": "uuid", "target_id": "uuid"}
+    },
+    "set_guardian": {
+      "description": "Link a guardian person to a ward person.", "db_function": "set_guardian", "allowed_roles": ["owner", "manager", "desk"],
+      "parameters": [{"name": "p_request_id", "type": "uuid", "required": true}, {"name": "p_ward_id", "type": "uuid", "required": true}, {"name": "p_guardian_id", "type": "uuid", "required": true}, {"name": "p_relation", "type": "string", "required": false, "default": "parent"}, {"name": "p_can_consent", "type": "boolean", "required": false, "default": true}, {"name": "p_can_pay", "type": "boolean", "required": false, "default": true}, {"name": "p_context", "type": "jsonb", "required": false, "default": {}}],
+      "needed_facts": [], "submission_criteria": ["both_persons_active_same_branch", "distinct_persons"],
+      "rules": [{"create_object": "guardianship"}], "side_effects": ["append_action_log"],
+      "returns": {"ok": "boolean", "outcome": "action_outcome", "guardianship_id": "uuid"}
+    },
+    "record_consent": {
+      "description": "Record per-purpose consent for a person or minor.", "db_function": "record_consent", "allowed_roles": ["owner", "manager", "desk", "guardian"],
+      "parameters": [{"name": "p_request_id", "type": "uuid", "required": true}, {"name": "p_person_id", "type": "uuid", "required": true}, {"name": "p_purpose", "type": "string", "required": true}, {"name": "p_basis", "type": "string", "required": true}, {"name": "p_guardian_id", "type": "uuid", "required": false, "default": null}, {"name": "p_context", "type": "jsonb", "required": false, "default": {}}],
+      "needed_facts": [{"fact_name": "under_14", "requirement": "should"}], "submission_criteria": ["guardian_authorized_if_minor_or_guardian_caller"],
+      "rules": [{"create_object": "consent"}], "side_effects": ["append_action_log"],
+      "returns": {"ok": "boolean", "outcome": "action_outcome", "consent_id": "uuid"}
+    },
+    "withdraw_consent": {
+      "description": "Withdraw active consent and cancel pending outbox items.", "db_function": "withdraw_consent", "allowed_roles": ["owner", "manager", "desk", "guardian"],
+      "parameters": [{"name": "p_request_id", "type": "uuid", "required": true}, {"name": "p_person_id", "type": "uuid", "required": true}, {"name": "p_purpose", "type": "string", "required": true}, {"name": "p_reason", "type": "string", "required": false, "default": ""}, {"name": "p_context", "type": "jsonb", "required": false, "default": {}}],
+      "needed_facts": [], "submission_criteria": ["active_consent_exists", "authorized_for_person"],
+      "rules": [{"modify_object": "consent", "set": ["withdrawn_at", "version"]}], "side_effects": ["cancel_pending_outbox", "append_action_log"],
+      "returns": {"ok": "boolean", "outcome": "action_outcome", "withdrawn": "integer", "cancelled_outbox": "integer"}
+    },
+    "record_claim": {
+      "description": "Record an epistemic claim and optionally supersede earlier claims.", "db_function": "record_claim", "allowed_roles": ["owner", "manager", "desk", "teacher", "guardian", "agent"],
+      "parameters": [{"name": "p_request_id", "type": "uuid", "required": true}, {"name": "p_subject", "type": "uuid", "required": true}, {"name": "p_name", "type": "string", "required": true}, {"name": "p_value", "type": "jsonb", "required": false}, {"name": "p_source", "type": "string", "required": true}, {"name": "p_kind", "type": {"value_type": "claim_kind"}, "required": false, "default": "asserted"}, {"name": "p_good_until", "type": "timestamptz", "required": false, "default": null}, {"name": "p_supersedes", "type": "uuid[]", "required": false, "default": null}, {"name": "p_reason", "type": "string", "required": false, "default": null}, {"name": "p_branch_id", "type": "uuid", "required": false, "default": null}, {"name": "p_context", "type": "jsonb", "required": false, "default": {}}],
+      "needed_facts": [], "submission_criteria": ["subject_within_caller_scope"],
+      "rules": [{"create_object": "claim"}, {"modify_object": "claim", "set": ["superseded_by", "version"]}], "side_effects": ["append_action_log"],
+      "returns": {"ok": "boolean", "outcome": "action_outcome", "claim_id": "uuid"}
+    },
+    "queue_outbox": {
+      "description": "Queue a consent-gated outbound notice (unsent in core).", "db_function": "queue_outbox", "allowed_roles": ["owner", "manager", "desk"],
+      "parameters": [{"name": "p_request_id", "type": "uuid", "required": true}, {"name": "p_person_id", "type": "uuid", "required": true}, {"name": "p_channel", "type": "string", "required": true}, {"name": "p_purpose", "type": "string", "required": true}, {"name": "p_payload", "type": "jsonb", "required": true}, {"name": "p_context", "type": "jsonb", "required": false, "default": {}}],
+      "needed_facts": [{"fact_name": "contact_target", "requirement": "must"}], "submission_criteria": ["contact_target_known", "has_active_consent"],
+      "rules": [{"create_object": "outbox"}], "side_effects": ["append_action_log"],
+      "returns": {"ok": "boolean", "outcome": "action_outcome", "outbox_id": "uuid"}
+    }
+  },
+  "grants": [
+    {"principal": "owner", "read": ["branch", "person", "guardianship", "consent", "claim", "needed_fact", "action_log", "outbox"], "actions": ["open_branch", "register_person", "merge_person", "set_guardian", "record_consent", "withdraw_consent", "record_claim", "queue_outbox"]},
+    {"principal": "manager", "read": ["branch", "person", "guardianship", "consent", "claim", "needed_fact", "action_log", "outbox"], "actions": ["register_person", "merge_person", "set_guardian", "record_consent", "withdraw_consent", "record_claim", "queue_outbox"]},
+    {"principal": "desk", "read": ["branch", "person", "guardianship", "consent", "claim", "needed_fact", "action_log", "outbox"], "actions": ["register_person", "merge_person", "set_guardian", "record_consent", "withdraw_consent", "record_claim", "queue_outbox"]},
+    {"principal": "teacher", "read": ["branch", "person", "guardianship", "consent", "claim", "needed_fact", "action_log"], "actions": ["record_claim"]},
+    {"principal": "guardian", "read": ["branch", "person", "guardianship", "consent", "claim", "needed_fact", "action_log"], "actions": ["record_consent", "withdraw_consent", "record_claim"]},
+    {"principal": "agent", "read": ["branch", "person", "claim", "needed_fact", "action_log"], "actions": ["record_claim"]}
+  ]
+}
