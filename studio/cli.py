@@ -2,20 +2,18 @@ import argparse, json, os, shutil, signal
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from studio.db import connect
+from studio.db import PGError, connect
 from studio.look import ask_import, find_orphans, load_look, render_look_html
 from studio.parse import IMAGE_EXTS, fit_seg, read_file_isolated, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder
-
-MIGRATION = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql"
+MIGRATION, _LOCK = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201
 _env = lambda k: os.environ.get(k, "").strip() or (_ for _ in ()).throw(SystemExit(f"{k} is required"))
 init_schema = lambda conn: conn.exec_script(MIGRATION.read_text(encoding="utf-8"))
-
+_kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".xls", ".csv") else "chat" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
 @contextmanager
 def _tx(role: str):
     with connect(_env("DATABASE_URL")) as conn, conn.tx(): conn.execute(f"SET LOCAL ROLE {role}"); yield conn
 def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err: str | None):
-    kind_g = "spreadsheet" if ext in (".xlsx", ".xls", ".csv") else "chat" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
-    done, err_r, sheets, cbuf, mbuf, cur_sid, last_r = None, None, {}, [], [], None, 0
+    kind_g, done, err_r, sheets, cbuf, mbuf, cur_sid, last_r = _kind_g(ext), None, None, {}, [], [], None, 0
     flush_c = lambda: (conn.execute("SELECT raw.add_cells($1::uuid,$2::bigint,$3::jsonb)", [imp_id, cur_sid, cbuf]), cbuf.clear()) if (cbuf and cur_sid is not None) else None
     flush_m = lambda: (conn.execute("SELECT raw.add_messages($1::uuid,$2::bigint,$3::jsonb)", [imp_id, fid, mbuf]), mbuf.clear()) if mbuf else None
     try:
@@ -32,9 +30,9 @@ def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err
                 elif t == "err": err_r = obj.get("reason")
         flush_c(); flush_m()
     finally: Path(nd_path).unlink(missing_ok=True)
-    if done and not kill_err: return done["kind"], done["read_status"], done.get("taken_at"), done.get("place_status", "absent"), done.get("extracted_text"), done.get("meta", {})
+    if done and not kill_err: return done["kind"], done["read_status"], done.get("taken_at"), done.get("place_status", "unchecked" if done["kind"] == "image" else "absent"), done.get("extracted_text"), done.get("meta", {})
     if cur_sid is not None and last_r > 0: conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, cur_sid])
-    return kind_g, (f"read up to row {last_r}" if last_r > 0 else "kept, not read"), None, "absent", None, {"reason": err_r or kill_err or "reader interrupted"}
+    return kind_g, (f"read up to row {last_r}" if last_r > 0 else "kept, not read"), None, ("unchecked" if kind_g == "image" else "absent"), None, {"reason": err_r or kill_err or "reader interrupted"}
 def cmd_intake(a) -> int:
     fdir, folder = Path(_env("STUDIO_FILES")), Path(a.folder)
     items, notes, total_b = walk_safe_folder(folder); fdir.mkdir(parents=True, exist_ok=True)
@@ -43,39 +41,52 @@ def cmd_intake(a) -> int:
     src_l, who, purp = safe_text(str(folder.resolve())), safe_text(a.who) or "unknown", safe_text(a.purpose) or "unknown"
     try:
         with _tx("studio_intake_writer") as conn:
-            imp_id = conn.one("SELECT raw.open_import($1,$2,$3)::text", [src_l, who, purp])[0]
+            conn.execute(f"SELECT pg_advisory_xact_lock_shared({_LOCK})"); imp_id = conn.one("SELECT raw.open_import($1,$2,$3)::text", [src_l, who, purp])[0]
             for kind, ig, sm, det in notes: conn.execute("SELECT raw.add_finding($1::uuid,$2,$3,$4,$5::jsonb,1)", [imp_id, kind, ig, sm, det])
             n_files = 0
             for rel, path, st in items:
                 try: sha, size, dst = stream_store_file(path, fdir)
                 except OSError as exc: conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 읽기 실패 건너뜀: {rel}", {"file": rel, "error": safe_text(exc.strerror or str(exc))}]); continue
-                n_files += 1; mtime = safe_mtime(st.st_mtime); fast, nd_path, kill_err = read_file_isolated(dst, rel)
+                n_files += 1; mtime, ext = safe_mtime(st.st_mtime), Path(rel).suffix.lower(); fast, nd_path, kill_err = read_file_isolated(dst, rel)
                 if fast is not None: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,NULL,'absent',NULL,$8::jsonb)", [imp_id, rel, sha, size, fast["kind"], fast["read_status"], mtime, fast["meta"]])
                 else:
-                    fid = conn.one("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,'other','kept, not read',$5::timestamptz,NULL,'absent',NULL,'{}'::jsonb)", [imp_id, rel, sha, size, mtime])[0]
-                    k, rs, tk, pl, et, mt = _ingest_ndjson(conn, imp_id, fid, Path(rel).suffix.lower(), nd_path, kill_err)
-                    conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8::jsonb)", [imp_id, fid, k, rs, tk, pl, et, mt])
+                    try:
+                        fid = conn.one("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,'other','kept, not read',$5::timestamptz,NULL,'absent',NULL,'{}'::jsonb)", [imp_id, rel, sha, size, mtime])[0]
+                        conn.execute("SAVEPOINT f_sp")
+                        try:
+                            k, rs, tk, pl, et, mt = _ingest_ndjson(conn, imp_id, fid, ext, nd_path, kill_err)
+                            conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8::jsonb)", [imp_id, fid, k, rs, tk, pl, et, mt]); conn.execute("RELEASE SAVEPOINT f_sp")
+                        except PGError as exc:
+                            conn.execute("ROLLBACK TO SAVEPOINT f_sp; RELEASE SAVEPOINT f_sp"); kg = _kind_g(ext)
+                            conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,'kept, not read',NULL,$4,NULL,$5::jsonb)", [imp_id, fid, kg, "unchecked" if kg == "image" else "absent", {"reason": safe_text(str(exc))}])
+                    finally: Path(nd_path).unlink(missing_ok=True)
             conn.execute("SELECT raw.analyze_import($1::uuid)", [imp_id])
     finally: signal.signal(signal.SIGTERM, prev_term)
     with _tx("studio_look_reader") as conn: nt, nf = conn.one("SELECT (SELECT count(*) FROM raw.v_look_tables WHERE import_id=$1),(SELECT count(*) FROM raw.v_look_findings WHERE import_id=$1)", [imp_id])
-    res = {"import_id": imp_id, "state": "open", "files": n_files, "tables": nt, "findings": nf}
-    print(json.dumps(res, ensure_ascii=False) if a.json else f"{imp_id} (open, files={n_files}, findings={nf})"); return 0
+    print(json.dumps({"import_id": imp_id, "state": "open", "files": n_files, "tables": nt, "findings": nf}, ensure_ascii=False) if a.json else f"{imp_id} (open, files={n_files}, findings={nf})"); return 0
 def cmd_look(a) -> int:
     fdir = Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None
     with _tx("studio_look_reader") as conn: look = load_look(conn, a.import_id, fdir)
     if a.html: Path(a.html).write_text(render_look_html(look), encoding="utf-8")
     print(json.dumps(look, ensure_ascii=False) if a.json else "\n".join([f"import={look['import']['id']} state={look['import']['state']} files={len(look['files'])} tables={len(look['tables'])} orphans={look['orphans']['count']}", *[f" - [{f['kind']}]{' (추정)' if f['is_guess'] else ''} {f['summary']}" for f in look["findings"]]])); return 0
 def cmd_destroy(a) -> int:
-    fdir = Path(_env("STUDIO_FILES"))
-    with _tx("studio_intake_writer") as conn: rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
-    removed = []
-    for sha in rep.get("unreferenced_sha256s", []):
-        if (p := fdir / sha[:2] / sha).exists(): p.unlink(); removed.append(sha)
-        try: p.parent.rmdir()
-        except OSError: pass
+    fdir, removed = Path(_env("STUDIO_FILES")), []
+    with connect(_env("DATABASE_URL")) as conn:
+        conn.execute(f"SELECT pg_advisory_lock({_LOCK})")
+        try:
+            with conn.tx(): conn.execute("SET LOCAL ROLE studio_intake_writer"); rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
+            for sha in rep.get("unreferenced_sha256s", []):
+                if (p := fdir / sha[:2] / sha).exists(): p.unlink(); removed.append(sha)
+                try: p.parent.rmdir()
+                except OSError: pass
+        finally:
+            try: conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
+            except Exception: pass
     rep["removed_sha256s"], rep["removed_blobs"] = removed, len(removed); print(json.dumps(rep, ensure_ascii=False)); return 0
 def cmd_export(a) -> int:
-    fdir, out = Path(_env("STUDIO_FILES")), Path(a.dest).resolve(); out.mkdir(parents=True, exist_ok=True)
+    fdir, out = Path(_env("STUDIO_FILES")), Path(a.dest).resolve()
+    if out.exists() and any(out.iterdir()): raise SystemExit(f"destination not empty: {out}")
+    out.mkdir(parents=True, exist_ok=True)
     with _tx("studio_raw_reader") as conn:
         rows = conn.query("SELECT rel_path,sha256 FROM raw.file WHERE import_id=$1 ORDER BY rel_path", [a.import_id])
         skips = [r[0] for r in conn.query("SELECT lf.detail->>'file' FROM raw.look_finding lf WHERE lf.import_id=$1 AND lf.detail->>'file' IS NOT NULL AND (lf.kind='safety_skip' OR (lf.kind='not_read' AND NOT EXISTS (SELECT 1 FROM raw.file f WHERE f.import_id=lf.import_id AND f.rel_path=lf.detail->>'file'))) ORDER BY lf.id", [a.import_id]) if r[0]]
@@ -84,24 +95,23 @@ def cmd_export(a) -> int:
         if sha256_file(dst) != sha: raise SystemExit(f"hash mismatch: {rel}")
     print(json.dumps({"import_id": a.import_id, "exported_files": len(rows), "skipped_at_intake": skips}, ensure_ascii=False)); return 0
 def cmd_serve(a) -> int:
-    fdir = Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None
-    with _tx("studio_look_reader") as conn: body = render_look_html(load_look(conn, a.import_id, fdir)).encode("utf-8")
+    with _tx("studio_look_reader") as conn: body = render_look_html(load_look(conn, a.import_id, Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None)).encode("utf-8")
     class H(BaseHTTPRequestHandler):
         def do_GET(self): self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'"); self.end_headers(); self.wfile.write(body)
     HTTPServer((a.host, a.port), H).serve_forever(); return 0
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="studio"); s = p.add_subparsers(dest="cmd", required=True)
+    p = argparse.ArgumentParser(prog="studio"); s = p.add_subparsers(dest="cmd", required=True); s.add_parser("init")
     x = s.add_parser("intake"); x.add_argument("folder"); x.add_argument("--purpose", default="unknown"); x.add_argument("--who", default=os.environ.get("USER", "unknown")); x.add_argument("--json", action="store_true")
     x = s.add_parser("look"); x.add_argument("import_id"); x.add_argument("--html"); x.add_argument("--json", action="store_true")
     x = s.add_parser("ask"); x.add_argument("import_id"); x.add_argument("question"); x.add_argument("--max-chars", type=int, default=16000)
     for n in ("confirm", "abort", "destroy"): s.add_parser(n).add_argument("import_id")
     x = s.add_parser("export"); x.add_argument("import_id"); x.add_argument("dest"); s.add_parser("orphans").add_argument("--json", action="store_true")
-    x = s.add_parser("serve"); x.add_argument("import_id"); x.add_argument("--host", default="127.0.0.1"); x.add_argument("--port", type=int, default=8080)
-    a = p.parse_args(argv)
+    x = s.add_parser("serve"); x.add_argument("import_id"); x.add_argument("--host", default="127.0.0.1"); x.add_argument("--port", type=int, default=8080); a = p.parse_args(argv)
+    if a.cmd == "init":
+        with connect(_env("DATABASE_URL")) as conn: init_schema(conn); print(json.dumps({"schema": "raw", "status": "ok"})); return 0
     if a.cmd in ("orphans", "ask", "confirm", "abort"):
-        role = "studio_look_reader" if a.cmd == "orphans" else "studio_raw_reader" if a.cmd == "ask" else "studio_intake_writer"
-        with _tx(role) as conn:
-            if a.cmd == "orphans": orph = find_orphans(conn, Path(_env("STUDIO_FILES"))); print(json.dumps(orph, ensure_ascii=False) if a.json else "\n".join([f"orphans={orph['count']}", *orph["sha256s"]]))
+        with _tx("studio_look_reader" if a.cmd == "orphans" else "studio_raw_reader" if a.cmd == "ask" else "studio_intake_writer") as conn:
+            if a.cmd == "orphans": orph = find_orphans(conn, Path(_env("STUDIO_FILES"))); print(json.dumps(orph, ensure_ascii=False) if a.json else "\n".join([f"orphans={orph['count']}", *orph["sha256s"], *orph["temp_files"]]))
             elif a.cmd == "ask": print(json.dumps(ask_import(conn, a.import_id, a.question, a.max_chars), ensure_ascii=False))
             elif a.cmd == "confirm": conn.execute("SELECT raw.confirm_import($1::uuid)", [a.import_id]); print(json.dumps({"import_id": a.import_id, "state": "committed"}))
             else: rep = conn.one("SELECT raw.abort_import($1::uuid)", [a.import_id])[0]; rep["deleted_blobs"] = 0; print(json.dumps(rep, ensure_ascii=False))

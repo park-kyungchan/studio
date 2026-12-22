@@ -1,4 +1,4 @@
-import hashlib, json, os, shutil, signal, struct, sys, tempfile, time, unittest, zipfile
+import hashlib, json, os, shutil, signal, struct, subprocess, sys, tempfile, threading, time, unittest, zipfile
 from collections import namedtuple
 from pathlib import Path
 from unittest import mock
@@ -37,11 +37,22 @@ def _make_xlsx(path: Path, sheet_name: str, rows: list[list], merges: list[str] 
         z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
         z.writestr("xl/worksheets/sheet1.xml", f'<?xml version="1.0" encoding="UTF-8"?>{doc}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{"".join(rx)}</sheetData>{mg}</worksheet>')
 
-def _make_jpeg(path: Path, gps: bool = False):
-    dt = b"2026:03:02 10:15:00\x00"
-    es = [struct.pack("<HHII", 0x0132, 2, len(dt), 38)] + ([struct.pack("<HHII", 0x8825, 4, 1, 58)] if gps else [])
-    ifd = struct.pack("<H", len(es)) + b"".join(es) + struct.pack("<I", 0)
-    tiff = b"II" + struct.pack("<HI", 42, 8) + ifd + b"\x00" * (38 - 8 - len(ifd)) + dt + (b"37.5123,127.0456\x00\x00" if gps else b"")
+def _make_jpeg(path: Path, gps: bool = False, orig_dt: bytes | None = None, mod_dt: bytes = b"2026:03:02 10:15:00\x00"):
+    if orig_dt is None:
+        es = [struct.pack("<HHII", 0x0132, 2, len(mod_dt), 38)] + ([struct.pack("<HHII", 0x8825, 4, 1, 58)] if gps else [])
+        ifd = struct.pack("<H", len(es)) + b"".join(es) + struct.pack("<I", 0)
+        tiff = b"II" + struct.pack("<HI", 42, 8) + ifd + b"\x00" * (38 - 8 - len(ifd)) + mod_dt + (b"37.5123,127.0456\x00\x00" if gps else b"")
+    else:
+        # IFD0 at 8: 0x0132 (mod_dt at 64), 0x8769 (Exif sub-IFD at 96), optional 0x8825 (GPS at 140)
+        es = [struct.pack("<HHII", 0x0132, 2, len(mod_dt), 64), struct.pack("<HHII", 0x8769, 4, 1, 96)] + ([struct.pack("<HHII", 0x8825, 4, 1, 140)] if gps else [])
+        ifd0 = struct.pack("<H", len(es)) + b"".join(es) + struct.pack("<I", 0)
+        exif_ifd = struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(orig_dt), 116) + struct.pack("<I", 0)
+        buf = bytearray(b"II" + struct.pack("<HI", 42, 8) + ifd0)
+        buf.extend(b"\x00" * (64 - len(buf)) + mod_dt)
+        buf.extend(b"\x00" * (96 - len(buf)) + exif_ifd)
+        buf.extend(b"\x00" * (116 - len(buf)) + orig_dt)
+        if gps: buf.extend(b"\x00" * (140 - len(buf)) + b"37.5123,127.0456\x00\x00")
+        tiff = bytes(buf)
     app1 = b"Exif\x00\x00" + tiff
     path.write_bytes(b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9")
 
@@ -374,5 +385,190 @@ class StudioIntakeTests(unittest.TestCase):
                         with self.assertRaises(PGError) as e: c.execute(sql, ps)
                         self.assertEqual(e.exception.code, "P0002")
         finally: self._run("destroy", imp_id)
+
+    def test_08_workbook_unread_parts_datatable_stale_dim_hostile_coord_and_midrow(self):
+        d = self.tmp / "wb_edge"; d.mkdir()
+        (d / "good.csv").write_text("이름,값\n가,1\n나,2\n", encoding="utf-8")
+        # 1. Embedded PNG + drawing + cell comment (no Pillow installed)
+        pic_wb = d / "pic_comment.xlsx"
+        _make_xlsx(pic_wb, "시트1", [["이름", "금액"], ["가", "1000"]])
+        with zipfile.ZipFile(pic_wb, "a", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("xl/media/image1.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+            z.writestr("xl/drawings/drawing1.xml", '<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>')
+            z.writestr("xl/comments1.xml", '<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><commentList><comment ref="B2"><text><t>미납! 실제 2000</t></text></comment></commentList></comments>')
+        # 2. DataTableFormula + stale <dimension> tag (cached value 42 outside A1:A1)
+        dt_wb = d / "datatable.xlsx"
+        with zipfile.ZipFile(dt_wb, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", _CT); z.writestr("_rels/.rels", _RELS)
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="표" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+            z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:A1"/><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>이름</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>가</t></is></c><c r="B2"><f t="dataTable" ref="B2:B2" dt2D="1" r1="A1" r2="A2"/><v>42</v></c></row></sheetData></worksheet>')
+        # 3. Hostile coordinate > int4 max (must NOT fail sibling files)
+        big_wb = d / "big_row.xlsx"
+        with zipfile.ZipFile(big_wb, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", _CT); z.writestr("_rels/.rels", _RELS)
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+            z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3000000000"><c r="A3000000000"><v>7</v></c></row></sheetData></worksheet>')
+
+        rc, out = self._run("intake", str(d), "--json"); self.assertEqual(rc, 0)
+        imp_id = json.loads(out)["import_id"]
+        try:
+            look = json.loads(self._run("look", imp_id, "--json")[1])
+            by_f = {f["rel_path"]: f for f in look["files"]}
+            self.assertEqual(by_f["good.csv"]["read_status"], "read")
+            self.assertEqual(by_f["big_row.xlsx"]["read_status"], "kept, not read")
+            nr = [f["summary"] for f in look["findings"] if f["kind"] == "not_read" and "pic_comment.xlsx" in f["summary"]]
+            self.assertTrue(any("images" in s and "drawings" in s and "comments" in s for s in nr), nr)
+            with connect(self.db_url) as c:
+                dt_cell = c.one("SELECT c.raw_value,c.formula FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1 AND f.rel_path='datatable.xlsx' AND c.col_ref='B2'", [imp_id])
+            self.assertEqual(dt_cell[0], "42")
+            self.assertNotIn("object at 0x", str(dt_cell[1]))
+            self.assertEqual(dt_cell[1], "=TABLE(A1,A2)")
+            ask = self._run("ask", imp_id, "42")[1]
+            self.assertNotIn("object at 0x", ask)
+        finally: self._run("destroy", imp_id)
+
+        # 4. Mid-row cell limit must NOT keep a half-row
+        d2 = self.tmp / "midrow"; d2.mkdir()
+        (d2 / "fourcol.csv").write_text("a,b,c,d\n1,2,3,4\n5,6,7,8\n", encoding="utf-8")
+        os.environ["STUDIO_MAX_CELLS"] = "6"
+        try: rc, out = self._run("intake", str(d2), "--json")
+        finally: os.environ.pop("STUDIO_MAX_CELLS", None)
+        imp2 = json.loads(out)["import_id"]
+        try:
+            look2 = json.loads(self._run("look", imp2, "--json")[1])
+            self.assertEqual(look2["files"][0]["read_status"], "read up to row 1")
+            with connect(self.db_url) as c:
+                self.assertEqual(c.one("SELECT count(*) FROM raw.cell WHERE import_id=$1", [imp2])[0], 4)
+        finally: self._run("destroy", imp2)
+
+    def test_09_text_unmatched_lines_and_system_lines(self):
+        d = self.tmp / "txt_edge"; d.mkdir()
+        (d / "mixed_chat.txt").write_text(
+            "중요 메모: 가나다 환불 50000원\n둘째 줄 메모\n[가상인물A] [오후 3:00] 안녕\n가상인물B님이 나갔습니다.\n", encoding="utf-8")
+        rc, out = self._run("intake", str(d), "--json"); self.assertEqual(rc, 0)
+        imp_id = json.loads(out)["import_id"]
+        try:
+            look = json.loads(self._run("look", imp_id, "--json")[1])
+            f0 = look["files"][0]
+            self.assertNotEqual(f0["read_status"], "read")
+            self.assertTrue(any(f["kind"] == "not_read" and "mixed_chat.txt" in f["summary"] and "unmatched_lines:3" in f["summary"] for f in look["findings"]), look["findings"])
+            with connect(self.db_url) as c:
+                msgs = c.query("SELECT sender,body FROM raw.chat_message WHERE import_id=$1 ORDER BY seq", [imp_id])
+            self.assertEqual(msgs, [("가상인물A", "안녕")])
+            ask = json.loads(self._run("ask", imp_id, "환불 50000원")[1])
+            self.assertTrue(any("50000원" in e["text"] and e["file"] == "mixed_chat.txt" for e in ask["evidence"]), ask)
+        finally: self._run("destroy", imp_id)
+
+    def test_10_concurrent_destroy_intake_lock_temp_cleanup_and_orphans_tmp(self):
+        d1, d2 = self.tmp / "race1", self.tmp / "race2"; d1.mkdir(); d2.mkdir()
+        (d1 / "shared.csv").write_text("이름,값\n가,1\n나,2\n", encoding="utf-8"); (d1 / "only1.txt").write_text("a", encoding="utf-8")
+        shutil.copy2(d1 / "shared.csv", d2 / "shared.csv")
+        shared_sha = _sha(d1 / "shared.csv"); shared_blob = self.files_dir / shared_sha[:2] / shared_sha
+        imp1 = json.loads(self._run("intake", str(d1), "--json")[1])["import_id"]
+
+        d_proc, blocked_ok = [], []
+        from studio import parse as pmod
+        real_store = pmod.stream_store_file
+        def slow_store(src, fdir):
+            res = real_store(src, fdir)
+            p = subprocess.Popen([sys.executable, "-m", "studio", "destroy", imp1], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            d_proc.append(p); time.sleep(0.5); blocked_ok.append(p.poll() is None and shared_blob.exists()); return res
+        with mock.patch("studio.cli.stream_store_file", side_effect=slow_store):
+            imp2 = json.loads(self._run("intake", str(d2), "--json")[1])["import_id"]
+        d_out, d_err = d_proc[0].communicate(timeout=15)
+        self.assertEqual(d_proc[0].returncode, 0, d_err); self.assertEqual(blocked_ok, [True], "destroy must wait for active intake lock")
+        d_rep = json.loads(d_out)
+        self.assertEqual(d_rep["kept_shared_blobs"], 1); self.assertTrue(shared_blob.exists())
+        exp2 = self.tmp / "exp_race2"
+        try:
+            self.assertEqual(self._run("export", imp2, str(exp2))[0], 0)
+            self.assertEqual(_sha(exp2 / "shared.csv"), shared_sha)
+        finally: self._run("destroy", imp2)
+
+        # Cut import during child wait must unlink /tmp/studio_nd_*.jsonl
+        d_sig = self.tmp / "sig_nd"; d_sig.mkdir(); (d_sig / "a.csv").write_text("k,v\n1,2\n", encoding="utf-8")
+        before_nd = set(Path(tempfile.gettempdir()).glob("studio_nd_*.jsonl"))
+        def kill_in_wait(_t): os.kill(os.getpid(), signal.SIGTERM)
+        with mock.patch("studio.parse.time.sleep", side_effect=kill_in_wait):
+            with self.assertRaises(SystemExit) as se: self._run("intake", str(d_sig), "--json")
+            self.assertEqual(se.exception.code, 143)
+        after_nd = set(Path(tempfile.gettempdir()).glob("studio_nd_*.jsonl"))
+        self.assertEqual(after_nd - before_nd, set())
+        # Leftover .tmp.* file in STUDIO_FILES listed by orphans
+        dangling = self.files_dir / ".tmp.99999.deadbeef"; dangling.write_bytes(b"partial")
+        try:
+            orph = json.loads(self._run("orphans", "--json")[1])
+            self.assertIn(".tmp.99999.deadbeef", orph.get("temp_files", []))
+            self.assertGreaterEqual(orph["count"], 1)
+        finally:
+            dangling.unlink(missing_ok=True)
+            s_sig = _sha(d_sig / "a.csv"); (self.files_dir / s_sig[:2] / s_sig).unlink(missing_ok=True)
+
+    def test_11_blanks_flood_exif_ocr_init_ask_cut_and_export_guard(self):
+        # init command works cleanly
+        rc, init_out = self._run("init"); self.assertEqual(rc, 0); self.assertEqual(json.loads(init_out)["status"], "ok")
+        d = self.tmp / "misc11"; d.mkdir()
+        # 1. 1 blank in 300 rows must NOT round to 100%
+        rows300 = ["이름,메모"] + [f"학생{i},{'값' if i > 0 else ''}" for i in range(300)]
+        (d / "blanks300.csv").write_text("\n".join(rows300) + "\n", encoding="utf-8")
+        # 2. Wide table (3,000 cols) + 12 duplicate files
+        (d / "wide.csv").write_text(",".join(f"c{i}" for i in range(3000)) + "\n" + ",".join("1" for _ in range(3000)) + "\n", encoding="utf-8")
+        for i in range(12): (d / f"dup_{i:02d}.bin").write_bytes(b"SAME")
+        # 3. EXIF DateTimeOriginal (0x9003 in sub-IFD) vs DateTime (0x0132) + long ask row
+        _make_jpeg(d / "edited.jpg", gps=True, orig_dt=b"2020:01:02 03:04:05\x00", mod_dt=b"2024:05:05 12:00:00\x00")
+        _make_jpeg(d / "mod_only.jpg", gps=False, orig_dt=None, mod_dt=b"2024:05:05 12:00:00\x00")
+        (d / "long_ask.csv").write_text("이름,내용\n가," + ("X" * 2400) + "숨은키워드99끝\n", encoding="utf-8")
+
+        rc, out = self._run("intake", str(d), "--json"); self.assertEqual(rc, 0)
+        imp_id = json.loads(out)["import_id"]
+        try:
+            look = json.loads(self._run("look", imp_id, "--json")[1])
+            t300 = next(t for t in look["tables"] if t["rel_path"] == "blanks300.csv")
+            memo_c = next(c for c in t300["columns"] if c["name"] == "메모")
+            self.assertLess(memo_c["filled"], 1.0); self.assertEqual(memo_c["blanks"], 1)
+            html = render_look_html(look)
+            self.assertIn("빈칸 1", html); self.assertNotIn("메모: 채움 100%", html)
+            self.assertIn("외 2970개 열", html); self.assertLess(len(html), 100_000)
+            dup_f = next(f for f in look["findings"] if f["kind"] == "duplicate_file")
+            self.assertIn("외 7개", dup_f["summary"]); self.assertEqual(len(dup_f["detail"]["files"]), 5)
+            by_f = {f["rel_path"]: f for f in look["files"]}
+            self.assertEqual(by_f["edited.jpg"]["taken_at"], "2020:01:02 03:04:05")
+            self.assertEqual(by_f["edited.jpg"]["place_status"], "present")
+            self.assertIsNone(by_f["mod_only.jpg"]["taken_at"])
+            # ask finds keyword beyond 2000 chars and marks cut
+            ask = json.loads(self._run("ask", imp_id, "숨은키워드99")[1])
+            self.assertTrue(any(e["file"] == "long_ask.csv" and "잘림" in e["text"] for e in ask["evidence"]), ask)
+            self.assertTrue(ask["truncated"])
+            # export refuses non-empty destination
+            nonempty = self.tmp / "nonempty_exp"; nonempty.mkdir(); (nonempty / "keep.txt").write_text("x", encoding="utf-8")
+            with self.assertRaises(SystemExit): self._run("export", imp_id, str(nonempty))
+        finally: self._run("destroy", imp_id)
+
+        # Synthetic 40,000-column look card flood check
+        huge_look = {"import": {"state": "open", "purpose": "p", "actor": "a"}, "files": [], "findings": [], "orphans": {"count": 0, "sha256s": []},
+                     "tables": [{"rel_path": "w.csv", "sheet_name": "w", "row_count": 1, "header_row_count": 1, "likely_keys": [f"k{i}" for i in range(50)],
+                                 "columns": [{"name": f"c{i}", "filled": 1.0, "blanks": 0, "kind": "text"} for i in range(40000)], "truncated": False}]}
+        h_huge = render_look_html(huge_look)
+        self.assertLess(len(h_huge), 20_000); self.assertIn("외 39970개 열", h_huge)
+
+        # OCR timeout preserves EXIF GPS + taken_at; child kill on image records place_status='unchecked'
+        from studio.parse import _child_parse
+        from studio.cli import _ingest_ndjson
+        buf = tempfile.NamedTemporaryFile("w+", delete=False)
+        try:
+            def fake_run(cmd, **_kw):
+                if "--list-langs" in cmd: return subprocess.CompletedProcess(cmd, 0, "kor\n", "")
+                raise subprocess.TimeoutExpired(cmd, 20)
+            with mock.patch("studio.parse.shutil.which", return_value="/usr/bin/tesseract"), mock.patch("studio.parse.subprocess.run", side_effect=fake_run):
+                _child_parse(d / "edited.jpg", ".jpg", "edited", buf)
+            buf.seek(0); ev = json.loads(buf.readline())
+            self.assertEqual(ev["place_status"], "present"); self.assertEqual(ev["taken_at"], "2020:01:02 03:04:05")
+        finally: buf.close(); os.unlink(buf.name)
+        empty_nd = tempfile.NamedTemporaryFile("w+", delete=False); empty_nd.close()
+        with connect(self.db_url) as c:
+            res = _ingest_ndjson(c, "00000000-0000-0000-0000-000000000000", 1, ".jpg", empty_nd.name, "time limit (60.0s)")
+            self.assertEqual(res[3], "unchecked")
 
 if __name__ == "__main__": unittest.main()

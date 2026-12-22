@@ -1,15 +1,13 @@
 import csv, datetime, hashlib, io, json, os, re, resource, shutil, signal, stat, struct, subprocess, sys, tempfile, time, uuid, zipfile, zlib
 from collections import Counter
 from pathlib import Path
-
 ARCHIVE_EXTS, MACRO_EXTS = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar"}, {".xlsm", ".docm", ".pptm", ".xlsb"}
 IMAGE_EXTS, MAX_XLSX_BYTES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic"}, 50 * 1024 * 1024
-_K_DASH = re.compile(r"^-{3,}\s*(\d{4}년\s*\d{1,2}월\s*\d{1,2}일(?:\s+[월화수목금토일]요일)?)\s*-{3,}$")
-_K_PLAIN = re.compile(r"^(\d{4}년\s*\d{1,2}월\s*\d{1,2}일\s+[월화수목금토일]요일)$")
-_K_PC = re.compile(r"^\[([^\]]+)\]\s*\[((?:오전|오후|AM|PM)\s*\d{1,2}:\d{2})\]\s*(.*)$")
-_K_MOB = re.compile(r"^(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.\s*(?:오전|오후|AM|PM)\s*\d{1,2}:\d{2}),\s*([^:]+?)\s*:\s*(.*)$")
-_emit = lambda fp, obj: (fp.write(json.dumps(obj, ensure_ascii=False) + "\n"), fp.flush())
-_col = lambda c: "" if c <= 0 else _col((c - 1) // 26) + chr(65 + (c - 1) % 26)
+_K_DASH, _K_PLAIN = re.compile(r"^-{3,}\s*(\d{4}년\s*\d{1,2}월\s*\d{1,2}일(?:\s+[월화수목금토일]요일)?)\s*-{3,}$"), re.compile(r"^(\d{4}년\s*\d{1,2}월\s*\d{1,2}일\s+[월화수목금토일]요일)$")
+_K_PC, _K_MOB = re.compile(r"^\[([^\]]+)\]\s*\[((?:오전|오후|AM|PM)\s*\d{1,2}:\d{2})\]\s*(.*)$"), re.compile(r"^(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.\s*(?:오전|오후|AM|PM)\s*\d{1,2}:\d{2}),\s*([^:]+?)\s*:\s*(.*)$")
+_K_HDR, _K_SYS = re.compile(r"^(?:.+님과\s*카카오톡\s*대화|저장한\s*날짜\s*:.*|Date Saved\s*:.*)$"), re.compile(r"^(.+님이\s+(?:들어왔|나갔|채팅방을\s+나갔|.+초대했|.+내보냈)습니다\.?|채팅방\s*관리자가\s+.+|.+\s+(?:joined|left)\.?)$")
+_emit, _col = lambda fp, obj: (fp.write(json.dumps(obj, ensure_ascii=False) + "\n"), fp.flush()), lambda c: "" if c <= 0 else _col((c - 1) // 26) + chr(65 + (c - 1) % 26)
+_formula_str = lambda v: safe_text((s if s.startswith("=") else "=" + s)) if (s := v if isinstance(v, str) else v.text if (isinstance(getattr(v, "text", None), str) and v.text) else f"=TABLE({getattr(v, 'r1', None) or ''},{getattr(v, 'r2', None) or ''})" if type(v).__name__ == "DataTableFormula" else f"=[{type(v).__name__}]") else None
 
 def safe_text(s: str | None) -> str | None:
     if s is None: return None
@@ -20,8 +18,7 @@ def safe_text(s: str | None) -> str | None:
         except UnicodeDecodeError: return raw.decode("utf-8", "replace").replace("\x00", "")
 def fit_seg(seg: str, raw: bytes, limit: int = 235) -> str:
     if len(seg.encode("utf-8")) <= limit: return seg
-    tag, p = "__" + hashlib.sha256(raw).hexdigest()[:8], Path(seg)
-    suf = p.suffix if p.suffix and len(p.suffix.encode("utf-8")) <= 32 else ""
+    tag, p = "__" + hashlib.sha256(raw).hexdigest()[:8], Path(seg); suf = p.suffix if p.suffix and len(p.suffix.encode("utf-8")) <= 32 else ""
     stem, cap, out, used = (seg[:-len(suf)] if suf else seg), max(1, limit - len((tag + suf).encode("utf-8"))), [], 0
     for ch in stem:
         if used + (cl := len(ch.encode("utf-8"))) > cap: break
@@ -79,10 +76,7 @@ def walk_safe_folder(root: Path):
             if not stat.S_ISREG(st.st_mode): notes.append(("safety_skip", False, f"일반 파일 아님 건너뜀: {rel_raw}", {"file": rel_raw, "reason": "non_regular"})); continue
             total += st.st_size; items.append((_safe_rel(rr_rel, used), res, st))
     return items, notes, total
-def _fmt_val(v) -> str | None:
-    if v is None: return None
-    if isinstance(v, bool): return "TRUE" if v else "FALSE"
-    return v.strftime("%Y-%m-%d" if (v.hour == v.minute == v.second == 0) else "%Y-%m-%d %H:%M:%S") if isinstance(v, datetime.datetime) else v.isoformat() if isinstance(v, datetime.date) else safe_text(str(v))
+_fmt_val = lambda v: None if v is None else ("TRUE" if v else "FALSE") if isinstance(v, bool) else v.strftime("%Y-%m-%d" if (v.hour == v.minute == v.second == 0) else "%Y-%m-%d %H:%M:%S") if isinstance(v, datetime.datetime) else v.isoformat() if isinstance(v, datetime.date) else safe_text(str(v))
 def _header_and_cols(rows: list, merges: list) -> tuple[int, list[dict]]:
     if not rows: return 0, []
     by_r, rnums, cols, hdr = {rn: {c["c"]: c for c in cs} for rn, cs in rows}, [rn for rn, _ in rows], sorted({c["c"] for _, cs in rows for c in cs}), 1
@@ -102,28 +96,28 @@ def _header_and_cols(rows: list, merges: list) -> tuple[int, list[dict]]:
                 for r1, c1, r2, c2, rng in merges:
                     if rng == cell.get("mr"):
                         hm, fspan = True, fspan or (len(cols) > 1 and c1 <= cols[0] and c2 >= cols[-1])
-                        for hr in h_rows:
-                            for hc in cols:
-                                if r1 <= hr <= r2 and c1 <= hc <= c2: mhdr.setdefault((hr, hc), v)
+                        for hr in h_rows: [mhdr.setdefault((hr, hc), v) for hc in cols if r1 <= hr <= r2 and c1 <= hc <= c2]
         span[r] = len(h_rows) > 1 and len(nev) == 1 and (fspan or (r == h_rows[0] and not hm))
     act = [r for r in h_rows if not span.get(r)] or h_rows
     names = [" / ".join(dict.fromkeys(v for r in act if (v := (str(by_r[r][ci]["v"]).strip()[:120] if (ci in by_r[r] and by_r[r][ci].get("v") not in (None, "")) else mhdr.get((r, ci), ""))))) or f"col_{ci}" for ci in cols]
     cnt = Counter(names); return hdr, [{"c": ci, "name": f"{nm} ({ci}열)" if cnt[nm] > 1 else nm} for nm, ci in zip(names, cols)]
-def _check_xlsx_zip(path: Path) -> tuple[str | None, bool]:
-    has_vba, tot = False, 0
+def _check_xlsx_zip(path: Path) -> tuple[str | None, list[str]]:
+    cnt, tot = [False, 0, 0, 0, 0], 0
     try:
         with zipfile.ZipFile(path, "r") as z:
-            if len(infos := z.infolist()) > 500: return "zip entry count exceeded", False
+            if len(infos := z.infolist()) > 500: return "zip entry count exceeded", []
             for info in infos:
-                if ".." in Path(info.filename).parts or info.filename.startswith("/") or info.file_size > MAX_XLSX_BYTES: return "unsafe zip entry", False
-                has_vba = has_vba or ("vbaproject" in info.filename.lower()); is_xml, tail = info.filename.lower().endswith((".xml", ".rels")), b""
+                if ".." in Path(info.filename).parts or info.filename.startswith("/") or info.file_size > MAX_XLSX_BYTES: return "unsafe zip entry", []
+                fn = info.filename.lower(); cnt[0] = cnt[0] or ("vbaproject" in fn); is_xml, tail = fn.endswith((".xml", ".rels")), b""
+                cnt[1] += fn.startswith("xl/media/") and not fn.endswith("/"); cnt[2] += ("xl/comments" in fn or "xl/threadedcomments/" in fn) and fn.endswith(".xml")
+                cnt[3] += fn.startswith("xl/drawings/") and fn.endswith(".xml"); cnt[4] += (fn.startswith("xl/embeddings/") or fn.startswith("xl/activex/")) and not fn.endswith("/")
                 with z.open(info, "r") as fp:
                     while (ch := fp.read(65536)):
-                        if (tot := tot + len(ch)) > MAX_XLSX_BYTES: return "xlsx uncompressed size exceeded", False
-                        if is_xml and (b"<!DOCTYPE" in (w := tail + ch) or b"<!ENTITY" in w): return "xml entity/doctype rejected", False
+                        if (tot := tot + len(ch)) > MAX_XLSX_BYTES: return "xlsx uncompressed size exceeded", []
+                        if is_xml and (b"<!DOCTYPE" in (w := tail + ch) or b"<!ENTITY" in w): return "xml entity/doctype rejected", []
                         tail = ch[-64:]
-    except (zipfile.BadZipFile, zlib.error, RuntimeError, OSError, EOFError): return "invalid zip", False
-    return None, has_vba
+    except (zipfile.BadZipFile, zlib.error, RuntimeError, OSError, EOFError): return "invalid zip", []
+    return None, (["macro:vbaProject"] if cnt[0] else []) + [f"{lbl}({n})" for lbl, n in zip(("images:media", "comments", "drawings", "embedded"), cnt[1:]) if n]
 def _decode_strict(raw: bytes) -> tuple[str | None, str, str | None]:
     for enc, codec in ((("utf-16", "utf-16"),) if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else (("utf-8", "utf-8-sig"), ("cp949", "cp949"))):
         try: t = raw.decode(codec)
@@ -133,20 +127,22 @@ def _decode_strict(raw: bytes) -> tuple[str | None, str, str | None]:
 def _inspect_exif(path: Path, ext: str) -> tuple[str | None, str]:
     with path.open("rb") as f: data = f.read(131072)
     if ext not in (".jpg", ".jpeg") or not data.startswith(b"\xff\xd8"): return None, "unchecked"
-    taken, place, pos = None, "absent", 2
-    while pos + 4 <= len(data) and data[pos] == 0xFF and data[pos + 1] not in (0xD9, 0xDA):
-        mk, (sl,) = data[pos + 1], struct.unpack(">H", data[pos + 2:pos + 4])
-        if sl < 2: break
+    taken, place, pos, done_scan = None, "absent", 2, False
+    ifd = lambda tf, e, off: (struct.unpack(e + "HHII", tf[off + 2 + i * 12:off + 14 + i * 12]) for i in range(struct.unpack(e + "H", tf[off:off + 2])[0] if 0 <= off <= len(tf) - 2 else 0) if off + 14 + i * 12 <= len(tf))
+    while pos + 4 <= len(data) and data[pos] == 0xFF:
+        if (mk := data[pos + 1]) in (0xD9, 0xDA): done_scan = True; break
+        if (sl := struct.unpack(">H", data[pos + 2:pos + 4])[0]) < 2: break
         if mk == 0xE1 and (seg := data[pos + 4:pos + 2 + sl]).startswith(b"Exif\x00\x00") and len(tf := seg[6:]) >= 8 and tf[:2] in (b"II", b"MM"):
-            e = "<" if tf[:2] == b"II" else ">"; (ifd0,) = struct.unpack(e + "I", tf[4:8])
-            for i in range(struct.unpack(e + "H", tf[ifd0:ifd0 + 2])[0] if ifd0 + 2 <= len(tf) else 0):
-                if (eo := ifd0 + 2 + i * 12) + 12 > len(tf): break
-                tag, typ, num, val = struct.unpack(e + "HHII", tf[eo:eo + 12])
+            e, exif_off, done_scan = ("<" if tf[:2] == b"II" else ">"), None, True
+            for tag, typ, num, val in ifd(tf, e, struct.unpack(e + "I", tf[4:8])[0]):
                 if tag == 0x8825: place = "present"
-                elif tag in (0x0132, 0x9003) and typ == 2 and val + num <= len(tf): taken = safe_text(tf[val:val + num].rstrip(b"\x00").decode("ascii", "ignore"))
+                elif tag == 0x8769: exif_off = val
+                elif tag == 0x9003 and typ == 2 and val + num <= len(tf): taken = safe_text(tf[val:val + num].rstrip(b"\x00").decode("ascii", "ignore"))
+            for tag, typ, num, val in (ifd(tf, e, exif_off) if exif_off is not None else ()):
+                if tag == 0x9003 and typ == 2 and val + num <= len(tf): taken = safe_text(tf[val:val + num].rstrip(b"\x00").decode("ascii", "ignore"))
             break
         pos += 2 + sl
-    return taken, place
+    return taken, (place if (done_scan or place == "present") else "unchecked")
 def _stream_rows(fp, idx: int, name: str, row_iter, merges: list, st: dict):
     buf, emitted = [], False
     def flush_hdr():
@@ -157,43 +153,49 @@ def _stream_rows(fp, idx: int, name: str, row_iter, merges: list, st: dict):
             _emit(fp, {"t": "row", "idx": idx, "r": rn, "cells": cs}); st["last_row"] = rn
         buf.clear(); emitted = True
     for rn, cs in row_iter:
-        kept = []
-        for c in cs:
-            if st["cells"] >= st["mc"] or st["chars"] + (clen := len(c.get("v") or "") + len(c.get("f") or "")) > st["mch"]: st["trunc"] = True; break
-            st["cells"] += 1; st["chars"] += clen; kept.append(c)
-        if kept: (buf.append((rn, kept)), flush_hdr() if len(buf) >= 4 else None) if not emitted else (_emit(fp, {"t": "row", "idx": idx, "r": rn, "cells": kept}), st.__setitem__("last_row", rn))
-        if st["trunc"]: (flush_hdr() if not emitted else None); _emit(fp, {"t": "sheet_trunc", "idx": idx, "last_row": st["last_row"]}); return
+        if rn < 1 or rn > 2147483647 or any(c["c"] < 1 or c["c"] > 2147483647 for c in cs): st["bad_coord"] = True; return
+        if not cs: continue
+        rc, rch = len(cs), sum(len(c.get("v") or "") + len(c.get("f") or "") for c in cs)
+        if st["cells"] + rc > st["mc"] or st["chars"] + rch > st["mch"]: st["trunc"] = True; (flush_hdr() if (not emitted and buf) else None); _emit(fp, {"t": "sheet_trunc", "idx": idx, "last_row": st["last_row"]}); return
+        st["cells"] += rc; st["chars"] += rch
+        if not emitted: buf.append((rn, cs)); (flush_hdr() if len(buf) >= 4 else None)
+        else: _emit(fp, {"t": "row", "idx": idx, "r": rn, "cells": cs}); st["last_row"] = rn
     if not emitted: flush_hdr()
 def _child_parse(path: Path, ext: str, stem: str, fp):
-    st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0}
+    st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "bad_coord": False}
     mm, mt = max(1, int(os.environ.get("STUDIO_MAX_MESSAGES", "50000"))), max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "100000")))
     done = lambda kind, rs, meta=None, **kw: _emit(fp, {"t": "done", "kind": kind, "read_status": rs, "meta": meta or {}, **kw})
     if ext == ".xlsx":
-        err, has_vba = _check_xlsx_zip(path)
+        err, zu = _check_xlsx_zip(path)
         if err: return done("spreadsheet", "kept, not read", {"reason": err})
         try: import openpyxl  # type: ignore
         except ImportError: return done("spreadsheet", "kept, not read", {"reason": "openpyxl not installed"})
         with path.open("rb") as f1, path.open("rb") as f2:
             wb_f, wb_v = openpyxl.load_workbook(f1, data_only=False, read_only=False), openpyxl.load_workbook(f2, data_only=True, read_only=True)
             try:
-                unread = [f"chartsheet:{safe_text(c.title) or 'chart'}" for c in wb_f.chartsheets] + (["macro:vbaProject"] if (has_vba or getattr(wb_f, "vba_archive", None)) else [])
+                unread = [f"chartsheet:{safe_text(c.title) or 'chart'}" for c in wb_f.chartsheets] + zu + (["macro:vbaProject"] if (getattr(wb_f, "vba_archive", None) and "macro:vbaProject" not in zu) else [])
+                has_media, has_comm = any(u.startswith("images:") for u in zu), any(u.startswith("comments(") for u in zu)
                 for idx, ws in enumerate(wb_f.worksheets, 1):
                     title = safe_text(ws.title) or f"Sheet{idx}"
                     if st["trunc"]: unread.append(f"sheet:{title}(limit)"); continue
-                    unread += [f"{lbl}:{title}({n})" for attr, lbl in (("_charts", "charts"), ("_images", "images"), ("_pivots", "pivots")) if (n := len(getattr(ws, attr, ())))]
+                    unread += [f"{lbl}:{title}({n})" for attr, lbl in (("_charts", "charts"), ("_pivots", "pivots")) + (() if has_media else (("_images", "images"),)) if (n := len(getattr(ws, attr, ())))]
                     merges = [(m.min_row, m.min_col, m.max_row, m.max_col, str(m)) for m in ws.merged_cells.ranges]
                     f_coords = {(c.row, c.column) for c in ws._cells.values() if (isinstance(c.value, str) and c.value.startswith("=")) or hasattr(c.value, "text") or type(c.value).__name__.endswith("Formula")}
-                    cached = {(vc.row, vc.column): vc.value for vrow in (wb_v[ws.title].iter_rows() if (f_coords and ws.title in wb_v.sheetnames) else ()) for vc in vrow if vc.value is not None and (vc.row, vc.column) in f_coords}
+                    cached = {}
+                    if f_coords and ws.title in wb_v.sheetnames:
+                        ws_v = wb_v[ws.title]; (ws_v.reset_dimensions() if hasattr(ws_v, "reset_dimensions") else None)
+                        cached = {(vc.row, vc.column): vc.value for vrow in ws_v.iter_rows() for vc in vrow if vc.value is not None and (vc.row, vc.column) in f_coords}
                     by_r: dict[int, list[dict]] = {}
                     for cl in sorted(ws._cells.values(), key=lambda x: (x.row, x.column)):
+                        if not (1 <= cl.row <= 2147483647 and 1 <= cl.column <= 2147483647): return done("spreadsheet", "kept, not read", {"reason": "cell coordinate out of range"})
+                        if not has_comm and getattr(cl, "comment", None) is not None: unread.append(f"comments:{title}"); has_comm = True
                         mr = next((rng for r1, c1, r2, c2, rng in merges if r1 <= cl.row <= r2 and c1 <= cl.column <= c2), None)
                         if cl.value is None and mr is None: continue
-                        if (cl.row, cl.column) in f_coords:
-                            ft = cl.value.text if (hasattr(cl.value, "text") and isinstance(cl.value.text, str)) else str(cl.value)
-                            fm, cv_v = safe_text(ft if ft.startswith("=") else "=" + ft), cached.get((cl.row, cl.column)); val, isf = (_fmt_val(cv_v) if cv_v is not None else fm), True
-                        else: fm, val, isf = None, _fmt_val(cl.value), False
+                        isf = (cl.row, cl.column) in f_coords; fm = _formula_str(cl.value) if isf else None
+                        val = (_fmt_val(cv_v) if (cv_v := cached.get((cl.row, cl.column))) is not None else fm) if isf else _fmt_val(cl.value)
                         by_r.setdefault(cl.row, []).append({"r": cl.row, "c": cl.column, "ref": cl.coordinate, "v": val, "f": fm, "isf": isf, "ism": mr is not None, "mr": mr, "ish": False})
                     _stream_rows(fp, idx, title, sorted(by_r.items()), merges, st)
+                if st["bad_coord"]: return done("spreadsheet", "kept, not read", {"reason": "cell coordinate out of range"})
                 done("spreadsheet", (f"read up to row {st['last_row']}" if st["last_row"] else "kept, not read") if st["trunc"] else ("read" if wb_f.worksheets else "kept, not read"), {"unread_parts": unread} if unread else {})
             finally: wb_f.close(); wb_v.close()
     elif ext == ".xls":
@@ -201,7 +203,7 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
         except ImportError: return done("spreadsheet", "kept, not read", {"reason": "xlrd not installed"})
         for idx, sh in enumerate(xlrd.open_workbook(str(path)).sheets(), 1):
             if not st["trunc"]: _stream_rows(fp, idx, safe_text(sh.name) or f"Sheet{idx}", ((r + 1, [{"r": r + 1, "c": c + 1, "ref": f"{_col(c + 1)}{r + 1}", "v": v, "f": None, "isf": False, "ism": False, "mr": None, "ish": False} for c in range(sh.ncols) if (v := safe_text(str(sh.cell_value(r, c))))]) for r in range(sh.nrows)), [], st)
-        done("spreadsheet", f"read up to row {st['last_row']}" if st["trunc"] else "read")
+        done("spreadsheet", (f"read up to row {st['last_row']}" if st["last_row"] else "kept, not read") if st["trunc"] else "read")
     elif ext == ".csv":
         text, enc, err = _decode_strict(path.read_bytes())
         if err or text is None: return done("spreadsheet", "kept, not read", {"reason": err})
@@ -210,37 +212,48 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
     elif ext == ".txt":
         text, enc, err = _decode_strict(path.read_bytes())
         if err or text is None: return done("other", "kept, not read", {"reason": err})
-        lines = text.splitlines(); has_dash = any(_K_DASH.match(ln.strip()) for ln in lines); cd, cur, seq, chs, trunc = "", None, 0, 0, False
-        for ln in lines:
-            s = ln.strip(); dm = _K_DASH.match(s) or (None if has_dash else _K_PLAIN.match(s))
-            if dm and "카카오톡" not in ln: cd = dm.group(1).strip()
+        lines = text.splitlines(); has_dash = any(_K_DASH.match(ln.strip()) for ln in lines); cd, cur, seq, chs, trunc, unm = "", None, 0, 0, False, []
+        flush = lambda: (_emit(fp, {"t": "msg", **cur}) if cur else None)
+        for lno, ln in enumerate(lines, 1):
+            if not (s := ln.strip()): continue
+            dm = _K_DASH.match(s) or (None if has_dash else _K_PLAIN.match(s))
+            if dm and "카카오톡" not in ln: flush(); cur = None; cd = dm.group(1).strip()
             elif (m := _K_PC.match(ln)) or (m2 := _K_MOB.match(ln)):
-                if cur: _emit(fp, {"t": "msg", **cur}); cur = None
-                tm, snd, body = (f"{cd} {m.group(2)}".strip(), m.group(1).strip(), m.group(3)) if m else (m2.group(1).strip(), m2.group(2).strip(), m2.group(3))
+                flush(); cur = None; tm, snd, body = (f"{cd} {m.group(2)}".strip(), m.group(1).strip(), m.group(3)) if m else (m2.group(1).strip(), m2.group(2).strip(), m2.group(3))
                 if seq >= mm or chs + (cl := len(tm) + len(snd) + len(body)) > st["mch"]: trunc = True; break
                 seq += 1; chs += cl; cur = {"seq": seq, "tm": tm, "s": snd, "b": body}
-            elif cur and s:
+            elif not seq and lno <= 3 and _K_HDR.search(s): continue
+            elif _K_SYS.match(s): flush(); cur = None; unm.append((lno, ln))
+            elif cur:
                 if chs + len(ln) + 1 > st["mch"]: trunc = True; break
                 chs += len(ln) + 1; cur["b"] += "\n" + ln
-        if cur: _emit(fp, {"t": "msg", **cur})
-        done("chat" if seq else "other", (f"read up to row {seq}" if seq else "kept, not read") if trunc else ("read" if seq else "kept, not read"), {"encoding": enc})
-    elif ext in IMAGE_EXTS:
-        taken, place = _inspect_exif(path, ext); txt, trunc = None, False
-        if shutil.which("tesseract") and (lr := subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=5)).returncode == 0 and any(x.strip() == "kor" for x in (lr.stdout + lr.stderr).splitlines()):
-            if (r := subprocess.run(["tesseract", str(path), "stdout", "-l", "kor+eng"], capture_output=True, encoding="utf-8", errors="replace", timeout=20)).returncode == 0 and (raw_t := safe_text(r.stdout.strip())): txt, trunc = (raw_t[:mt], True) if len(raw_t) > mt else (raw_t, False)
-        done("image", "read up to row 1" if trunc else ("read" if txt else "not read"), taken_at=taken, place_status=place, extracted_text=txt)
-    elif ext == ".pdf":
-        txt, trunc = None, False
-        if shutil.which("pdftotext") and (r := subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], capture_output=True, encoding="utf-8", errors="replace", timeout=15)).returncode == 0 and (raw_t := safe_text(r.stdout.strip())): txt, trunc = (raw_t[:mt], True) if len(raw_t) > mt else (raw_t, False)
-        done("pdf", "read up to row 1" if trunc else ("read" if txt else "not read"), extracted_text=txt)
+            else: unm.append((lno, ln))
+        flush()
+        if not seq: return done("other", "kept, not read", {"encoding": enc})
+        if unm:
+            utag = f"unmatched_lines:{len(unm)}(L{','.join(str(n) for n, _ in unm[:10])}{'...' if len(unm) > 10 else ''})"
+            return done("chat", f"read up to row {seq}" if trunc else f"partial ({len(unm)} unmatched lines)", {"encoding": enc, "unmatched_lines": len(unm), "unread_parts": [utag]}, extracted_text="\n".join(f"L{n}: {t}" for n, t in unm)[:mt])
+        done("chat", f"read up to row {seq}" if trunc else "read", {"encoding": enc})
+    elif ext in IMAGE_EXTS or ext == ".pdf":
+        taken, place = _inspect_exif(path, ext) if ext in IMAGE_EXTS else (None, "absent"); txt, trunc, meta = None, False, {}
+        try:
+            if ext in IMAGE_EXTS and shutil.which("tesseract") and (lr := subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=5)).returncode == 0 and any(x.strip() == "kor" for x in (lr.stdout + lr.stderr).splitlines()):
+                if (r := subprocess.run(["tesseract", str(path), "stdout", "-l", "kor+eng"], capture_output=True, encoding="utf-8", errors="replace", timeout=20)).returncode == 0 and (raw_t := safe_text(r.stdout.strip())): txt, trunc = (raw_t[:mt], True) if len(raw_t) > mt else (raw_t, False)
+            elif ext == ".pdf" and shutil.which("pdftotext") and (r := subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], capture_output=True, encoding="utf-8", errors="replace", timeout=15)).returncode == 0 and (raw_t := safe_text(r.stdout.strip())): txt, trunc = (raw_t[:mt], True) if len(raw_t) > mt else (raw_t, False)
+        except (subprocess.TimeoutExpired, OSError): meta["reason"] = "ocr timeout" if ext in IMAGE_EXTS else "pdf timeout"
+        done("image" if ext in IMAGE_EXTS else "pdf", "read up to row 1" if trunc else ("read" if txt else "not read"), meta, extracted_text=txt, **({"taken_at": taken, "place_status": place} if ext in IMAGE_EXTS else {}))
+def _kill_child(pid: int):
+    for fn in (os.killpg, os.kill):
+        try: fn(pid, signal.SIGKILL)
+        except OSError: pass
+    try: os.waitpid(pid, 0)
+    except OSError: pass
 def read_file_isolated(blob: Path, rel: str):
     ext = Path(rel).suffix.lower()
-    if ext in ARCHIVE_EXTS: return {"kind": "archive", "read_status": "kept, not read", "meta": {"reason": "archive not unpacked"}}, None, None
-    if ext in MACRO_EXTS: return {"kind": "other", "read_status": "kept, not read", "meta": {"reason": "macro not run"}}, None, None
+    if ext in ARCHIVE_EXTS or ext in MACRO_EXTS: return {"kind": "archive" if ext in ARCHIVE_EXTS else "other", "read_status": "kept, not read", "meta": {"reason": "archive not unpacked" if ext in ARCHIVE_EXTS else "macro not run"}}, None, None
     if ext not in (".xlsx", ".xls", ".csv", ".txt", ".pdf") and ext not in IMAGE_EXTS: return {"kind": "other", "read_status": "kept, not read", "meta": {}}, None, None
     tf = tempfile.NamedTemporaryFile(prefix="studio_nd_", suffix=".jsonl", delete=False); tf.close()
-    mem, tmo = int(os.environ.get("STUDIO_CHILD_MEM_BYTES", str(600 * 1024 * 1024))), float(os.environ.get("STUDIO_CHILD_TIMEOUT", "60"))
-    sys.stdout.flush(); sys.stderr.flush()
+    mem, tmo = int(os.environ.get("STUDIO_CHILD_MEM_BYTES", str(600 * 1024 * 1024))), float(os.environ.get("STUDIO_CHILD_TIMEOUT", "60")); sys.stdout.flush(); sys.stderr.flush()
     if (pid := os.fork()) == 0:
         code = 0
         try:
@@ -257,12 +270,6 @@ def read_file_isolated(blob: Path, rel: str):
         while True:
             wp, status = os.waitpid(pid, os.WNOHANG)
             if wp == pid: return None, tf.name, (None if (c := os.waitstatus_to_exitcode(status)) == 0 else f"child exit {c}")
-            if time.monotonic() >= deadline:
-                try: os.killpg(pid, signal.SIGKILL)
-                except ProcessLookupError: pass
-                os.waitpid(pid, 0); return None, tf.name, f"time limit ({tmo}s)"
+            if time.monotonic() >= deadline: _kill_child(pid); return None, tf.name, f"time limit ({tmo}s)"
             time.sleep(0.002)
-    except BaseException:
-        try: os.killpg(pid, signal.SIGKILL); os.waitpid(pid, 0)
-        except OSError: pass
-        raise
+    except BaseException: _kill_child(pid); Path(tf.name).unlink(missing_ok=True); raise
