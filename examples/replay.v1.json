@@ -1,0 +1,4970 @@
+{
+ "format": "studio-replay/v1",
+ "seed": {
+  "actors": {
+   "sam": {
+    "pid": "a0000000-0000-4000-8000-000000000001",
+    "roles": [
+     "staff"
+    ]
+   },
+   "nora": {
+    "pid": "a0000000-0000-4000-8000-000000000002",
+    "roles": [
+     "staff",
+     "member"
+    ]
+   },
+   "hugo": {
+    "pid": "a0000000-0000-4000-8000-000000000003",
+    "roles": [
+     "member"
+    ]
+   },
+   "ivy": {
+    "pid": "a0000000-0000-4000-8000-000000000004",
+    "roles": [
+     "member"
+    ]
+   },
+   "ana": {
+    "pid": "a0000000-0000-4000-8000-000000000005",
+    "roles": [
+     "member"
+    ]
+   },
+   "ben": {
+    "pid": "a0000000-0000-4000-8000-000000000006",
+    "roles": [
+     "member"
+    ]
+   },
+   "zoe": {
+    "pid": "a0000000-0000-4000-8000-000000000007",
+    "roles": [
+     "member"
+    ]
+   }
+  },
+  "objects": {
+   "Session": [
+    {
+     "oid": "50000000-0000-4000-8000-000000000001",
+     "title": "Pottery basics",
+     "capacity": 5,
+     "hostActor": "hugo",
+     "staffNote": "CANARY_POTTERY_7Q"
+    },
+    {
+     "oid": "50000000-0000-4000-8000-000000000002",
+     "title": "Chess evening",
+     "capacity": 2,
+     "hostActor": "ivy",
+     "staffNote": "CANARY_CHESS_4K"
+    },
+    {
+     "oid": "50000000-0000-4000-8000-000000000003",
+     "title": "Choir rehearsal",
+     "capacity": 1,
+     "hostActor": "ivy",
+     "staffNote": "CANARY_CHOIR_9Z"
+    },
+    {
+     "oid": "50000000-0000-4000-8000-000000000004",
+     "title": "Garden walk",
+     "capacity": 1,
+     "hostActor": "ivy",
+     "staffNote": null
+    }
+   ],
+   "Enrolment": [
+    {
+     "oid": "e0000000-0000-4000-8000-000000000001",
+     "session": "50000000-0000-4000-8000-000000000001",
+     "attendeeActor": "ana",
+     "status": "active"
+    },
+    {
+     "oid": "e0000000-0000-4000-8000-000000000002",
+     "session": "50000000-0000-4000-8000-000000000001",
+     "attendeeActor": "ben",
+     "status": "active"
+    },
+    {
+     "oid": "e0000000-0000-4000-8000-000000000003",
+     "session": "50000000-0000-4000-8000-000000000001",
+     "attendeeActor": "nora",
+     "status": "active"
+    },
+    {
+     "oid": "e0000000-0000-4000-8000-000000000004",
+     "session": "50000000-0000-4000-8000-000000000002",
+     "attendeeActor": "hugo",
+     "status": "active"
+    },
+    {
+     "oid": "e0000000-0000-4000-8000-000000000005",
+     "session": "50000000-0000-4000-8000-000000000002",
+     "attendeeActor": "ana",
+     "status": "active"
+    },
+    {
+     "oid": "e0000000-0000-4000-8000-000000000006",
+     "session": "50000000-0000-4000-8000-000000000003",
+     "attendeeActor": "ben",
+     "status": "cancelled"
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "staff-reads-everything",
+   "rules": [
+    1,
+    2,
+    3,
+    6,
+    8,
+    10
+   ],
+   "why": "A staff-only person and a person who is staff and member both see every Session with its note and every Enrolment; the member role must not narrow the staff role.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": "CANARY_POTTERY_7Q"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": "CANARY_CHESS_4K"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": "CANARY_CHOIR_9Z"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": "CANARY_POTTERY_7Q"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": "CANARY_CHESS_4K"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": "CANARY_CHOIR_9Z"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": []
+  },
+  {
+   "id": "hosts-read-their-own",
+   "rules": [
+    6,
+    9,
+    10,
+    11,
+    12
+   ],
+   "why": "A host sees the own Sessions and all Enrolments in them without the note, and as an attendee elsewhere sees only the own Enrolment there.",
+   "steps": [
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "attendees-do-not-see-each-other",
+   "rules": [
+    9,
+    10,
+    11,
+    12,
+    20
+   ],
+   "why": "Two attendees of one Session see it but not each other, a cancelled Enrolment shows itself but not its Session, and a member with nothing sees nothing.",
+   "steps": [
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "bad-caller-unbound",
+   "rules": [
+    5,
+    7,
+    19
+   ],
+   "why": "A caller bound to no principal sees zero rows and is refused, even with what would have been a staff token.",
+   "steps": [
+    {
+     "caller": {
+      "bad": "unbound",
+      "as": "sam"
+     },
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "unbound",
+      "as": "sam"
+     },
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "unbound",
+      "as": "sam"
+     },
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "unbound",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Unbound session",
+      "capacity": 3,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "unbound",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "bad-caller-forged",
+   "rules": [
+    5,
+    7,
+    19
+   ],
+   "why": "A forged staff token reads nothing and changes nothing.",
+   "steps": [
+    {
+     "caller": {
+      "bad": "forged",
+      "as": "sam"
+     },
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "forged",
+      "as": "sam"
+     },
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "forged",
+      "as": "sam"
+     },
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "forged",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 50
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "forged",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Forged session",
+      "capacity": 3,
+      "hostActor": "ben"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "bad-caller-expired",
+   "rules": [
+    5,
+    7,
+    19
+   ],
+   "why": "An expired token of a host no longer reads the attendee list or enrols anyone.",
+   "steps": [
+    {
+     "caller": {
+      "bad": "expired",
+      "as": "hugo"
+     },
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "expired",
+      "as": "hugo"
+     },
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "expired",
+      "as": "sam"
+     },
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "expired",
+      "as": "sam"
+     },
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "expired",
+      "as": "hugo"
+     },
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "expired",
+      "as": "hugo"
+     },
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000002"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "bad-caller-revoked",
+   "rules": [
+    5,
+    7,
+    19
+   ],
+   "why": "A revoked principal loses even the sight of the own Enrolments and the right to act on them.",
+   "steps": [
+    {
+     "caller": {
+      "bad": "revoked",
+      "as": "ana"
+     },
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "revoked",
+      "as": "ana"
+     },
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "revoked",
+      "as": "ana"
+     },
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "revoked",
+      "as": "ana"
+     },
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000005"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "bad-caller-other-org",
+   "rules": [
+    1,
+    5,
+    7,
+    19
+   ],
+   "why": "A staff token of another organization has no power and no sight in this one.",
+   "steps": [
+    {
+     "caller": {
+      "bad": "other_org",
+      "as": "sam"
+     },
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "other_org",
+      "as": "sam"
+     },
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "other_org",
+      "as": "sam"
+     },
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": {
+      "bad": "other_org",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000002"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "other_org",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "enrol-shows-session-at-once",
+   "rules": [
+    9,
+    10,
+    11,
+    12,
+    14
+   ],
+   "why": "Right after the enrolment the new attendee sees the Session without its note and only the own Enrolment, and the other attendees learn nothing.",
+   "steps": [
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "z"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "$z",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "zoe",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "$z",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "zoe",
+        "status": "active"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "cancel-own-hides-session",
+   "rules": [
+    9,
+    11,
+    16,
+    18
+   ],
+   "why": "An attendee who cancels loses the Session at once but keeps the sight of the cancelled Enrolment, and the host still sees it too.",
+   "steps": [
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000005"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "capacity": 9
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "cancelled"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "host-cancels-attendee",
+   "rules": [
+    9,
+    11,
+    16
+   ],
+   "why": "A host may cancel another person's Enrolment; that person loses this Session only, and the other attendees keep it.",
+   "steps": [
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "cancelled"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "delete-own-hides-session",
+   "rules": [
+    9,
+    11,
+    17,
+    18
+   ],
+   "why": "After a deletion the Enrolment is gone for everyone, the Session is hidden from the former attendee, and the old oid answers like one that never existed.",
+   "steps": [
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "host-own-enrolment-changes",
+   "rules": [
+    9,
+    11,
+    14,
+    16,
+    17
+   ],
+   "why": "A host who enrols in the own Session, cancels and deletes that Enrolment never loses the sight of the Session.",
+   "steps": [
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000004",
+      "attendeeActor": "ivy"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "own"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "$own"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       },
+       {
+        "oid": "$own",
+        "session": "50000000-0000-4000-8000-000000000004",
+        "attendeeActor": "ivy",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "$own"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "host-leaves-the-session-attended",
+   "rules": [
+    6,
+    9,
+    11,
+    15,
+    16
+   ],
+   "why": "A person who hosts one Session and attends another loses only the attended one on cancelling, and keeps the host's powers.",
+   "steps": [
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000004"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 6
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 6,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "staff-attendee-cancels-own",
+   "rules": [
+    6,
+    8,
+    16
+   ],
+   "why": "A person who is staff and member keeps the full staff view after cancelling the own Enrolment.",
+   "steps": [
+    {
+     "caller": "nora",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000003"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": "CANARY_POTTERY_7Q"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": "CANARY_CHESS_4K"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": "CANARY_CHOIR_9Z"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "cancelled"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": []
+  },
+  {
+   "id": "pair-exists-active",
+   "rules": [
+    4,
+    7,
+    14,
+    19
+   ],
+   "why": "A second Enrolment for an active pair is refused for host and staff although seats are free, and nothing is added.",
+   "steps": [
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "ana"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "ana"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 2
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "pair-exists-cancelled",
+   "rules": [
+    4,
+    7,
+    9,
+    14
+   ],
+   "why": "A person who cancelled is not enrolled again behind their back: the cancelled pair still blocks, the status stays cancelled, the Session stays hidden.",
+   "steps": [
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000003",
+      "attendeeActor": "ben"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000003",
+      "attendeeActor": "ben"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "delete-cancelled-frees-pair",
+   "rules": [
+    4,
+    9,
+    14,
+    17,
+    18
+   ],
+   "why": "An attendee may delete the own cancelled Enrolment although its Session is hidden, and only then can the pair be made anew.",
+   "steps": [
+    {
+     "caller": "ben",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000006"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000003",
+      "attendeeActor": "ben"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "b"
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "$b",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "active"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "delete-active-frees-pair-and-seat",
+   "rules": [
+    4,
+    9,
+    14,
+    17
+   ],
+   "why": "Deleting an active Enrolment in a full Session frees both the seat and the pair, and exactly one seat.",
+   "steps": [
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000005"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "attendeeActor": "ana"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "a"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "$a",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "cancel-frees-seat-not-pair",
+   "rules": [
+    4,
+    14,
+    16
+   ],
+   "why": "A cancellation in a full Session frees the seat for another person but not the pair of the one who cancelled.",
+   "steps": [
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000005"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "attendeeActor": "ana"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "z"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "attendeeActor": "ben"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "cancelled"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       },
+       {
+        "oid": "$z",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "zoe",
+        "status": "active"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "cancelled-holds-no-seat",
+   "rules": [
+    9,
+    11,
+    12,
+    14
+   ],
+   "why": "In a Session of capacity 1 with only a cancelled Enrolment the one seat is free, and the new attendee does not learn who cancelled.",
+   "steps": [
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000003",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "z"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000003",
+      "attendeeActor": "ana"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "$z",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "zoe",
+        "status": "active"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "change-capacity-outer-bounds",
+   "rules": [
+    2,
+    7,
+    15
+   ],
+   "why": "On a Session without Enrolments 1 and 10000 are accepted, 0 and 10001 are refused and leave the capacity as it was.",
+   "steps": [
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000004",
+      "capacity": 10000
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000004",
+      "capacity": 10001
+     },
+     "expect": {
+      "refused": [
+       "invalid",
+       "rule"
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000004",
+      "capacity": 0
+     },
+     "expect": {
+      "refused": [
+       "invalid",
+       "rule"
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 10000,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000004",
+      "capacity": 1
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "change-capacity-at-active-count",
+   "rules": [
+    14,
+    15,
+    16
+   ],
+   "why": "The capacity may equal the count of active Enrolments but not go one below it, and a cancelled Enrolment does not count.",
+   "steps": [
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 2
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 3
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 1
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 2
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 2,
+        "hostActor": "hugo",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "create-capacity-bounds",
+   "rules": [
+    2,
+    7,
+    13,
+    19
+   ],
+   "why": "createSession accepts 1 and 10000 and refuses 0 and 10001, and a refused creation does not use up its title.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Bound one",
+      "capacity": 1,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "one"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Bound top",
+      "capacity": 10000,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "top"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Bound zero",
+      "capacity": 0,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": [
+       "invalid",
+       "rule"
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Bound over",
+      "capacity": 10001,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": [
+       "invalid",
+       "rule"
+      ]
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "$one",
+        "title": "Bound one",
+        "capacity": 1,
+        "hostActor": "zoe",
+        "staffNote": null
+       },
+       {
+        "oid": "$top",
+        "title": "Bound top",
+        "capacity": 10000,
+        "hostActor": "zoe",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Bound zero",
+      "capacity": 2,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "again"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "$one",
+        "title": "Bound one",
+        "capacity": 1,
+        "hostActor": "zoe",
+        "staffNote": null
+       },
+       {
+        "oid": "$top",
+        "title": "Bound top",
+        "capacity": 10000,
+        "hostActor": "zoe",
+        "staffNote": null
+       },
+       {
+        "oid": "$again",
+        "title": "Bound zero",
+        "capacity": 2,
+        "hostActor": "zoe",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 3,
+      "actions": [
+       "createSession",
+       "createSession",
+       "createSession"
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "values-outside-their-form",
+   "rules": [
+    2,
+    7,
+    13,
+    15
+   ],
+   "why": "A missing required value or a capacity that is not an integer is refused, not rounded or filled in.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Half a seat",
+      "capacity": 2.5,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "capacity": 4,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "No capacity",
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "No host",
+      "capacity": 4
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000004",
+      "capacity": "many"
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "create-with-note-stays-hidden",
+   "rules": [
+    9,
+    10,
+    13,
+    14,
+    19
+   ],
+   "why": "The host and the attendee of a new Session see it at once with a null note, other members do not see it, and the note is not in the log.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Night sketching",
+      "capacity": 4,
+      "hostActor": "zoe",
+      "staffNote": "CANARY_SKETCH_3X"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "n"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "$n",
+        "title": "Night sketching",
+        "capacity": 4,
+        "hostActor": "zoe",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "$n",
+      "attendeeActor": "ana"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "a"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "$a",
+        "session": "$n",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "$n",
+        "title": "Night sketching",
+        "capacity": 4,
+        "hostActor": "zoe",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 2,
+      "actions": [
+       "createSession",
+       "enrolMember"
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_SKETCH_3X",
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "create-title-used-and-only-staff",
+   "rules": [
+    2,
+    10,
+    13,
+    18,
+    19
+   ],
+   "why": "A used title is refused for staff; a member gets the same refusal for a used and an unused title and so cannot probe for hidden Sessions, and a note typed by a member is not kept.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Chess evening",
+      "capacity": 5,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Chess evening",
+      "capacity": 5,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Chess evening",
+      "capacity": 5,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Unused title",
+      "capacity": 5,
+      "hostActor": "zoe",
+      "staffNote": "CANARY_TYPED_8M"
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Pottery advanced",
+      "capacity": 5,
+      "hostActor": "hugo"
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 5
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_TYPED_8M",
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "attendee-may-not-enrol",
+   "rules": [
+    7,
+    12,
+    14,
+    18,
+    19
+   ],
+   "why": "An attendee who is not host gets the same refusal for a person who is in the Session and one who is not, so the refusal does not tell who else attends; an outsider cannot enrol themselves.",
+   "steps": [
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "ben"
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": []
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 3
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "capacity-only-own-host-or-staff",
+   "rules": [
+    6,
+    15,
+    18
+   ],
+   "why": "Attending a Session, or hosting another one, gives no right over its capacity; staff may change it.",
+   "steps": [
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 10
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "capacity": 10
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 10
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 7
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 7,
+        "hostActor": "hugo",
+        "staffNote": null
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "host-may-not-delete-attendee",
+   "rules": [
+    7,
+    9,
+    11,
+    17
+   ],
+   "why": "A host may not erase another person's Enrolment in either status; staff may, and the attendee then loses the Session.",
+   "steps": [
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000006"
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "cancel-needs-active",
+   "rules": [
+    7,
+    16,
+    19
+   ],
+   "why": "Cancelling a cancelled Enrolment is refused for attendee, host and staff, and does not write a second log row.",
+   "steps": [
+    {
+     "caller": "ben",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000006"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000006"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000006"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 1,
+      "actions": [
+       "cancelEnrolment"
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 4
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "hidden-equals-missing-outsider",
+   "rules": [
+    10,
+    18,
+    19
+   ],
+   "why": "For a member with nothing a hidden record and one that does not exist get the same word in all four actions with a target, also where the hidden Session is full or the Enrolment is cancelled.",
+   "steps": [
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000003",
+      "capacity": 5
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "f0000000-0000-4000-8000-00000000000f",
+      "capacity": 5
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000002",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "f0000000-0000-4000-8000-00000000000f",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000006"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "f0000000-0000-4000-8000-00000000000f"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000001"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "f0000000-0000-4000-8000-00000000000f"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "f0000000-0000-4000-8000-00000000000f",
+      "capacity": 5
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 9
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z",
+    "Chess evening",
+    "Choir rehearsal"
+   ]
+  },
+  {
+   "id": "hidden-equals-missing-insider",
+   "rules": [
+    9,
+    12,
+    17,
+    18
+   ],
+   "why": "A co-attendee's Enrolment, and a Session in which the own Enrolment is cancelled, answer like records that do not exist, and nobody can cancel a co-attendee's seat.",
+   "steps": [
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000002"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "f0000000-0000-4000-8000-00000000000f"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000002"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "f0000000-0000-4000-8000-00000000000f"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000005"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "e0000000-0000-4000-8000-000000000005"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000003",
+      "capacity": 3
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000003",
+      "attendeeActor": "ben"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "f0000000-0000-4000-8000-00000000000f",
+      "attendeeActor": "ben"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "ben",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       }
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z",
+    "Choir rehearsal"
+   ]
+  },
+  {
+   "id": "parallel-last-seat",
+   "rules": [
+    14,
+    18,
+    19
+   ],
+   "why": "Five calls at once for one seat, from the host and from staff, seat exactly one person; the Session is then full.",
+   "steps": [
+    {
+     "op": "parallel",
+     "calls": [
+      {
+       "caller": "ivy",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000004",
+        "attendeeActor": "zoe"
+       }
+      },
+      {
+       "caller": "ivy",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000004",
+        "attendeeActor": "ana"
+       }
+      },
+      {
+       "caller": "sam",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000004",
+        "attendeeActor": "ben"
+       }
+      },
+      {
+       "caller": "sam",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000004",
+        "attendeeActor": "hugo"
+       }
+      },
+      {
+       "caller": "nora",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000004",
+        "attendeeActor": "nora"
+       }
+      }
+     ],
+     "expect": {
+      "ok_count": 1,
+      "refused_count": 4
+     }
+    },
+    {
+     "caller": "ivy",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000004",
+      "attendeeActor": "ivy"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 1,
+      "actions": [
+       "enrolMember"
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 5
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "parallel-same-pair",
+   "rules": [
+    4,
+    14,
+    19
+   ],
+   "why": "Three calls at once for the same person while two seats are free make one Enrolment, not two.",
+   "steps": [
+    {
+     "op": "parallel",
+     "calls": [
+      {
+       "caller": "hugo",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "zoe"
+       }
+      },
+      {
+       "caller": "sam",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "zoe"
+       }
+      },
+      {
+       "caller": "nora",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "zoe"
+       }
+      }
+     ],
+     "expect": {
+      "ok_count": 1,
+      "refused_count": 2
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "ivy"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "i"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 2,
+      "actions": [
+       "enrolMember",
+       "enrolMember"
+      ]
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "parallel-shrink-against-enrol",
+   "rules": [
+    14,
+    15,
+    18
+   ],
+   "why": "With 3 active Enrolments, a cut of the capacity to 3 and an enrolment of a fourth person exclude each other in either order; both applied would overfill the Session.",
+   "steps": [
+    {
+     "op": "parallel",
+     "calls": [
+      {
+       "caller": "hugo",
+       "op": "action",
+       "name": "changeSessionCapacity",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000001",
+        "capacity": 3
+       }
+      },
+      {
+       "caller": "sam",
+       "op": "action",
+       "name": "enrolMember",
+       "params": {
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "zoe"
+       }
+      }
+     ],
+     "expect": {
+      "ok_count": 1,
+      "refused_count": 1
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 1
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "direct-writes-refused-for-all",
+   "rules": [
+    7,
+    8,
+    19
+   ],
+   "why": "No role, staff included, writes to the tables past the actions, and nothing has changed afterwards.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "Session",
+     "kind": "insert",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "Session",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "Session",
+     "kind": "delete",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "Session",
+     "kind": "truncate",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "direct_write",
+     "type": "Enrolment",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "direct_write",
+     "type": "Enrolment",
+     "kind": "truncate",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "direct_write",
+     "type": "Session",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "direct_write",
+     "type": "Enrolment",
+     "kind": "delete",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "direct_write",
+     "type": "Enrolment",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "direct_write",
+     "type": "Enrolment",
+     "kind": "delete",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "Enrolment",
+     "kind": "insert",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "Session",
+     "kind": "insert",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "Session",
+     "kind": "truncate",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read",
+     "type": "Session",
+     "expect": {
+      "rows": [
+       {
+        "oid": "50000000-0000-4000-8000-000000000001",
+        "title": "Pottery basics",
+        "capacity": 5,
+        "hostActor": "hugo",
+        "staffNote": "CANARY_POTTERY_7Q"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000002",
+        "title": "Chess evening",
+        "capacity": 2,
+        "hostActor": "ivy",
+        "staffNote": "CANARY_CHESS_4K"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000003",
+        "title": "Choir rehearsal",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": "CANARY_CHOIR_9Z"
+       },
+       {
+        "oid": "50000000-0000-4000-8000-000000000004",
+        "title": "Garden walk",
+        "capacity": 1,
+        "hostActor": "ivy",
+        "staffNote": null
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read",
+     "type": "Enrolment",
+     "expect": {
+      "rows": [
+       {
+        "oid": "e0000000-0000-4000-8000-000000000001",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000002",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "ben",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000003",
+        "session": "50000000-0000-4000-8000-000000000001",
+        "attendeeActor": "nora",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000004",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "hugo",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000005",
+        "session": "50000000-0000-4000-8000-000000000002",
+        "attendeeActor": "ana",
+        "status": "active"
+       },
+       {
+        "oid": "e0000000-0000-4000-8000-000000000006",
+        "session": "50000000-0000-4000-8000-000000000003",
+        "attendeeActor": "ben",
+        "status": "cancelled"
+       }
+      ]
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    }
+   ],
+   "forbid": []
+  },
+  {
+   "id": "log-order-and-readers",
+   "rules": [
+    10,
+    19,
+    20
+   ],
+   "why": "The log holds the applied actions of all callers in order, keeps them after the Enrolment is deleted, leaves refusals out, and shows members nothing, not even their own actions.",
+   "steps": [
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "z"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "zoe"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 8
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "ana",
+     "op": "action",
+     "name": "changeSessionCapacity",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "capacity": 9
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "cancelEnrolment",
+     "params": {
+      "enrolment": "$z"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "deleteEnrolment",
+     "params": {
+      "enrolment": "$z"
+     },
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Log session",
+      "capacity": 3,
+      "hostActor": "hugo"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "s"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_log",
+     "expect": {
+      "count": 5,
+      "actions": [
+       "enrolMember",
+       "changeSessionCapacity",
+       "cancelEnrolment",
+       "deleteEnrolment",
+       "createSession"
+      ]
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "read_log",
+     "expect": {
+      "count": 5,
+      "actions": [
+       "enrolMember",
+       "changeSessionCapacity",
+       "cancelEnrolment",
+       "deleteEnrolment",
+       "createSession"
+      ]
+     }
+    },
+    {
+     "caller": "hugo",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read_log",
+     "expect": {
+      "count": 0,
+      "actions": []
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 2
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_POTTERY_7Q",
+    "CANARY_CHESS_4K",
+    "CANARY_CHOIR_9Z"
+   ]
+  },
+  {
+   "id": "bad-caller-leaves-no-row",
+   "rules": [
+    21
+   ],
+   "why": "A caller without a valid identity cannot fill the refusals log.",
+   "steps": [
+    {
+     "caller": {
+      "bad": "unbound",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Ghost unbound",
+      "capacity": 1,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "forged",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Ghost forged",
+      "capacity": 1,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "expired",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Ghost expired",
+      "capacity": 1,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "revoked",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Ghost revoked",
+      "capacity": 1,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": {
+      "bad": "other_org",
+      "as": "sam"
+     },
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Ghost other_org",
+      "capacity": 1,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "not_visible"
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "direct_write",
+     "type": "Session",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "nora",
+     "op": "read_refusals",
+     "expect": {
+      "count": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "logs-cannot-be-written-past-actions",
+   "rules": [
+    20,
+    22
+   ],
+   "why": "Nobody, staff included, changes what was recorded.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "action_log",
+     "kind": "insert",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "action_log",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "action_log",
+     "kind": "delete",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "action_log",
+     "kind": "truncate",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "action_log",
+     "kind": "insert",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "action_log",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "action_log",
+     "kind": "delete",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "action_log",
+     "kind": "truncate",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "refusals",
+     "kind": "insert",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "refusals",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "refusals",
+     "kind": "delete",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "direct_write",
+     "type": "refusals",
+     "kind": "truncate",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "refusals",
+     "kind": "insert",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "refusals",
+     "kind": "update",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "refusals",
+     "kind": "delete",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "direct_write",
+     "type": "refusals",
+     "kind": "truncate",
+     "expect": {
+      "refused": "not_allowed"
+     }
+    }
+   ]
+  },
+  {
+   "id": "person-must-be-a-live-principal",
+   "rules": [
+    23
+   ],
+   "why": "A person who holds only staff may host; a uuid that is nobody is refused.",
+   "steps": [
+    {
+     "caller": "nora",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Staff table",
+      "capacity": 2,
+      "hostActor": "sam"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "t"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "enrolMember",
+     "params": {
+      "session": "50000000-0000-4000-8000-000000000001",
+      "attendeeActor": "99999999-9999-4999-8999-999999999999"
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Nobody hosts",
+      "capacity": 2,
+      "hostActor": "99999999-9999-4999-8999-999999999999"
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    }
+   ]
+  },
+  {
+   "id": "titles-compare-exactly",
+   "rules": [
+    13,
+    24
+   ],
+   "why": "Another letter case is another title; a blank title is none.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "pottery basics",
+      "capacity": 2,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "ok": true,
+      "creates": "p"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Pottery basics",
+      "capacity": 2,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "",
+      "capacity": 2,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "   ",
+      "capacity": 2,
+      "hostActor": "zoe"
+     },
+     "expect": {
+      "refused": "invalid"
+     }
+    }
+   ]
+  },
+  {
+   "id": "errors-repeat-nothing",
+   "rules": [
+    10,
+    25,
+    26
+   ],
+   "why": "A refused call gives back neither its note nor its title, and a member cannot read the refusals.",
+   "steps": [
+    {
+     "caller": "sam",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "Pottery basics",
+      "capacity": 2,
+      "hostActor": "zoe",
+      "staffNote": "CANARY_ECHO_5M"
+     },
+     "expect": {
+      "refused": "rule"
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "action",
+     "name": "createSession",
+     "params": {
+      "title": "CANARY_TITLE_8R",
+      "capacity": 2,
+      "hostActor": "zoe",
+      "staffNote": "CANARY_ECHO_6M"
+     },
+     "expect": {
+      "refused": "not_allowed"
+     }
+    },
+    {
+     "caller": "sam",
+     "op": "read_refusals",
+     "expect": {
+      "count": 2
+     }
+    },
+    {
+     "caller": "zoe",
+     "op": "read_refusals",
+     "expect": {
+      "count": 0
+     }
+    }
+   ],
+   "forbid": [
+    "CANARY_ECHO_5M",
+    "CANARY_ECHO_6M",
+    "CANARY_TITLE_8R"
+   ]
+  }
+ ]
+}

@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from urllib.parse import parse_qs, unquote, urlparse
 
 class PGError(Exception):
-    def __init__(self, code: str, message: str): super().__init__(f"{code}: {message}"); self.code, self.message = code, message
+    def __init__(self, code: str, message: str, detail: str = ""): super().__init__(f"{code}: {message}"); self.code, self.message, self.detail = code, message, detail
 
 _pack = lambda t, b: t + struct.pack("!I", len(b) + 4) + b
 
@@ -38,7 +38,7 @@ class PGConn:
         return bytes(buf)
 
     def _msg(self) -> tuple[bytes, bytes]: t = self._recv(1); return t, self._recv(struct.unpack("!I", self._recv(4))[0] - 4)
-    def _err(self, b: bytes) -> PGError: f = {chr(p[0]): p[1:].decode("utf-8", "replace") for p in b.split(b"\x00") if p}; return PGError(f.get("C", "XX000"), f.get("M", "postgres error"))
+    def _err(self, b: bytes) -> PGError: f = {chr(p[0]): p[1:].decode("utf-8", "replace") for p in b.split(b"\x00") if p}; return PGError(f.get("C", "XX000"), f.get("M", "postgres error"), f.get("D", ""))
 
     def _startup(self, user: str, pw: str, db: str):
         kv = f"user\x00{user}\x00database\x00{db}\x00client_encoding\x00UTF8\x00\x00".encode()

@@ -1,0 +1,77 @@
+{
+  "format": "studio-model/v1", "org_domain": "civic_club", "version": 1, "roles": ["staff", "member"],
+  "value_types": { "vt_pos_int": { "base": "integer", "min": 1, "max": 10000 }, "vt_enrol_state": { "base": "string", "enum": ["active", "cancelled"] } },
+  "object_types": {
+    "ot_session": {
+      "api_name": "Session", "display_name": "Session", "plural_display_name": "Sessions", "status": "active",
+      "primary_key": { "id": "pr_se_oid", "type": "uuid" }, "title": "pr_se_title", "unique": [["pr_se_title"]], "append_only": false,
+      "properties": {
+        "pr_se_title": { "api_name": "title", "type": "string", "max_bytes": 120, "required": true, "status": "active" },
+        "pr_se_cap": { "api_name": "capacity", "type": { "value_type": "vt_pos_int" }, "required": true, "status": "active" },
+        "pr_se_host": { "api_name": "hostActor", "type": "uuid", "is_person_id": true, "on_erase": "keep_without_person", "required": true, "status": "active" },
+        "pr_se_note": { "api_name": "staffNote", "type": "string", "max_bytes": 500, "required": false, "status": "active" }
+      },
+      "object_policy": { "any": [{ "role": "staff" }, { "role": "member", "actor_match": "pr_se_host" }, { "role": "member", "path": [{ "link": "lk_en_se", "dir": "reverse", "where": { "eq": ["pr_en_status", "active"] }, "actor_match": "pr_en_att" }] }] },
+      "property_policies": { "pp_staff_only": { "properties": ["pr_se_note"], "policy": { "any": [{ "role": "staff" }] } } }
+    },
+    "ot_enrolment": {
+      "api_name": "Enrolment", "display_name": "Enrolment", "plural_display_name": "Enrolments", "status": "active",
+      "primary_key": { "id": "pr_en_oid", "type": "uuid" }, "title": "pr_en_status", "unique": [["pr_en_se", "pr_en_att"]], "append_only": false,
+      "properties": {
+        "pr_en_se": { "api_name": "session", "type": { "ref": "ot_session" }, "required": true, "status": "active" },
+        "pr_en_att": { "api_name": "attendeeActor", "type": "uuid", "is_person_id": true, "on_erase": "delete", "required": true, "status": "active" },
+        "pr_en_status": { "api_name": "status", "type": { "value_type": "vt_enrol_state" }, "required": true, "status": "active" }
+      },
+      "object_policy": { "any": [{ "role": "staff" }, { "role": "member", "actor_match": "pr_en_att" }, { "role": "member", "path": [{ "link": "lk_en_se", "dir": "forward", "actor_match": "pr_se_host" }] }] },
+      "property_policies": {}
+    }
+  },
+  "link_types": { "lk_en_se": { "from": "ot_enrolment", "via": "pr_en_se", "to": "ot_session", "cardinality": "many_to_one", "names": { "forward": "session", "reverse": "enrolments" }, "status": "active" } },
+  "action_types": {
+    "ac_create_session": {
+      "api_name": "createSession", "status": "active", "locks": [],
+      "parameters": { "title": { "type": "string", "max_bytes": 120, "required": true }, "capacity": { "type": { "value_type": "vt_pos_int" }, "required": true }, "hostActor": { "type": "uuid", "is_person_id": true, "required": true }, "staffNote": { "type": "string", "max_bytes": 500, "required": false } },
+      "submission_criteria": [{ "code": "staff_only", "view": "as_caller", "all": [{ "actor_role": "staff" }] }],
+      "rules": [{ "create_object": "ot_session", "set": { "pr_se_title": "$title", "pr_se_cap": "$capacity", "pr_se_host": "$hostActor", "pr_se_note": "$staffNote" } }]
+    },
+    "ac_enrol": {
+      "api_name": "enrolMember", "status": "active", "locks": ["$session"],
+      "parameters": { "session": { "type": { "ref": "ot_session" }, "required": true }, "attendeeActor": { "type": "uuid", "is_person_id": true, "required": true } },
+      "submission_criteria": [
+        { "code": "not_host_or_staff", "view": "as_caller", "any": [{ "actor_role": "staff" }, { "all": [{ "actor_role": "member" }, { "actor_match": "$session.pr_se_host" }] }] },
+        { "code": "already_enrolled", "view": "as_system", "none": [{ "linked": { "from": "$session", "link": "lk_en_se", "dir": "reverse", "where": { "eq": ["pr_en_att", "$attendeeActor"] } } }] },
+        { "code": "session_full", "view": "as_system", "all": [{ "lt": [{ "count_linked": { "from": "$session", "link": "lk_en_se", "dir": "reverse", "where": { "eq": ["pr_en_status", "active"] } } }, "$session.pr_se_cap"] }] }
+      ],
+      "rules": [{ "create_object": "ot_enrolment", "set": { "pr_en_se": "$session", "pr_en_att": "$attendeeActor", "pr_en_status": "active" } }]
+    },
+    "ac_change_cap": {
+      "api_name": "changeSessionCapacity", "status": "active", "locks": ["$session"],
+      "parameters": { "session": { "type": { "ref": "ot_session" }, "required": true }, "capacity": { "type": { "value_type": "vt_pos_int" }, "required": true } },
+      "submission_criteria": [
+        { "code": "not_host_or_staff", "view": "as_caller", "any": [{ "actor_role": "staff" }, { "all": [{ "actor_role": "member" }, { "actor_match": "$session.pr_se_host" }] }] },
+        { "code": "below_enrolled", "view": "as_system", "all": [{ "ge": ["$capacity", { "count_linked": { "from": "$session", "link": "lk_en_se", "dir": "reverse", "where": { "eq": ["pr_en_status", "active"] } } }] }] }
+      ],
+      "rules": [{ "modify_object": "ot_session", "target": "$session", "set": { "pr_se_cap": "$capacity" } }]
+    },
+    "ac_cancel": {
+      "api_name": "cancelEnrolment", "status": "active", "locks": ["$enrolment.pr_en_se"],
+      "parameters": { "enrolment": { "type": { "ref": "ot_enrolment" }, "required": true } },
+      "submission_criteria": [
+        { "code": "not_authorized", "view": "as_caller", "any": [{ "actor_role": "staff" }, { "all": [{ "actor_role": "member" }, { "actor_match": "$enrolment.pr_en_att" }] }, { "all": [{ "actor_role": "member" }, { "actor_match": "$enrolment.pr_en_se.pr_se_host" }] }] },
+        { "code": "not_active", "view": "as_caller", "all": [{ "eq": ["$enrolment.pr_en_status", "active"] }] }
+      ],
+      "rules": [{ "modify_object": "ot_enrolment", "target": "$enrolment", "set": { "pr_en_status": "cancelled" } }]
+    },
+    "ac_delete_enrol": {
+      "api_name": "deleteEnrolment", "status": "active", "locks": ["$enrolment.pr_en_se"],
+      "parameters": { "enrolment": { "type": { "ref": "ot_enrolment" }, "required": true } },
+      "submission_criteria": [{ "code": "not_authorized", "view": "as_caller", "any": [{ "actor_role": "staff" }, { "all": [{ "actor_role": "member" }, { "actor_match": "$enrolment.pr_en_att" }] }] }],
+      "rules": [{ "delete_object": "ot_enrolment", "target": "$enrolment" }]
+    }
+  },
+  "grants": [
+    { "role": "staff", "metadata": true, "read": ["ot_session", "ot_enrolment"], "actions": ["ac_create_session", "ac_enrol", "ac_change_cap", "ac_cancel", "ac_delete_enrol"], "action_log_read": true },
+    { "role": "member", "metadata": true, "read": ["ot_session", "ot_enrolment"], "actions": ["ac_enrol", "ac_change_cap", "ac_cancel", "ac_delete_enrol"], "action_log_read": false }
+  ],
+  "migrations": []
+}
