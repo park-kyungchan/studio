@@ -1020,11 +1020,23 @@ class StudioIntakeTests(unittest.TestCase):
         wb_lim.save(d / "한도초과.xlsx")
 
         with mock.patch.dict(os.environ, {"STUDIO_MAX_CELLS": "500"}), self._intake(d) as (imp_id, look):
-            # Merged 7x10: find "3반" gives exactly 10 rows, filled=1.0, blanks=0
-            f3 = json.loads(self._run("find", imp_id, "3반")[1])
+            # Merged 7x10: find "3반" gives exactly 10 rows, filled=1.0, blanks=0; not_fully_read names only cut files
+            rf3 = subprocess.run([sys.executable, "-m", "studio", "find", imp_id, "3반"], capture_output=True, text=True)
+            self.assertEqual(rf3.returncode, 0)
+            f3 = json.loads(rf3.stdout)
             self.assertEqual((f3["matched"], f3["shown"]), (10, 10))
             self.assertEqual([h["row"] for h in f3["hits"]], list(range(22, 32)))
             self.assertTrue(any("3반 (병합 A22:A31)" in h["text"] for h in f3["hits"]))
+            cut_files = {f["rel_path"] for f in look["files"] if f["read_status"] != "read"}
+            self.assertEqual(cut_files, {"육백줄.csv", "한도초과.xlsx"})
+            self.assertEqual({x["file"] for x in f3["not_fully_read"]}, cut_files)
+            self.assertEqual(rf3.stderr.strip(), "다 읽지 못한 파일 2개는 찾지 못했을 수 있습니다: 육백줄.csv, 한도초과.xlsx")
+            rc_cut_rows = subprocess.run([sys.executable, "-m", "studio", "rows", imp_id, "육백줄.csv", "--from", "1", "--to", "5"], capture_output=True, text=True)
+            self.assertEqual(rc_cut_rows.returncode, 0)
+            j_cut_rows = json.loads(rc_cut_rows.stdout)
+            self.assertNotEqual(j_cut_rows["read_status"], "읽음")
+            self.assertIn("일부만 읽음", j_cut_rows["read_status"])
+            self.assertEqual(rc_cut_rows.stderr.strip(), f"다 읽지 못한 파일입니다: 육백줄.csv ({j_cut_rows['read_status']})")
             self.assertEqual(self._run("header", imp_id, "반배정70.xlsx", "반명단", "1")[0], 0)
             look_m = json.loads(self._run("look", imp_id, "--json")[1])
             ban_col = next(c for c in next(t for t in look_m["tables"] if t["rel_path"] == "반배정70.xlsx")["columns"] if c["name"] == "반")
@@ -1033,6 +1045,7 @@ class StudioIntakeTests(unittest.TestCase):
             # 3-line phone chat with date on line 2
             r_ph = json.loads(self._run("rows", imp_id, "휴대폰대화.txt")[1])
             self.assertEqual(r_ph["total"], 5)
+            self.assertEqual(r_ph["read_status"], "읽음")
             self.assertEqual([x["row"] for x in r_ph["rows"][:3]], [1, 2, 3])
             self.assertEqual(r_ph["rows"][3]["text"], "")
             f_dt = json.loads(self._run("find", imp_id, "2026년 12월 27일 일요일")[1])
@@ -1060,18 +1073,6 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertNotIn("Traceback", r99.stderr)
             self.assertEqual(len([ln for ln in r99.stderr.splitlines() if ln.strip()]), 1)
             self.assertRegex(r99.stderr, r"[가-힣]")
-
-            # 600 hits: default 500 with Korean stderr, --limit 1000 gives all 600
-            r600 = subprocess.run([sys.executable, "-m", "studio", "find", imp_id, "반복항목"], capture_output=True, text=True)
-            self.assertEqual(r600.returncode, 0)
-            j600 = json.loads(r600.stdout)
-            self.assertEqual((j600["matched"], j600["shown"]), (600, 500))
-            self.assertEqual(r600.stderr.strip(), "전체 600건 중 500건만 표시")
-            r1000 = subprocess.run([sys.executable, "-m", "studio", "find", imp_id, "반복항목", "--limit", "1000"], capture_output=True, text=True)
-            self.assertEqual(r1000.returncode, 0)
-            j1000 = json.loads(r1000.stdout)
-            self.assertEqual((j1000["matched"], j1000["shown"]), (600, 600))
-            self.assertEqual(r1000.stderr.strip(), "")
 
             # Phone digit equality across sheets: no conflict
             for fn in ("연락처_가.csv", "연락처_나.csv", "연락처_다.csv"):
@@ -1102,4 +1103,60 @@ class StudioIntakeTests(unittest.TestCase):
                 lines = [ln for ln in res_e.stderr.splitlines() if ln.strip()]
                 self.assertEqual(len(lines), 1, (argv, res_e.stderr))
                 self.assertRegex(lines[0], r"[가-힣]", (argv, lines))
+
+        # 600 hits in its own load without STUDIO_MAX_CELLS
+        d600 = self.tmp / "ready23_600"; d600.mkdir()
+        (d600 / "육백줄.csv").write_text("항목,메모\n" + "\n".join(f"반복항목_{i:04d},점검" for i in range(1, 601)) + "\n", encoding="utf-8")
+        with self._intake(d600) as (imp600, _):
+            r600 = subprocess.run([sys.executable, "-m", "studio", "find", imp600, "반복항목"], capture_output=True, text=True)
+            self.assertEqual(r600.returncode, 0)
+            j600 = json.loads(r600.stdout)
+            self.assertEqual((j600["matched"], j600["shown"], j600["not_fully_read"]), (600, 500, []))
+            self.assertEqual(r600.stderr.strip(), "전체 600건 중 500건만 표시")
+            r1000 = subprocess.run([sys.executable, "-m", "studio", "find", imp600, "반복항목", "--limit", "1000"], capture_output=True, text=True)
+            self.assertEqual(r1000.returncode, 0)
+            j1000 = json.loads(r1000.stdout)
+            self.assertEqual((j1000["matched"], j1000["shown"], j1000["not_fully_read"]), (600, 600, []))
+            self.assertEqual(r1000.stderr.strip(), "")
+            # rows truncation message only when its own limit of 200 cuts the answer
+            rs_narrow = subprocess.run([sys.executable, "-m", "studio", "rows", imp600, "육백줄.csv", "--from", "2", "--to", "4"], capture_output=True, text=True)
+            self.assertEqual(rs_narrow.returncode, 0)
+            self.assertEqual(json.loads(rs_narrow.stdout)["read_status"], "읽음")
+            self.assertEqual(rs_narrow.stderr.strip(), "")
+            rs_default = subprocess.run([sys.executable, "-m", "studio", "rows", imp600, "육백줄.csv"], capture_output=True, text=True)
+            self.assertEqual(rs_default.returncode, 0)
+            self.assertEqual(rs_default.stderr.strip(), "전체 601건 중 200건만 표시")
+
+    def test_24_find_exact_cell_match_and_unread_warnings(self):
+        import openpyxl  # type: ignore
+        d = self.tmp / "exact24"; d.mkdir()
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = "수강표"
+        ws.append(["반", "이름", "수강료", "비고"])
+        ws.append(["3반", "가나", "=300+0", "   "])
+        ws.append([None, "다라", 180000, None])
+        ws.append([None, "마바", "수강료 면제", None])
+        ws.merge_cells("A2:A4")
+        wb.save(d / "tuition.xlsx")
+        (d / "clip.mp4").write_bytes(b"fake video bytes")
+        with self._intake(d) as (imp_id, _):
+            self.assertEqual(self._run("header", imp_id, "tuition.xlsx", "수강표", "1")[0], 0)
+            rf = subprocess.run([sys.executable, "-m", "studio", "find", imp_id, "수강료"], capture_output=True, text=True)
+            self.assertEqual(rf.returncode, 0)
+            jf = json.loads(rf.stdout)
+            self.assertEqual([h["row"] for h in jf["hits"]], [1, 4])
+            self.assertEqual([x["file"] for x in jf["not_fully_read"]], ["clip.mp4"])
+            self.assertIn("보관(읽지 않음)", jf["not_fully_read"][0]["status"])
+            self.assertEqual(rf.stderr.strip(), "다 읽지 못한 파일 1개는 찾지 못했을 수 있습니다: clip.mp4")
+            for q in ("빈칸", "병합", "A2:A4", "3반가나", "가나=300+0", "다라180000"):
+                self.assertEqual(json.loads(self._run("find", imp_id, q)[1])["matched"], 0, q)
+            fm = json.loads(self._run("find", imp_id, "3반")[1])
+            self.assertEqual([h["row"] for h in fm["hits"]], [2, 3, 4])
+            self.assertIn("3반 (병합 A2:A4)", fm["hits"][1]["text"])
+            ff = json.loads(self._run("find", imp_id, "=300+0")[1])
+            self.assertEqual([h["row"] for h in ff["hits"]], [2])
+            rv = subprocess.run([sys.executable, "-m", "studio", "rows", imp_id, "clip.mp4"], capture_output=True, text=True)
+            self.assertEqual(rv.returncode, 0)
+            jv = json.loads(rv.stdout)
+            self.assertIn("보관(읽지 않음)", jv["read_status"])
+            self.assertEqual(rv.stderr.strip(), f"다 읽지 못한 파일입니다: clip.mp4 ({jv['read_status']})")
 if __name__ == "__main__": unittest.main()

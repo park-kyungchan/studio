@@ -8,8 +8,8 @@ Intake for arbitrary business folders into PostgreSQL 17 (`raw` schema) with con
 - `bin/studio intake <folder> [--purpose "..."] [--who "..."] [--json]`
 - `bin/studio header <import_id> <file> <sheet> <row|rows|none> [--who "..."]` (decides or changes header rows, e.g. `2`, `2-3`, `none`; file and sheet names match after NFC; rows the sheet does not have are refused)
 - `bin/studio look <import_id> [--html out.html] [--json]`
-- `bin/studio find <import_id> "<text>" [--limit 500]` (literal substring match across all sheet rows and text/PDF/photo lines after NFC, lower case, and whitespace removal; reports `matched`, `shown`, and full rows in order of file, sheet, row)
-- `bin/studio rows <import_id> <file> [<sheet>] [--from n] [--to m]` (shows rows of one sheet or lines of one text as they stand, default first 200; file and sheet names match after NFC)
+- `bin/studio find <import_id> "<text>" [--limit 500]` (literal substring match within a single cell's stored value, covering merged-range value, or formula text—never column letters, decided column names, markers, or across two cells—and across text/PDF/photo lines, after NFC, lower case, and whitespace removal; reports `matched`, `shown`, `not_fully_read` with Korean statuses, and full rendered rows in order of file, sheet, row, warning on stderr if any file was not fully read)
+- `bin/studio rows <import_id> <file> [<sheet>] [--from n] [--to m]` (shows rows of one sheet or lines of one text as they stand, default first 200; file and sheet names match after NFC; reports `read_status` in Korean with a stderr warning when not fully read, and prints `전체 n건 중 m건만 표시` only when the 200-row limit cuts the answer)
 - `bin/studio orphans [--json]`
 - `bin/studio purge-orphans [--yes] [--json]`
 - `bin/studio confirm <import_id>`

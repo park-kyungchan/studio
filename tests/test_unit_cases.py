@@ -24,12 +24,22 @@ def _parse_events(path: Path, ext: str, stem: str) -> list[dict]:
 
 class _RowStubConn:
     """In-memory stub simulating raw.import / raw.cell / raw.sheet_col / raw.sheet / raw.file for find_text and load_rows."""
-    def __init__(self, sheets: list[dict], texts=None, imports=None):
+    def __init__(self, sheets: list[dict], texts=None, imports=None, files=None):
         self.sheets = sheets
         self.texts = texts or []
+        self.files = files
         self.imports = imports if imports is not None else {"00000000-0000-0000-0000-000000000001", "1"}
 
-    def _sheet_rows(self, s: dict):
+    def _file_meta(self, rel: str) -> tuple[str, str | None]:
+        for f in (self.files or []):
+            if f["rel_path"] == rel:
+                return f.get("read_status", "read"), f.get("read_reason")
+        for s in self.sheets:
+            if s["file"] == rel:
+                return s.get("read_status", "read"), s.get("read_reason")
+        return "read", None
+
+    def _sheet_rows(self, s: dict, include_vals: bool = False):
         decided = s.get("decided", False)
         hrows = s.get("header_rows", [])
         has_hdr = decided and bool(hrows)
@@ -71,7 +81,15 @@ class _RowStubConn:
                         val = "(빈칸)"
                 lbl = f"{let} {nm}" if (has_hdr and not is_hdr and is_named and nm != let) else let
                 parts.append(f"{lbl}: {val}")
-            out.append((s["file"], s["sheet"], rn, decided, hrows, " | ".join(parts)))
+            row_t = (s["file"], s["sheet"], rn, decided, hrows, " | ".join(parts))
+            if include_vals:
+                cvals = []
+                for c in cells:
+                    for x in (c.get("v"), merged_vals.get(c.get("mr") or "") if c.get("ism") else None, c.get("f")):
+                        if isinstance(x, str) and x.strip():
+                            cvals.append(x)
+                row_t = (*row_t, cvals)
+            out.append(row_t)
         return out
 
     def one(self, sql: str, params=None):
@@ -82,13 +100,18 @@ class _RowStubConn:
             target = unicodedata.normalize("NFC", params[1])
             for fid, (rel, kind, ext) in enumerate(self.texts, 1):
                 if unicodedata.normalize("NFC", rel) == target:
-                    return (fid, rel, kind, ext)
+                    rs, rsn = self._file_meta(rel)
+                    return (fid, rel, kind, rs, rsn, ext)
             seen = {}
             for s in self.sheets:
                 seen.setdefault(s["file"], len(seen) + len(self.texts) + 1)
             for rel, fid in seen.items():
                 if unicodedata.normalize("NFC", rel) == target:
-                    return (fid, rel, "spreadsheet", None)
+                    rs, rsn = self._file_meta(rel)
+                    return (fid, rel, "spreadsheet", rs, rsn, None)
+            for idx, f in enumerate(self.files or [], 1):
+                if unicodedata.normalize("NFC", f["rel_path"]) == target:
+                    return (1000 + idx, f["rel_path"], f.get("kind", "other"), f.get("read_status", "read"), f.get("read_reason"), None)
             return None
         if "FROM raw.sheet" in sql and "normalize(" in sql:
             target_sh = unicodedata.normalize("NFC", params[2])
@@ -99,18 +122,30 @@ class _RowStubConn:
         return None
 
     def query(self, sql: str, params=None):
-        import unicodedata
         if "FROM raw.cell" in sql:
+            inc = "jsonb_agg(x.v)" in sql
             rows = []
             if len(params or []) >= 2:
                 sid = params[1]
-                rows = self._sheet_rows(self.sheets[sid - 1])
+                rows = self._sheet_rows(self.sheets[sid - 1], inc)
             else:
                 for s in self.sheets:
-                    rows.extend(self._sheet_rows(s))
+                    rows.extend(self._sheet_rows(s, inc))
             return rows
         if "FROM raw.sheet" in sql and "ORDER BY sheet_index" in sql:
             return [(idx, s["sheet"], s.get("decided", False), s.get("header_rows")) for idx, s in enumerate(self.sheets, 1)]
+        if "FROM raw.file" in sql and "read_status<>'read'" in sql:
+            items = []
+            seen = set()
+            for f in (self.files or []):
+                if f.get("read_status", "read") != "read":
+                    items.append((f["rel_path"], f["read_status"], f.get("read_reason")))
+                    seen.add(f["rel_path"])
+            for s in self.sheets:
+                if s["file"] not in seen and s.get("read_status", "read") != "read":
+                    items.append((s["file"], s["read_status"], s.get("read_reason")))
+                    seen.add(s["file"])
+            return sorted(items, key=lambda x: x[0])
         if "FROM raw.file" in sql:
             return self.texts
         return []
@@ -1085,6 +1120,114 @@ class StudioUnitCaseTests(unittest.TestCase):
             lines = [ln for ln in buf_err.getvalue().splitlines() if ln.strip()]
             self.assertEqual(len(lines), 1, (argv, buf_err.getvalue()))
             self.assertRegex(lines[0], r"[가-힣]", (argv, lines))
+
+    def test_case14_find_single_cell_matching_not_fully_read_and_rows_limit_message(self):
+        # Verify SQL builder attaches cell values only for find
+        sql_find = lookmod._sheet_rows_sql(False, True)
+        self.assertIn("jsonb_agg(x.v)", sql_find)
+        self.assertIn("VALUES (c.raw_value),(mv.v),(c.formula)", sql_find)
+        self.assertNotIn("jsonb_agg(x.v)", lookmod._sheet_rows_sql(True))
+
+        # Sheet with decided header, blank/whitespace cells, merged range, formula, and a data row containing "수강료"
+        conn = _RowStubConn(
+            [{
+                "file": "tuition.xlsx",
+                "sheet": "수강표",
+                "decided": True,
+                "header_rows": [1],
+                "cols": [
+                    {"c": 1, "name": "반", "is_named": True},
+                    {"c": 2, "name": "이름", "is_named": True},
+                    {"c": 3, "name": "수강료", "is_named": True},
+                    {"c": 4, "name": "비고", "is_named": True},
+                ],
+                "rows": [
+                    (1, [{"c": 1, "v": "반"}, {"c": 2, "v": "이름"}, {"c": 3, "v": "수강료"}, {"c": 4, "v": "비고"}]),
+                    (2, [{"c": 1, "v": "3반", "ism": True, "mr": "A2:A4"}, {"c": 2, "v": "가나"}, {"c": 3, "v": "300", "f": "=300+0", "isf": True}, {"c": 4, "v": "   "}]),
+                    (3, [{"c": 1, "v": None, "ism": True, "mr": "A2:A4"}, {"c": 2, "v": "다라"}, {"c": 3, "v": "180000"}]),
+                    (4, [{"c": 1, "v": None, "ism": True, "mr": "A2:A4"}, {"c": 2, "v": "마바"}, {"c": 3, "v": "수강료 면제"}, {"c": 4, "v": None}]),
+                ],
+            }],
+            files=[
+                {"rel_path": "tuition.xlsx", "kind": "spreadsheet", "read_status": "read", "read_reason": None},
+                {"rel_path": "cut.csv", "kind": "spreadsheet", "read_status": "read up to row 250", "read_reason": "cell or text limit reached"},
+                {"rel_path": "clip.mp4", "kind": "other", "read_status": "kept, not read", "read_reason": "unsupported file format"},
+            ],
+        )
+
+        # Header name matches only header row (1) and row whose own cell holds the word (4)
+        res_col = lookmod.find_text(conn, "1", "수강료")
+        self.assertEqual([h["row"] for h in res_col["hits"]], [1, 4])
+        self.assertEqual(res_col["hits"][1]["text"], "A 반: 3반 (병합 A2:A4) | B 이름: 마바 | C 수강료: 수강료 면제 | D 비고: (읽지 못함)")
+        # Markers, letters, cross-cell strings, and formula-display glue do not match
+        for q in ("빈칸", "병합", "A2:A4", "읽지 못함", "3반가나", "가나300", "300(=300+0)", "B이름"):
+            self.assertEqual(lookmod.find_text(conn, "1", q)["matched"], 0, q)
+        # Merged value still gives all its rows; formula text still matches
+        self.assertEqual([h["row"] for h in lookmod.find_text(conn, "1", "3반")["hits"]], [2, 3, 4])
+        self.assertEqual([h["row"] for h in lookmod.find_text(conn, "1", "=300+0")["hits"]], [2])
+        # not_fully_read includes partial and kept-not-read files, excludes read files
+        self.assertEqual(res_col["not_fully_read"], [
+            {"file": "clip.mp4", "status": "보관(읽지 않음): 지원하지 않는 파일 형식"},
+            {"file": "cut.csv", "status": "일부만 읽음(250행까지): 셀 또는 글자 수 상한 도달"},
+        ])
+
+        @contextmanager
+        def _fake_tx(_role): yield conn
+
+        with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                rc = climod.main(["find", "1", "수강료"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(err.getvalue().strip(), "다 읽지 못한 파일 2개는 찾지 못했을 수 있습니다: clip.mp4, cut.csv")
+
+            # rows on a fully read file -> read_status == "읽음", no unread warning
+            out_r, err_r = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_r), mock.patch("sys.stderr", err_r):
+                rc_r = climod.main(["rows", "1", "tuition.xlsx"])
+            self.assertEqual(rc_r, 0)
+            self.assertEqual(json.loads(out_r.getvalue())["read_status"], "읽음")
+            self.assertEqual(err_r.getvalue().strip(), "")
+
+            # rows on a kept-not-read file -> Korean read_status + stderr warning
+            out_v, err_v = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_v), mock.patch("sys.stderr", err_v):
+                rc_v = climod.main(["rows", "1", "clip.mp4"])
+            self.assertEqual(rc_v, 0)
+            self.assertEqual(json.loads(out_v.getvalue())["read_status"], "보관(읽지 않음): 지원하지 않는 파일 형식")
+            self.assertEqual(err_v.getvalue().strip(), "다 읽지 못한 파일입니다: clip.mp4 (보관(읽지 않음): 지원하지 않는 파일 형식)")
+
+        # More than 5 not_fully_read files -> "외 k개"
+        many_files = [{"rel_path": f"u{i}.mp4", "kind": "other", "read_status": "kept, not read", "read_reason": None} for i in range(1, 8)]
+        conn_many = _RowStubConn([], files=many_files)
+        @contextmanager
+        def _fake_many(_role): yield conn_many
+        with mock.patch.object(climod, "_tx", side_effect=_fake_many):
+            out_m, err_m = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_m), mock.patch("sys.stderr", err_m):
+                rc_m = climod.main(["find", "1", "없음"])
+            self.assertEqual(rc_m, 0)
+            self.assertEqual(err_m.getvalue().strip(), "다 읽지 못한 파일 7개는 찾지 못했을 수 있습니다: u1.mp4, u2.mp4, u3.mp4, u4.mp4, u5.mp4 외 2개")
+
+        # rows prints "전체 n건 중 m건만 표시" ONLY when its own 200-row limit cuts the answer
+        rows_600 = [(i, [{"c": 1, "v": f"줄_{i:04d}"}]) for i in range(1, 601)]
+        conn_600 = _RowStubConn([{"file": "many.csv", "sheet": "many", "decided": False, "cols": [{"c": 1, "name": "A"}], "rows": rows_600}])
+        @contextmanager
+        def _fake_600(_role): yield conn_600
+        with mock.patch.object(climod, "_tx", side_effect=_fake_600):
+            for args, exp_shown, exp_err in [
+                (["rows", "1", "many.csv", "--from", "2", "--to", "4"], 3, ""),
+                (["rows", "1", "many.csv", "--from", "550"], 51, ""),
+                (["rows", "1", "many.csv", "--from", "401"], 200, ""),
+                (["rows", "1", "many.csv", "--from", "400"], 200, "전체 600건 중 200건만 표시"),
+                (["rows", "1", "many.csv", "--from", "1", "--to", "250"], 250, ""),
+                (["rows", "1", "many.csv"], 200, "전체 600건 중 200건만 표시"),
+            ]:
+                bo, be = io.StringIO(), io.StringIO()
+                with mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+                    self.assertEqual(climod.main(args), 0, args)
+                self.assertEqual(json.loads(bo.getvalue())["shown"], exp_shown, args)
+                self.assertEqual(be.getvalue().strip(), exp_err, args)
 
 
 if __name__ == "__main__":

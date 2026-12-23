@@ -34,8 +34,9 @@ _UNREAD_RE = (
     (re.compile(r"^(charts|pivots):(.+)\((\d+)\)$"), lambda m: f"{'차트' if m.group(1) == 'charts' else '피벗 표'}({m.group(2)}, {m.group(3)}개)"),
     (re.compile(r"^sheet:(.+)\((limit|interrupted)\)$"), lambda m: f"시트({m.group(1)}, {'읽기 상한으로 건너뜀' if m.group(2) == 'limit' else '읽기 중단됨'})"),
 )
-def _sheet_rows_sql(by_sheet: bool) -> str:
+def _sheet_rows_sql(by_sheet: bool, include_vals: bool = False) -> str:
     flt = " AND s.id=$2::bigint" if by_sheet else ""
+    vals = ",(SELECT COALESCE(jsonb_agg(x.v),'[]'::jsonb) FROM raw.cell c LEFT JOIN mv ON mv.sheet_id=r.sheet_id AND c.is_merged AND mv.merge_range=c.merge_range CROSS JOIN LATERAL (VALUES (c.raw_value),(mv.v),(c.formula)) AS x(v) WHERE c.sheet_id=r.sheet_id AND c.row_num=r.row_num AND x.v IS NOT NULL AND x.v~'\\S')" if include_vals else ""
     return (
         "WITH mv AS (SELECT DISTINCT ON (c.sheet_id,c.merge_range) c.sheet_id,c.merge_range,c.raw_value AS v FROM raw.cell c WHERE c.import_id=$1::uuid AND c.is_merged AND c.merge_range IS NOT NULL AND c.raw_value~'\\S' ORDER BY c.sheet_id,c.merge_range,c.row_num,c.col_num), "
         "rows AS (SELECT s.id AS sheet_id,f.rel_path,s.sheet_name,c.row_num,(s.header_decided_at IS NOT NULL) AS hdr_dec,s.header_rows,"
@@ -43,7 +44,7 @@ def _sheet_rows_sql(by_sheet: bool) -> str:
         f"FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1::uuid{flt} GROUP BY s.id,f.rel_path,s.sheet_name,c.row_num,s.header_decided_at,s.header_rows) "
         "SELECT r.rel_path,r.sheet_name,r.row_num,r.hdr_dec,r.header_rows,(SELECT string_agg(CASE WHEN r.has_hdr AND NOT r.is_hdr AND sc.is_named AND sc.col_name<>raw._col_letter(sc.col_num) "
         "THEN raw._col_letter(sc.col_num)||' '||sc.col_name ELSE raw._col_letter(sc.col_num) END||': '||raw._cell_text(c.raw_value,c.formula,c.is_formula,c.is_merged,c.merge_range,c.id IS NOT NULL,mv.v),' | ' ORDER BY sc.col_num) "
-        "FROM raw.sheet_col sc LEFT JOIN raw.cell c ON c.sheet_id=r.sheet_id AND c.row_num=r.row_num AND c.col_num=sc.col_num LEFT JOIN mv ON mv.sheet_id=r.sheet_id AND c.is_merged AND mv.merge_range=c.merge_range WHERE sc.sheet_id=r.sheet_id) FROM rows r ORDER BY r.rel_path,r.sheet_name,r.row_num"
+        f"FROM raw.sheet_col sc LEFT JOIN raw.cell c ON c.sheet_id=r.sheet_id AND c.row_num=r.row_num AND c.col_num=sc.col_num LEFT JOIN mv ON mv.sheet_id=r.sheet_id AND c.is_merged AND mv.merge_range=c.merge_range WHERE sc.sheet_id=r.sheet_id){vals} FROM rows r ORDER BY r.rel_path,r.sheet_name,r.row_num"
     )
 _norm_find = lambda s: "".join(unicodedata.normalize("NFC", s).lower().split())
 _hdr_rows_ko = lambda hr: "제목줄 없음" if not hr else f"제목줄 {hr[0]}행" if len(hr) == 1 else f"제목줄 {hr[0]}-{hr[-1]}행" if hr == list(range(hr[0], hr[-1] + 1)) else f"제목줄 {','.join(str(x) for x in hr)}행"
@@ -94,19 +95,22 @@ def find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
     if not (needle := _norm_find(text)): raise ValueError("검색할 글자를 입력해 주세요")
     if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [import_id]): raise PGError("P0002", "import_not_found")
     hits = [{"file": rel, "sheet": sh, "row": rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}
-            for rel, sh, rn, hdr_dec, hrows, txt in conn.query(_sheet_rows_sql(False), [import_id]) if needle in _norm_find(txt or "")]
+            for rel, sh, rn, hdr_dec, hrows, txt, vals in conn.query(_sheet_rows_sql(False, True), [import_id])
+            if any(v and needle in _norm_find(v) for v in (vals or ()))]
     for rel, kind, ext in conn.query("SELECT rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1::uuid AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
         hits.extend({"file": rel, "sheet": kind, "row": lno, "header": None, "text": ln} for lno, ln in enumerate(ext.splitlines(), 1) if needle in _norm_find(ln))
     hits.sort(key=lambda h: (h["file"], h["sheet"], h["row"]))
+    not_fully_read = [{"file": rel, "status": _status_ko(rs, rsn)}
+                      for rel, rs, rsn in conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid AND read_status<>'read' ORDER BY rel_path", [import_id])]
     shown = hits[:limit]
-    return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "hits": shown}
-def load_rows(conn, import_id: str, file_arg: str, sheet_arg: str | None = None, from_row: int | None = None, to_row: int | None = None) -> dict:
+    return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "not_fully_read": not_fully_read, "hits": shown}
+def _load_rows_inner(conn, import_id: str, file_arg: str, sheet_arg: str | None = None, from_row: int | None = None, to_row: int | None = None) -> tuple[dict, bool]:
     if from_row is not None and from_row < 1: raise ValueError("시작 줄은 1 이상이어야 합니다")
     if to_row is not None and to_row < 1: raise ValueError("끝 줄은 1 이상이어야 합니다")
     if from_row is not None and to_row is not None and to_row < from_row: raise ValueError("끝 줄이 시작 줄보다 작습니다")
     if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [import_id]): raise PGError("P0002", "import_not_found")
-    if not (frow := conn.one("SELECT id,rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1::uuid AND normalize(rel_path,NFC)=normalize($2,NFC) LIMIT 1", [import_id, file_arg])): raise PGError("P0002", "file_not_found")
-    fid, rel, kind, ext_text = frow
+    if not (frow := conn.one("SELECT id,rel_path,kind,read_status,meta->>'reason',extracted_text FROM raw.file WHERE import_id=$1::uuid AND normalize(rel_path,NFC)=normalize($2,NFC) LIMIT 1", [import_id, file_arg])): raise PGError("P0002", "file_not_found")
+    fid, rel, kind, rstat, rreason, ext_text = frow
     if sheet_arg is not None:
         if not (srow := conn.one("SELECT id,sheet_name,(header_decided_at IS NOT NULL),header_rows FROM raw.sheet WHERE import_id=$1::uuid AND file_id=$2::bigint AND normalize(sheet_name,NFC)=normalize($3,NFC) LIMIT 1", [import_id, fid, sheet_arg])): raise PGError("P0002", "sheet_not_found")
         sid, sname, hdr_dec, hrows = srow; hdr = _header_label(hdr_dec, hrows)
@@ -122,7 +126,9 @@ def load_rows(conn, import_id: str, file_arg: str, sheet_arg: str | None = None,
             all_rows = [{"file": rel, "sheet": kind, "row": lno, "header": None, "text": ln} for lno, ln in enumerate(ext_text.splitlines(), 1)] if ext_text is not None else []
     sel = [r for r in all_rows if (from_row is None or r["row"] >= from_row) and (to_row is None or r["row"] <= to_row)]
     shown = sel[:200] if to_row is None else sel
-    return {"import_id": import_id, "file": rel, "sheet": sname, "header": hdr, "total": len(all_rows), "shown": len(shown), "rows": shown}
+    return {"import_id": import_id, "file": rel, "sheet": sname, "header": hdr, "read_status": _status_ko(rstat, rreason), "total": len(all_rows), "shown": len(shown), "rows": shown}, len(shown) < len(sel)
+def load_rows(conn, import_id: str, file_arg: str, sheet_arg: str | None = None, from_row: int | None = None, to_row: int | None = None) -> dict:
+    return _load_rows_inner(conn, import_id, file_arg, sheet_arg, from_row, to_row)[0]
 def render_look_html(look: dict) -> str:
     e, imp, orph = lambda x, lim=400: html.escape((s[:lim] + "…") if len(s := str("" if x is None else x)) > lim else s, quote=True), look["import"], look.get("orphans", {"count": 0, "sha256s": [], "temp_files": []})
     pl = lambda s: "있음" if s == "present" else ("미확인" if s == "unchecked" else "-")

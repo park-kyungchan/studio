@@ -3,7 +3,7 @@ from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from studio.db import PGError, connect
-from studio.look import find_orphans, find_text, finding_summary_ko, is_locked_file, kind_ko, load_look, load_rows, render_look_html
+from studio.look import _load_rows_inner, find_orphans, find_text, finding_summary_ko, is_locked_file, kind_ko, load_look, render_look_html
 from studio.parse import IMAGE_EXTS, fit_seg, mkdir_private, read_file_isolated, release_reader_tmp, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder, write_private_text
 MIGRATION, _LOCK = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201
 _RAW_TABLES = ("import", "file", "sheet", "sheet_col", "cell", "look_file", "look_table", "look_finding", "look_stat")
@@ -213,10 +213,12 @@ def main(argv: list[str] | None = None) -> int:
                 elif a.cmd == "find":
                     rep = find_text(conn, a.import_id, a.text, a.limit)
                     if rep["shown"] < rep["matched"]: print(f"전체 {rep['matched']}건 중 {rep['shown']}건만 표시", file=sys.stderr)
+                    if (nfr := rep["not_fully_read"]): print(f"다 읽지 못한 파일 {len(nfr)}개는 찾지 못했을 수 있습니다: {', '.join(x['file'] for x in nfr[:5])}" + (f" 외 {len(nfr) - 5}개" if len(nfr) > 5 else ""), file=sys.stderr)
                     print(json.dumps(rep, ensure_ascii=False))
                 elif a.cmd == "rows":
-                    rep = load_rows(conn, a.import_id, a.file, a.sheet, a.from_row, a.to_row)
-                    if rep["shown"] < rep["total"]: print(f"전체 {rep['total']}건 중 {rep['shown']}건만 표시", file=sys.stderr)
+                    rep, cut = _load_rows_inner(conn, a.import_id, a.file, a.sheet, a.from_row, a.to_row)
+                    if cut: print(f"전체 {rep['total']}건 중 {rep['shown']}건만 표시", file=sys.stderr)
+                    if rep["read_status"] != "읽음": print(f"다 읽지 못한 파일입니다: {rep['file']} ({rep['read_status']})", file=sys.stderr)
                     print(json.dumps(rep, ensure_ascii=False))
                 elif a.cmd == "confirm": conn.execute("SELECT raw.confirm_import($1::uuid)", [a.import_id]); print(json.dumps({"import_id": a.import_id, "state": "committed"}))
                 else:
