@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IMAGE="postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a"
+CONTAINER="studio-pg"
+ROOT="/var/lib/studio"
+OPT="/opt/studio"
+BIN="/usr/local/bin/studio"
+PG_USER="studio"
+PG_DB="studio"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "root 권한으로 실행해야 합니다" >&2
+    exit 1
+fi
+
+command -v docker >/dev/null 2>&1 || { echo "docker 명령을 찾을 수 없습니다" >&2; exit 1; }
+command -v git >/dev/null 2>&1 || { echo "git 명령을 찾을 수 없습니다" >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "python3 명령을 찾을 수 없습니다" >&2; exit 1; }
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+HEAD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify HEAD)"
+
+# 1. Create /var/lib/studio and subdirectories (0700).
+#    Do not reset ownership/mode of existing pg/run so postgres:17 stays intact on re-run.
+if [ ! -d "$ROOT" ]; then
+    install -d -m 0700 "$ROOT"
+else
+    chmod 0700 "$ROOT"
+fi
+for sub in inbox files export; do
+    if [ ! -d "$ROOT/$sub" ]; then
+        install -d -m 0700 "$ROOT/$sub"
+    else
+        chmod 0700 "$ROOT/$sub"
+    fi
+done
+for sub in pg run; do
+    if [ ! -d "$ROOT/$sub" ]; then
+        install -d -m 0700 "$ROOT/$sub"
+    fi
+done
+
+# 2. Container studio-pg: verify if it already exists, otherwise create it.
+if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+    CHECK_PROG='import json, sys
+want_img, want_pg, want_run = sys.argv[1], sys.argv[2], sys.argv[3]
+data = json.load(sys.stdin)
+c = data[0] if isinstance(data, list) else data
+got_img = (c.get("Config") or {}).get("Image", "")
+if got_img != want_img:
+    print(f"기존 컨테이너 이미지가 다릅니다: {got_img}")
+    sys.exit(2)
+want_mounts = {
+    ("bind", want_pg, "/var/lib/postgresql/data"),
+    ("bind", want_run, "/var/run/postgresql"),
+}
+got_mounts = {
+    (m.get("Type", ""), m.get("Source", ""), m.get("Destination", ""))
+    for m in (c.get("Mounts") or [])
+}
+if got_mounts != want_mounts:
+    print("기존 컨테이너의 마운트 경로가 다릅니다")
+    sys.exit(3)
+networks = set((c.get("NetworkSettings") or {}).get("Networks") or {})
+if (c.get("HostConfig") or {}).get("NetworkMode") != "none" or networks - {"none"}:
+    print("기존 컨테이너의 네트워크가 none이 아닙니다")
+    sys.exit(4)
+running = bool((c.get("State") or {}).get("Running", False))
+print("running" if running else "stopped")'
+    CHECK_OUT="$(docker inspect "$CONTAINER" | python3 -c "$CHECK_PROG" "$IMAGE" "$ROOT/pg" "$ROOT/run")" || {
+        echo "$CHECK_OUT" >&2
+        exit 1
+    }
+    if [ "$CHECK_OUT" = "stopped" ]; then
+        docker start "$CONTAINER" >/dev/null
+    fi
+else
+    docker run -d \
+        --name "$CONTAINER" \
+        --network none \
+        --memory 512m \
+        --shm-size 128m \
+        --cpus 1 \
+        --restart unless-stopped \
+        -e "POSTGRES_HOST_AUTH_METHOD=trust" \
+        -e "POSTGRES_USER=$PG_USER" \
+        -e "POSTGRES_DB=$PG_DB" \
+        -v "$ROOT/pg:/var/lib/postgresql/data" \
+        -v "$ROOT/run:/var/run/postgresql" \
+        "$IMAGE" >/dev/null
+fi
+
+# 3. Wait until PostgreSQL answers over the Unix socket (at most 60 seconds).
+ready=0
+for _ in $(seq 1 60); do
+    if docker exec "$CONTAINER" pg_isready -q -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1 \
+        && [ "$(docker exec "$CONTAINER" head -n 1 /var/lib/postgresql/data/postmaster.pid 2>/dev/null || true)" = "1" ]; then
+        ready=1
+        break
+    fi
+    sleep 1
+done
+if [ "$ready" -ne 1 ]; then
+    echo "PostgreSQL이 60초 안에 소켓으로 응답하지 않았습니다" >&2
+    exit 1
+fi
+
+# 4. Install program to /opt/studio from git archive HEAD with hash-verified venv.
+need_install=1
+if [ -f "$OPT/.commit" ] && [ "$(cat "$OPT/.commit")" = "$HEAD_COMMIT" ] && [ -x "$OPT/.venv/bin/python" ]; then
+    need_install=0
+fi
+if [ "$need_install" -eq 1 ]; then
+    STAGE="$(mktemp -d "${OPT}.stage.XXXXXX")"
+    OLD=""
+    cleanup() {
+        rm -rf "$STAGE"
+        if [ -n "$OLD" ] && [ -d "$OLD" ] && [ ! -d "$OPT" ]; then
+            mv "$OLD" "$OPT"
+        fi
+    }
+    trap cleanup EXIT
+    chmod 0755 "$STAGE"
+    git -C "$REPO_ROOT" archive HEAD | tar -x -C "$STAGE"
+    python3 -m venv "$STAGE/.venv"
+    "$STAGE/.venv/bin/pip" install --quiet --require-hashes -r "$STAGE/requirements.txt"
+    printf '%s\n' "$HEAD_COMMIT" > "$STAGE/.commit"
+    if [ -e "$OPT" ]; then
+        OLD="$(mktemp -u "${OPT}.old.XXXXXX")"
+        mv "$OPT" "$OLD"
+    fi
+    mv "$STAGE" "$OPT"
+    if [ -n "$OLD" ]; then
+        rm -rf "$OLD"
+        OLD=""
+    fi
+    trap - EXIT
+fi
+
+# 5. Install /usr/local/bin/studio from deploy/studio.
+if [ ! -f "$BIN" ] || ! cmp -s "$REPO_ROOT/deploy/studio" "$BIN"; then
+    install -m 0755 "$REPO_ROOT/deploy/studio" "$BIN"
+fi
+
+# 6. Initialize schema (idempotent).
+"$BIN" init

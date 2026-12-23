@@ -12,6 +12,8 @@ _enc = lambda p: struct.pack("!i", -1) if p is None else (struct.pack("!i", len(
 _RFQ = (b"Z\x00\x00\x00\x05I", b"Z\x00\x00\x00\x05T", b"Z\x00\x00\x00\x05E")
 _ALLOWED_HOSTS = {"localhost", "127.0.0.1", "::1"}
 def _validate_dsn(dsn: str) -> tuple[str, str, str, int, str | None, str | None]:
+    if not dsn.startswith(("postgres://", "postgresql://")):
+        raise ValueError("DATABASE_URL은 postgres:// 또는 postgresql://로 시작해야 합니다")
     u = urlparse(dsn)
     qs = parse_qs(u.query, keep_blank_values=True)
     extra = [k for k in qs if k != "host"]

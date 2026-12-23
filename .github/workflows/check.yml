@@ -30,6 +30,10 @@ jobs:
           python-version: "3.12"
       - name: Install verified dependencies
         run: pip install --require-hashes -r requirements.txt
+      - name: Check deploy script syntax
+        run: bash -n deploy/install
+      - name: Run deploy tests
+        run: python3 -m unittest tests.test_deploy -v
       - name: Run intake tests
         env:
           DATABASE_URL: postgres://postgres:studio_ci_password@127.0.0.1:5432/studio_test

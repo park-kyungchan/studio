@@ -95,8 +95,13 @@ class _RowStubConn:
 
     def one(self, sql: str, params=None):
         import unicodedata
+        self.calls = getattr(self, "calls", [])
+        self.calls.append((sql, params))
         if "SELECT not_kept_count FROM raw.import" in sql:
             return (self.not_kept,) if (params and params[0] in self.imports) else None
+        if "SELECT count(DISTINCT row_num) FROM raw.cell" in sql:
+            sid = params[1]
+            return (len(self.sheets[sid - 1]["rows"]),)
         if "FROM raw.import" in sql:
             return (1,) if (params and params[0] in self.imports) else None
         if "FROM raw.file" in sql and "ORDER BY rel_path OFFSET" in sql:
@@ -139,6 +144,8 @@ class _RowStubConn:
 
     def query(self, sql: str, params=None):
         import unicodedata
+        self.calls = getattr(self, "calls", [])
+        self.calls.append((sql, params))
         if "FROM raw.v_look_imports" in sql:
             return getattr(self, "import_rows", [])
         if "FROM raw.file" in sql and "rel_path=$2" in sql:
@@ -146,8 +153,12 @@ class _RowStubConn:
         if "FROM raw.file" in sql and "normalize(rel_path,NFC)=normalize($2,NFC)" in sql:
             target = unicodedata.normalize("NFC", params[1])
             return [f for f in self._all_files() if unicodedata.normalize("NFC", f[1]) == target]
+        if "SELECT rel_path,meta->>'original_path' FROM raw.file" in sql:
+            return []
         if "SELECT rel_path FROM raw.file" in sql and "ORDER BY rel_path" in sql:
             return [(f[1],) for f in self._all_files()]
+        if "SELECT s.id,f.rel_path,s.sheet_name FROM raw.sheet s JOIN raw.file f" in sql:
+            return [(idx, s["file"], s["sheet"]) for idx, s in enumerate(self.sheets, 1)]
         if "FROM raw.sheet" in sql and "sheet_name=$3" in sql:
             fid = params[1]
             fname = next((f[1] for f in self._all_files() if f[0] == fid), None)
@@ -157,13 +168,52 @@ class _RowStubConn:
             fname = next((f[1] for f in self._all_files() if f[0] == fid), None)
             target_sh = unicodedata.normalize("NFC", params[2])
             return [(idx, s["sheet"], s.get("decided", False), s.get("header_rows")) for idx, s in enumerate(self.sheets, 1) if s["file"] == fname and unicodedata.normalize("NFC", s["sheet"]) == target_sh]
+        if "jsonb_to_recordset($2::jsonb)" in sql:
+            wanted = {(t["sheet_id"], t["row_num"]) for t in (params[1] or [])}
+            rows = []
+            for sid, s in enumerate(self.sheets, 1):
+                for r in self._sheet_rows(s, False):
+                    if (sid, r[2]) in wanted:
+                        rows.append((sid, *r))
+            return sorted(rows, key=lambda x: (x[1], x[2], x[3]))
+        if "SELECT DISTINCT ON (c.sheet_id,c.merge_range)" in sql and "c.raw_value FROM raw.cell" in sql:
+            out = []
+            for sid, s in enumerate(self.sheets, 1):
+                seen = {}
+                for _, cells in sorted(s["rows"], key=lambda x: x[0]):
+                    for c in sorted(cells, key=lambda x: x["c"]):
+                        if c.get("ism") and c.get("mr") and isinstance(c.get("v"), str) and c["v"].strip():
+                            seen.setdefault(c["mr"], c["v"])
+                for mr, v in seen.items():
+                    out.append((sid, mr, v))
+            return out
+        if "SELECT c.sheet_id,c.row_num,c.raw_value,c.formula,c.is_merged,c.merge_range FROM raw.cell" in sql:
+            out = []
+            for sid, s in enumerate(self.sheets, 1):
+                for rn, cells in s["rows"]:
+                    for c in cells:
+                        rv, fm, ism, mr = c.get("v"), c.get("f"), c.get("ism", False), c.get("mr")
+                        if rv is not None or fm is not None or (ism and mr is not None):
+                            out.append((sid, rn, rv, fm, ism, mr))
+            return out
         if "FROM raw.cell" in sql:
             inc = "jsonb_agg(x.v)" in sql
-            rows = []
             if len(params or []) >= 2:
                 sid = params[1]
                 rows = self._sheet_rows(self.sheets[sid - 1], inc)
+                m_ge = re.search(r"c\.row_num>=\$(\d+)", sql)
+                m_le = re.search(r"c\.row_num<=\$(\d+)", sql)
+                m_lim = re.search(r"LIMIT (\d+)", sql)
+                if m_ge:
+                    fv = params[int(m_ge.group(1)) - 1]
+                    rows = [r for r in rows if r[2] >= fv]
+                if m_le:
+                    tv = params[int(m_le.group(1)) - 1]
+                    rows = [r for r in rows if r[2] <= tv]
+                if m_lim:
+                    rows = rows[:int(m_lim.group(1))]
             else:
+                rows = []
                 for s in self.sheets:
                     rows.extend(self._sheet_rows(s, inc))
             return rows
@@ -459,6 +509,8 @@ class StudioUnitCaseTests(unittest.TestCase):
             def execute(self, sql, params=None): self.sqls.append(sql)
             def one(self, sql, params=None):
                 self.sqls.append(sql)
+                if "pg_try_advisory_xact_lock" in sql:
+                    return (True,)
                 if "raw.orphan_blobs" in sql:
                     return ([s for s in params[0] if s != keep_sha],)
                 return (None,)
@@ -630,7 +682,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=fake_tx), \
              mock.patch.object(climod, "load_look", return_value=sample_look), \
              mock.patch("sys.stdout", io.StringIO()):
-            climod.main(["look", "1", "--html", str(out_html)])
+            climod.main(["look", "00000000-0000-0000-0000-000000000001", "--html", str(out_html)])
         self.assertEqual(stat.S_IMODE(os.stat(out_html).st_mode), 0o600)
 
         # SIGHUP during intake cleans up reader temp file like SIGTERM
@@ -723,7 +775,10 @@ class StudioUnitCaseTests(unittest.TestCase):
             @contextmanager
             def tx(self): yield self
             def execute(self, sql, params=None): pass
-            def one(self, sql, params=None): return (params[0],)
+            def one(self, sql, params=None):
+                if "pg_try_advisory_xact_lock" in sql:
+                    return (True,)
+                return (params[0],)
         buf_k9 = io.StringIO()
         with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir_k9), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
              mock.patch.object(climod, "connect", return_value=_ListOrphConn()), \
@@ -1070,7 +1125,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
             out1, err1 = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out1), mock.patch("sys.stderr", err1):
-                rc1 = climod.main(["find", "1", "공통표시"])
+                rc1 = climod.main(["find", "00000000-0000-0000-0000-000000000001", "공통표시"])
             self.assertEqual(rc1, 0)
             d1 = json.loads(out1.getvalue())
             self.assertEqual((d1["matched"], d1["shown"], len(d1["hits"])), (600, 500, 500))
@@ -1078,7 +1133,7 @@ class StudioUnitCaseTests(unittest.TestCase):
 
             out2, err2 = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out2), mock.patch("sys.stderr", err2):
-                rc2 = climod.main(["find", "1", "공통표시", "--limit", "1000"])
+                rc2 = climod.main(["find", "00000000-0000-0000-0000-000000000001", "공통표시", "--limit", "1000"])
             self.assertEqual(rc2, 0)
             d2 = json.loads(out2.getvalue())
             self.assertEqual((d2["matched"], d2["shown"], len(d2["hits"])), (600, 600, 600))
@@ -1087,24 +1142,25 @@ class StudioUnitCaseTests(unittest.TestCase):
             # rows default 200 on 600 rows
             out3, err3 = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out3), mock.patch("sys.stderr", err3):
-                rc3 = climod.main(["rows", "1", "many.csv"])
+                rc3 = climod.main(["rows", "00000000-0000-0000-0000-000000000001", "many.csv"])
             self.assertEqual(rc3, 0)
             d3 = json.loads(out3.getvalue())
             self.assertEqual((d3["total"], d3["shown"], len(d3["rows"])), (600, 200, 200))
             self.assertEqual(err3.getvalue().strip(), "전체 600건 중 200건만 표시")
 
         # 4) Single error handler in main turns PGError, OSError, ValueError into 1 Korean line & exit 1
+        uid = "00000000-0000-0000-0000-000000000001"
         err_cases = [
             (["intake", str(self.tmp / "missing_folder")], FileNotFoundError(2, "No such file or directory", str(self.tmp / "missing_folder"))),
-            (["confirm", "1"], dbmod.PGError("P0002", "import_not_open")),
-            (["abort", "1"], dbmod.PGError("P0002", "import_not_open")),
+            (["confirm", uid], dbmod.PGError("P0002", "import_not_open")),
+            (["abort", uid], dbmod.PGError("P0002", "import_not_open")),
             (["find", "bad-id", "x"], dbmod.PGError("22P02", "invalid input syntax for type uuid")),
             (["find", "00000000-0000-0000-0000-000000000000", "x"], dbmod.PGError("P0002", "import_not_found")),
             (["rows", "bad-id", "a.csv"], dbmod.PGError("22P02", "invalid input syntax for type uuid")),
             (["rows", "00000000-0000-0000-0000-000000000000", "a.csv"], dbmod.PGError("P0002", "import_not_found")),
-            (["rows", "1", "no_such_file.csv"], dbmod.PGError("P0002", "file_not_found")),
-            (["header", "1", "a.csv", "a", "99"], dbmod.PGError("P0002", "row_not_found:99")),
-            (["find", "1", "   "], ValueError("검색할 글자를 입력해 주세요")),
+            (["rows", uid, "no_such_file.csv"], dbmod.PGError("P0002", "file_not_found")),
+            (["header", uid, "a.csv", "a", "99"], dbmod.PGError("P0002", "row_not_found:99")),
+            (["find", uid, "   "], ValueError("검색할 글자를 입력해 주세요")),
         ]
         for argv, exc in err_cases:
             class _ErrConn:
@@ -1128,11 +1184,9 @@ class StudioUnitCaseTests(unittest.TestCase):
             self.assertRegex(lines[0], r"[가-힣]", (argv, lines))
 
     def test_case14_find_single_cell_matching_not_fully_read_and_rows_limit_message(self):
-        # Verify SQL builder attaches cell values only for find
-        sql_find = lookmod._sheet_rows_sql(False, True)
-        self.assertIn("jsonb_agg(x.v)", sql_find)
-        self.assertIn("VALUES (c.raw_value),(mv.v),(c.formula)", sql_find)
-        self.assertNotIn("jsonb_agg(x.v)", lookmod._sheet_rows_sql(True))
+        # Verify row rendering SQL uses jsonb_to_recordset targets and _sheet_rows_sql omits jsonb_agg(x.v)
+        self.assertIn("jsonb_to_recordset", lookmod._RENDER_ROWS_SQL)
+        self.assertNotIn("jsonb_agg(x.v)", lookmod._sheet_rows_sql())
 
         # Sheet with decided header, blank/whitespace cells, merged range, formula, and a data row containing "수강료"
         conn = _RowStubConn(
@@ -1183,14 +1237,14 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
-                rc = climod.main(["find", "1", "수강료"])
+                rc = climod.main(["find", "00000000-0000-0000-0000-000000000001", "수강료"])
             self.assertEqual(rc, 0)
             self.assertEqual(err.getvalue().strip(), "다 읽지 못한 파일 2개는 찾지 못했을 수 있습니다: clip.mp4, cut.csv")
 
             # rows on a fully read file -> read_status == "읽음", no unread warning
             out_r, err_r = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out_r), mock.patch("sys.stderr", err_r):
-                rc_r = climod.main(["rows", "1", "tuition.xlsx"])
+                rc_r = climod.main(["rows", "00000000-0000-0000-0000-000000000001", "tuition.xlsx"])
             self.assertEqual(rc_r, 0)
             self.assertEqual(json.loads(out_r.getvalue())["read_status"], "읽음")
             self.assertEqual(err_r.getvalue().strip(), "")
@@ -1198,7 +1252,7 @@ class StudioUnitCaseTests(unittest.TestCase):
             # rows on a kept-not-read file -> Korean read_status + stderr warning
             out_v, err_v = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out_v), mock.patch("sys.stderr", err_v):
-                rc_v = climod.main(["rows", "1", "clip.mp4"])
+                rc_v = climod.main(["rows", "00000000-0000-0000-0000-000000000001", "clip.mp4"])
             self.assertEqual(rc_v, 0)
             self.assertEqual(json.loads(out_v.getvalue())["read_status"], "보관(읽지 않음): 지원하지 않는 파일 형식")
             self.assertEqual(err_v.getvalue().strip(), "다 읽지 못한 파일입니다: clip.mp4 (보관(읽지 않음): 지원하지 않는 파일 형식)")
@@ -1211,23 +1265,24 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=_fake_many):
             out_m, err_m = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out_m), mock.patch("sys.stderr", err_m):
-                rc_m = climod.main(["find", "1", "없음"])
+                rc_m = climod.main(["find", "00000000-0000-0000-0000-000000000001", "없음"])
             self.assertEqual(rc_m, 0)
             self.assertEqual(err_m.getvalue().strip(), "다 읽지 못한 파일 7개는 찾지 못했을 수 있습니다: u1.mp4, u2.mp4, u3.mp4, u4.mp4, u5.mp4 외 2개")
 
         # rows prints "전체 n건 중 m건만 표시" ONLY when its own 200-row limit cuts the answer
         rows_600 = [(i, [{"c": 1, "v": f"줄_{i:04d}"}]) for i in range(1, 601)]
         conn_600 = _RowStubConn([{"file": "many.csv", "sheet": "many", "decided": False, "cols": [{"c": 1, "name": "A"}], "rows": rows_600}])
+        uid = "00000000-0000-0000-0000-000000000001"
         @contextmanager
         def _fake_600(_role): yield conn_600
         with mock.patch.object(climod, "_tx", side_effect=_fake_600):
             for args, exp_shown, exp_err in [
-                (["rows", "1", "many.csv", "--from", "2", "--to", "4"], 3, ""),
-                (["rows", "1", "many.csv", "--from", "550"], 51, ""),
-                (["rows", "1", "many.csv", "--from", "401"], 200, ""),
-                (["rows", "1", "many.csv", "--from", "400"], 200, "전체 600건 중 200건만 표시"),
-                (["rows", "1", "many.csv", "--from", "1", "--to", "250"], 250, ""),
-                (["rows", "1", "many.csv"], 200, "전체 600건 중 200건만 표시"),
+                (["rows", uid, "many.csv", "--from", "2", "--to", "4"], 3, ""),
+                (["rows", uid, "many.csv", "--from", "550"], 51, ""),
+                (["rows", uid, "many.csv", "--from", "401"], 200, ""),
+                (["rows", uid, "many.csv", "--from", "400"], 200, "전체 600건 중 200건만 표시"),
+                (["rows", uid, "many.csv", "--from", "1", "--to", "250"], 250, ""),
+                (["rows", uid, "many.csv"], 200, "전체 600건 중 200건만 표시"),
             ]:
                 bo, be = io.StringIO(), io.StringIO()
                 with mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
@@ -1361,7 +1416,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
             bo, be = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
-                rc = climod.main(["rows", "1", mixed_f])
+                rc = climod.main(["rows", "00000000-0000-0000-0000-000000000001", mixed_f])
         self.assertEqual(rc, 1)
         self.assertEqual(bo.getvalue().strip(), "")
         lines = [ln for ln in be.getvalue().splitlines() if ln.strip()]
@@ -1527,7 +1582,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         in_d.mkdir()
         (in_d / "data.csv").write_text("이름;금액\n김;1000\n", encoding="utf-8")
         fdir = self.tmp / "sep_blobs"
-        for bad_spec in ("nope.csv=tab", "data.csv=pipe", "data.csv"):
+        for bad_spec in ("nope.csv=tab", "data.csv=colon", "data.csv"):
             err = io.StringIO()
             with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
                  mock.patch.object(climod, "connect", side_effect=AssertionError("DB must not be opened")), \
@@ -1754,9 +1809,364 @@ class StudioUnitCaseTests(unittest.TestCase):
         fo, fe = io.StringIO(), io.StringIO()
         with mock.patch.object(climod, "_tx", side_effect=_f_tx), \
              mock.patch("sys.stdout", fo), mock.patch("sys.stderr", fe):
-            rc_f = climod.main(["find", "1", "찾는말"])
+            rc_f = climod.main(["find", "00000000-0000-0000-0000-000000000001", "찾는말"])
         self.assertEqual(rc_f, 0)
         self.assertEqual(json.loads(fo.getvalue())["not_kept"], 2)
         self.assertIn("2", fe.getvalue())
         self.assertRegex(fe.getvalue(), r"[가-힣]")
+
+    def test_case23_find_two_phase_and_rows_sql_limits(self):
+        rows_10 = [(i, [{"c": 1, "v": f"항목_{i:02d} 공통"}, {"c": 2, "v": "값" if i != 3 else None, "ism": i in (2, 3), "mr": "B2:B3" if i in (2, 3) else None}]) for i in range(1, 11)]
+        rows_10[0][1].append({"c": 3, "v": "300", "f": "=100+200", "isf": True})
+        conn = _RowStubConn([{
+            "file": "a.xlsx", "sheet": "S1", "decided": True, "header_rows": [1],
+            "cols": [{"c": 1, "name": "이름", "is_named": True}, {"c": 2, "name": "그룹", "is_named": True}, {"c": 3, "name": "합계", "is_named": True}],
+            "rows": rows_10,
+        }])
+        res = lookmod.find_text(conn, "1", "공통", limit=2)
+        self.assertEqual((res["matched"], res["shown"]), (10, 2))
+        self.assertEqual([h["row"] for h in res["hits"]], [1, 2])
+        render_calls = [(s, p) for s, p in conn.calls if "jsonb_to_recordset" in s]
+        self.assertEqual(len(render_calls), 1)
+        self.assertEqual(render_calls[0][1][1], [{"sheet_id": 1, "row_num": 1}, {"sheet_id": 1, "row_num": 2}])
+        self.assertFalse(any("_cell_text" in s and "jsonb_to_recordset" not in s for s, _ in conn.calls))
+
+        # limit=0 counts all matches without rendering any row
+        conn.calls.clear()
+        res0 = lookmod.find_text(conn, "1", "공통", limit=0)
+        self.assertEqual((res0["matched"], res0["shown"], res0["hits"]), (10, 0, []))
+        self.assertFalse(any("_cell_text" in s for s, _ in conn.calls))
+
+        # Merged range & formula still match
+        self.assertEqual([h["row"] for h in lookmod.find_text(conn, "1", "값")["hits"]], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        self.assertEqual([h["row"] for h in lookmod.find_text(conn, "1", "=100+200")["hits"]], [1])
+
+        # rows pushes --from, --to, and default 200 (LIMIT 201) into SQL
+        conn.calls.clear()
+        rep_def, cut_def = lookmod._load_rows_inner(conn, "1", "a.xlsx", "S1", from_row=3, to_row=None)
+        self.assertFalse(cut_def)
+        self.assertEqual(rep_def["total"], 10)
+        self.assertEqual([r["row"] for r in rep_def["rows"]], list(range(3, 11)))
+        row_sqls = [(s, p) for s, p in conn.calls if "_cell_text" in s]
+        self.assertEqual(len(row_sqls), 1)
+        self.assertIn("c.row_num>=$3", row_sqls[0][0])
+        self.assertIn("LIMIT 201", row_sqls[0][0])
+        self.assertEqual(row_sqls[0][1][2], 3)
+
+        conn.calls.clear()
+        rep_rng, cut_rng = lookmod._load_rows_inner(conn, "1", "a.xlsx", "S1", from_row=2, to_row=4)
+        self.assertFalse(cut_rng)
+        self.assertEqual([r["row"] for r in rep_rng["rows"]], [2, 3, 4])
+        row_sqls2 = [(s, p) for s, p in conn.calls if "_cell_text" in s]
+        self.assertIn("c.row_num>=$3", row_sqls2[0][0])
+        self.assertIn("c.row_num<=$4", row_sqls2[0][0])
+        self.assertNotIn("LIMIT", row_sqls2[0][0])
+
+    def test_case24_csv_thousands_comma_and_strict_quotes(self):
+        for name, txt, want in (
+            ("name_amount", "김가나 185,000\n이다라 92,500\n", None),
+            ("bare_amount", "185,000\n92,500\n", None),
+            ("one_to_three_digits", "1,234\n5,678\n", None),
+            ("two_digits", "12,345\n67,890\n", None),
+            ("quoted_thousands", '이름,금액\n김하나,"185,000"\n', ","),
+            ("quoted_first", '이름,번호\n"185",000\n', ","),
+            ("four_digits_left", "a,b\n1234,000\n", ","),
+            ("two_digits_right", "a,b\n1,23\n", ","),
+            ("four_digits_right", "a,b\n1,2345\n", ","),
+        ):
+            self.assertEqual(parsemod._detect_csv_sep(txt), want, name)
+
+        # Unquoted thousands line stored as lines (auto)
+        p_th = self.tmp / "thousands.csv"
+        p_th.write_text("김가나 185,000\n이다라 92,500\n", encoding="utf-8")
+        dn_th = _parse_events(p_th, ".csv", "thousands")[0]
+        self.assertEqual(dn_th["kind"], "csv")
+        self.assertTrue(dn_th["read_status"].startswith("partial"))
+        self.assertEqual(dn_th["meta"]["reason"], "구분 기호를 사람이 정해야 함: intake --sep")
+
+        def _parse_with_sep(path: Path, sep: str):
+            bf = tempfile.NamedTemporaryFile("w+", encoding="utf-8", delete=False)
+            try:
+                parsemod._child_parse(path, ".csv", path.stem, bf, sep=sep)
+                bf.seek(0)
+                return [json.loads(ln) for ln in bf if ln.strip()]
+            finally:
+                bf.close()
+                os.unlink(bf.name)
+
+        # Bad quote (strict=True raises): auto and with --sep
+        p_bad = self.tmp / "badq.csv"
+        p_bad.write_text('a,b\n1,"2"x\n', encoding="utf-8")
+        dn_bad_auto = _parse_events(p_bad, ".csv", "badq")[0]
+        self.assertEqual(dn_bad_auto["kind"], "csv")
+        self.assertTrue(dn_bad_auto["read_status"].startswith("partial"))
+        self.assertEqual(dn_bad_auto["meta"]["reason"], "따옴표가 맞지 않아 줄 그대로 둠")
+        for sp in (",", ";", "\t", "|"):
+            p_bs = self.tmp / f"badq_{ord(sp)}.csv"
+            p_bs.write_text(f'a{sp}b\n1{sp}"2"x\n', encoding="utf-8")
+            evs = _parse_with_sep(p_bs, sp)
+            self.assertEqual(len(evs), 1, sp)
+            self.assertEqual(evs[0]["kind"], "csv", sp)
+            self.assertTrue(evs[0]["read_status"].startswith("partial"), sp)
+            self.assertEqual(evs[0]["meta"]["reason"], "따옴표가 맞지 않아 줄 그대로 둠", sp)
+            self.assertEqual(evs[0]["extracted_text"].splitlines(), [f"a{sp}b", f'1{sp}"2"x'], sp)
+
+        # Unclosed quote on row 2 after valid row 1 with --sep emits NO sheet rows
+        p_unc = self.tmp / "unc.csv"
+        p_unc.write_text('a,b\n1,2\n3,"4\n5,6\n', encoding="utf-8")
+        evs_unc = _parse_with_sep(p_unc, ",")
+        self.assertEqual(len(evs_unc), 1)
+        self.assertEqual(evs_unc[0]["kind"], "csv")
+        self.assertEqual(evs_unc[0]["meta"]["reason"], "따옴표가 맞지 않아 줄 그대로 둠")
+
+        # Multiline quoted field with tab -> stored as lines with bad-quote reason
+        p_tab_ml = self.tmp / "tab_ml.csv"
+        p_tab_ml.write_text('a\tb\n1\t"line1\nline2"\n', encoding="utf-8")
+        evs_tab_ml = _parse_with_sep(p_tab_ml, "\t")
+        self.assertEqual(len(evs_tab_ml), 1)
+        self.assertEqual(evs_tab_ml[0]["kind"], "csv")
+        self.assertTrue(evs_tab_ml[0]["read_status"].startswith("partial"))
+        self.assertEqual(evs_tab_ml[0]["meta"]["reason"], "따옴표가 맞지 않아 줄 그대로 둠")
+
+        # Multiline quoted field with ',' or ';' -> stays one cell, partial + "칸 안에 줄바꿈 있음"
+        for sp, fn in ((",", "c_ml.csv"), (";", "s_ml.csv")):
+            p_ml = self.tmp / fn
+            p_ml.write_text(f'a{sp}b\n1{sp}"line1\nline2"\n', encoding="utf-8")
+            evs_ml = _parse_with_sep(p_ml, sp)
+            rows_ml = [e for e in evs_ml if e["t"] == "row"]
+            self.assertEqual(len(rows_ml), 2, sp)
+            self.assertEqual(rows_ml[1]["cells"][1]["v"], "line1\nline2", sp)
+            self.assertEqual(evs_ml[-1]["kind"], "spreadsheet", sp)
+            self.assertTrue(evs_ml[-1]["read_status"].startswith("partial"), sp)
+            self.assertEqual(evs_ml[-1]["meta"]["reason"], "칸 안에 줄바꿈 있음", sp)
+        self.assertIn("따옴표가 맞지 않아 줄 그대로 둠", lookmod._status_ko("partial (bad quote)", "따옴표가 맞지 않아 줄 그대로 둠"))
+        self.assertIn("칸 안에 줄바꿈 있음", lookmod._status_ko("partial (multiline cell)", "칸 안에 줄바꿈 있음"))
+
+    def test_case25_sep_pipe_and_non_csv_refusal(self):
+        in_d = self.tmp / "pipe_in"
+        in_d.mkdir()
+        (in_d / "pipe.csv").write_text("이름|금액\n가나|1000\n", encoding="utf-8")
+        (in_d / "note.txt").write_text("a|b\n1|2\n", encoding="utf-8")
+        (in_d / "book.xlsx").write_bytes(b"PK")
+        (in_d / "pic.jpg").write_bytes(b"\xff\xd8")
+        items, _, _ = parsemod.walk_safe_folder(in_d)
+        self.assertEqual(climod._parse_sep_specs(["pipe.csv=pipe"], items, in_d), {"pipe.csv": "|"})
+
+        # Pipe separator parsed and labelled in Korean
+        bf = tempfile.NamedTemporaryFile("w+", encoding="utf-8", delete=False)
+        try:
+            parsemod._child_parse(in_d / "pipe.csv", ".csv", "pipe", bf, sep="|")
+            bf.seek(0)
+            evs = [json.loads(ln) for ln in bf if ln.strip()]
+        finally:
+            bf.close(); os.unlink(bf.name)
+        self.assertEqual(evs[-1]["meta"].get("separator"), "|")
+        self.assertEqual([c["v"] for c in evs[2]["cells"]], ["가나", "1000"])
+        self.assertEqual(lookmod._sep_ko("|"), "구분: 세로줄")
+        h = lookmod.render_look_html({
+            "import": {"id": "1", "state": "open", "purpose": "p", "actor": "a"},
+            "files": [{"num": 1, "rel_path": "pipe.csv", "sha256": "a" * 64, "size_bytes": 1, "kind": "spreadsheet", "read_status": "read", "place_status": "absent", "separator": "|"}],
+            "tables": [], "findings": [], "orphans": {"count": 0, "sha256s": [], "temp_files": []},
+        })
+        self.assertIn("구분: 세로줄", h)
+
+        # --sep for non-csv refuses before DB or storage with 1 Korean line
+        fdir = self.tmp / "pipe_blobs"
+        for bad_spec in ("note.txt=tab", "book.xlsx=comma", "pic.jpg=pipe"):
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+                 mock.patch.object(climod, "connect", side_effect=AssertionError("DB must not be opened")), \
+                 mock.patch("sys.stderr", err):
+                rc = climod.main(["intake", str(in_d), "--sep", bad_spec])
+            self.assertEqual(rc, 1, bad_spec)
+            lines = [ln for ln in err.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, (bad_spec, err.getvalue()))
+            self.assertRegex(lines[0], r"[가-힣]", bad_spec)
+        self.assertFalse(fdir.exists())
+
+    def test_case26_database_url_scheme_validation(self):
+        for bad_dsn in (
+            "http://localhost/studio",
+            "mysql://127.0.0.1/studio",
+            "file:///tmp/studio",
+            "localhost/studio",
+            "POSTGRES://localhost/studio",
+            "postgres:/studio",
+            "",
+        ):
+            with self.assertRaises(ValueError, msg=repr(bad_dsn)) as cm:
+                dbmod.PGConn(bad_dsn)
+            self.assertRegex(str(cm.exception), r"[가-힣]", bad_dsn)
+
+        # Via CLI: one Korean line, exit 1, no traceback
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "http://localhost/studio"}), \
+             mock.patch("sys.stderr", err):
+            rc = climod.main(["list"])
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Traceback", err.getvalue())
+        lines = [ln for ln in err.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, err.getvalue())
+        self.assertRegex(lines[0], r"[가-힣]")
+
+        for good_dsn in ("postgres://u:p@127.0.0.1:1/studio", "postgresql://u:p@127.0.0.1:1/studio"):
+            with self.assertRaises(OSError, msg=good_dsn):
+                dbmod.PGConn(good_dsn)
+
+    def test_case27_export_atomic_temp_missing_and_damaged(self):
+        fdir = self.tmp / "exp_blobs"
+        fdir.mkdir(mode=0o700)
+        ok_data = b"hello good\n"
+        ok_sha = hashlib.sha256(ok_data).hexdigest()
+        (fdir / ok_sha[:2]).mkdir(mode=0o700)
+        (fdir / ok_sha[:2] / ok_sha).write_bytes(ok_data)
+        dmg_data = b"expected original\n"
+        dmg_sha = hashlib.sha256(dmg_data).hexdigest()
+        (fdir / dmg_sha[:2]).mkdir(mode=0o700, exist_ok=True)
+        (fdir / dmg_sha[:2] / dmg_sha).write_bytes(b"corrupted!!")
+        miss_sha = "f" * 64
+        class _ExpConn:
+            def one(self, sql, params=None): return (1,)
+            def query(self, sql, params=None):
+                if "FROM raw.file" in sql:
+                    return [("ok.txt", ok_sha), ("sub/damaged.txt", dmg_sha), ("sub/missing.txt", miss_sha)]
+                return []
+        @contextmanager
+        def _etx(_role): yield _ExpConn()
+        dest = self.tmp / "exp_out"
+        linked = []
+        real_link = os.link
+        def _track_link(src, dst, *a, **kw):
+            linked.append((Path(src).name, Path(dst).name))
+            return real_link(src, dst, *a, **kw)
+        bo, be = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+             mock.patch.object(climod, "_tx", side_effect=_etx), \
+             mock.patch("studio.cli.os.link", side_effect=_track_link), \
+             mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+            rc = climod.main(["export", "00000000-0000-0000-0000-000000000001", str(dest)])
+        self.assertEqual(rc, 1)
+        rep = json.loads(bo.getvalue())
+        self.assertEqual(rep["exported_files"], 1)
+        self.assertEqual(rep["missing_files"], ["sub/missing.txt"])
+        self.assertEqual(rep["damaged_files"], ["sub/damaged.txt"])
+        self.assertTrue(any(s.startswith(".tmp.") and d == "ok.txt" for s, d in linked), linked)
+        self.assertEqual((dest / "ok.txt").read_bytes(), ok_data)
+        self.assertEqual(stat.S_IMODE(os.stat(dest / "ok.txt").st_mode), 0o600)
+        self.assertFalse((dest / "sub" / "damaged.txt").exists())
+        self.assertFalse((dest / "sub" / "missing.txt").exists())
+        leftover = [p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()]
+        self.assertEqual(leftover, ["ok.txt"])
+        self.assertIn("sub/missing.txt", be.getvalue())
+        self.assertIn("sub/damaged.txt", be.getvalue())
+        self.assertRegex(be.getvalue(), r"[가-힣]")
+
+    def test_case28_ctrl_c_one_korean_line_exit_130(self):
+        uid = "00000000-0000-0000-0000-000000000001"
+        for argv, target in (
+            (["list"], "list_imports"),
+            (["find", uid, "x"], "find_text"),
+            (["rows", uid, "a.csv"], "_load_rows_inner"),
+            (["serve", uid], "cmd_serve"),
+        ):
+            @contextmanager
+            def _ok_tx(_role): yield object()
+            bo, be = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"DATABASE_URL": "postgres://127.0.0.1/y", "STUDIO_FILES": str(self.tmp)}), \
+                 mock.patch.object(climod, "_tx", side_effect=_ok_tx), \
+                 mock.patch.object(climod, target, side_effect=KeyboardInterrupt), \
+                 mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+                rc = climod.main(argv)
+            self.assertEqual(rc, 130, argv)
+            self.assertEqual(bo.getvalue(), "", argv)
+            self.assertNotIn("Traceback", be.getvalue(), argv)
+            lines = [ln for ln in be.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, (argv, be.getvalue()))
+            self.assertRegex(lines[0], r"[가-힣]", (argv, lines))
+
+    def test_case29_no_abbrev_drop_index_defaults_uuid_check_and_export_0700(self):
+        # 6: allow_abbrev=False rejects abbreviated options on main and subparsers
+        uid = "00000000-0000-0000-0000-000000000001"
+        for bad_argv in (
+            ["intake", "--p", "why", str(self.tmp)],
+            ["serve", uid, "--ho", "0.0.0.0"],
+            ["find", uid, "x", "--lim", "1"],
+        ):
+            # Nothing may start: an accepted option must fail here, not serve until a timeout signals it.
+            with self.assertRaises(SystemExit, msg=bad_argv) as se:
+                with mock.patch.object(climod, "cmd_serve", return_value=0), mock.patch.object(climod, "cmd_intake", return_value=0), \
+                     mock.patch.object(climod, "_tx", side_effect=AssertionError("parsed")), mock.patch("sys.stderr", io.StringIO()):
+                    climod.main(bad_argv)
+            self.assertEqual(se.exception.code, 2, bad_argv)
+
+        # 10: idx_raw_cell_imp removed from migration and dropped where it exists
+        sql = (_REPO / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8")
+        self.assertNotIn("CREATE INDEX IF NOT EXISTS idx_raw_cell_imp", sql)
+        self.assertIn("DROP INDEX IF EXISTS raw.idx_raw_cell_imp", sql)
+
+        # 11: STUDIO_MAX_CELLS default 500000, reader timeout 120 s, README updated
+        p_csv = self.tmp / "big_25k.csv"
+        p_csv.write_text("a,b,c,d,e\n" + "".join(f"{i},v,w,x,y\n" for i in range(25000)), encoding="utf-8")
+        env_clean = {k: v for k, v in os.environ.items() if k not in ("STUDIO_MAX_CELLS", "STUDIO_CHILD_TIMEOUT")}
+        with mock.patch.dict(os.environ, env_clean, clear=True):
+            evs = _parse_events(p_csv, ".csv", "big_25k")
+        self.assertEqual(evs[-1]["read_status"], "read")
+        readme = (_REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("500000", readme)
+        self.assertIn("120 s", readme)
+        self.assertNotIn("100000", readme)
+        self.assertNotIn("60 s", readme)
+        parse_src = (_REPO / "studio" / "parse.py").read_text(encoding="utf-8")
+        self.assertIn('STUDIO_CHILD_TIMEOUT", "120"', parse_src)
+        self.assertIn('STUDIO_MAX_CELLS", "500000"', parse_src)
+
+        # 12: non-UUID import_id refused before anything goes to the database
+        for bad_cmd in (
+            ["header", "not-a-uuid", "a.csv", "a", "1"],
+            ["look", "not-a-uuid"],
+            ["find", "not-a-uuid", "needle"],
+            ["rows", "not-a-uuid", "a.csv"],
+            ["confirm", "not-a-uuid"],
+            ["abort", "not-a-uuid"],
+            ["destroy", "not-a-uuid"],
+            ["export", "not-a-uuid", str(self.tmp / "never_created")],
+            ["serve", "not-a-uuid"],
+        ):
+            bo, be = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"DATABASE_URL": "postgres://127.0.0.1/y", "STUDIO_FILES": str(self.tmp)}), \
+                 mock.patch.object(climod, "connect", side_effect=AssertionError("DB must not be opened")), \
+                 mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+                rc = climod.main(bad_cmd)
+            self.assertEqual(rc, 1, bad_cmd)
+            self.assertEqual(bo.getvalue(), "", bad_cmd)
+            self.assertNotIn("Traceback", be.getvalue(), bad_cmd)
+            lines = [ln for ln in be.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, (bad_cmd, be.getvalue()))
+            self.assertRegex(lines[0], r"[가-힣]", (bad_cmd, lines))
+
+        # 13: export creates its directories with mode 0700 even under umask 0000
+        old_umask = os.umask(0o000)
+        self.addCleanup(os.umask, old_umask)
+        fdir = self.tmp / "exp0700_blobs"
+        fdir.mkdir(mode=0o700)
+        data = b"secret row\n"
+        sha = hashlib.sha256(data).hexdigest()
+        (fdir / sha[:2]).mkdir(mode=0o700)
+        (fdir / sha[:2] / sha).write_bytes(data)
+        class _Exp0700Conn:
+            def one(self, sql, params=None): return (1,)
+            def query(self, sql, params=None):
+                if "FROM raw.file" in sql: return [("a/b/ok.txt", sha)]
+                return []
+        @contextmanager
+        def _e0700_tx(_role): yield _Exp0700Conn()
+        dest_root = self.tmp / "exp_parent" / "exp_out"
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+             mock.patch.object(climod, "_tx", side_effect=_e0700_tx), \
+             mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+            rc = climod.main(["export", uid, str(dest_root)])
+        self.assertEqual(rc, 0)
+        for d in (dest_root.parent, dest_root, dest_root / "a", dest_root / "a" / "b"):
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700, d)
+        self.assertEqual(stat.S_IMODE(os.stat(dest_root / "a" / "b" / "ok.txt").st_mode), 0o600)
 if __name__ == "__main__": unittest.main()

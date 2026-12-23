@@ -37,6 +37,39 @@ def _make_jpeg(path: Path, gps: bool = False, orig_dt: bytes | None = None, mod_
         (buf.extend(b"\x00" * (140 - len(buf)) + b"37.5123,127.0456\x00\x00") if gps else None); tiff = bytes(buf)
     app1 = b"Exif\x00\x00" + tiff; path.write_bytes(b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9")
 
+def _ref_sheet_rows_sql(by_sheet: bool, include_vals: bool = False) -> str:
+    flt = " AND s.id=$2::bigint" if by_sheet else ""
+    vals = ",(SELECT COALESCE(jsonb_agg(x.v),'[]'::jsonb) FROM raw.cell c LEFT JOIN mv ON mv.sheet_id=r.sheet_id AND c.is_merged AND mv.merge_range=c.merge_range CROSS JOIN LATERAL (VALUES (c.raw_value),(mv.v),(c.formula)) AS x(v) WHERE c.sheet_id=r.sheet_id AND c.row_num=r.row_num AND x.v IS NOT NULL AND x.v~'\\S')" if include_vals else ""
+    return (
+        "WITH mv AS (SELECT DISTINCT ON (c.sheet_id,c.merge_range) c.sheet_id,c.merge_range,c.raw_value AS v FROM raw.cell c WHERE c.import_id=$1::uuid AND c.is_merged AND c.merge_range IS NOT NULL AND c.raw_value~'\\S' ORDER BY c.sheet_id,c.merge_range,c.row_num,c.col_num), "
+        "rows AS (SELECT s.id AS sheet_id,f.rel_path,s.sheet_name,c.row_num,(s.header_decided_at IS NOT NULL) AS hdr_dec,s.header_rows,"
+        "(s.header_decided_at IS NOT NULL AND jsonb_array_length(COALESCE(s.header_rows,'[]'::jsonb))>0) AS has_hdr,bool_and(c.is_header) AS is_hdr "
+        f"FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1::uuid{flt} GROUP BY s.id,f.rel_path,s.sheet_name,c.row_num,s.header_decided_at,s.header_rows) "
+        "SELECT r.rel_path,r.sheet_name,r.row_num,r.hdr_dec,r.header_rows,(SELECT string_agg(CASE WHEN r.has_hdr AND NOT r.is_hdr AND sc.is_named AND sc.col_name<>raw._col_letter(sc.col_num) "
+        "THEN raw._col_letter(sc.col_num)||' '||sc.col_name ELSE raw._col_letter(sc.col_num) END||': '||raw._cell_text(c.raw_value,c.formula,c.is_formula,c.is_merged,c.merge_range,c.id IS NOT NULL,mv.v),' | ' ORDER BY sc.col_num) "
+        f"FROM raw.sheet_col sc LEFT JOIN raw.cell c ON c.sheet_id=r.sheet_id AND c.row_num=r.row_num AND c.col_num=sc.col_num LEFT JOIN mv ON mv.sheet_id=r.sheet_id AND c.is_merged AND mv.merge_range=c.merge_range WHERE sc.sheet_id=r.sheet_id){vals} FROM rows r ORDER BY r.rel_path,r.sheet_name,r.row_num"
+    )
+def _ref_find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
+    from studio.look import _header_label, _norm_find, _status_ko
+    if limit < 0: raise ValueError("표시 상한은 0 이상이어야 합니다")
+    if not (needle := _norm_find(text)): raise ValueError("검색할 글자를 입력해 주세요")
+    imp_row = conn.one("SELECT not_kept_count FROM raw.import WHERE id=$1::uuid", [import_id])
+    if not imp_row: raise PGError("P0002", "import_not_found")
+    not_kept = int(imp_row[0] or 0)
+    file_nums = {rel: i for i, (rel,) in enumerate(conn.query("SELECT rel_path FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path", [import_id]), 1)}
+    file_orig = {rel: orig for rel, orig in conn.query("SELECT rel_path,meta->>'original_path' FROM raw.file WHERE import_id=$1::uuid AND meta ? 'original_path' ORDER BY rel_path", [import_id]) if orig}
+    hits = [{**{"file_num": file_nums.get(rel), "file": rel, "sheet": sh, "row": rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}, **({"original_path": file_orig[rel]} if rel in file_orig else {})}
+            for rel, sh, rn, hdr_dec, hrows, txt, vals in conn.query(_ref_sheet_rows_sql(False, True), [import_id])
+            if any(v and needle in _norm_find(v) for v in (vals or ()))]
+    for rel, kind, ext in conn.query("SELECT rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1::uuid AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
+        orig_kw = {"original_path": file_orig[rel]} if rel in file_orig else {}
+        hits.extend({**{"file_num": file_nums.get(rel), "file": rel, "sheet": kind, "row": lno, "header": None, "text": ln}, **orig_kw} for lno, ln in enumerate(ext.splitlines(), 1) if needle in _norm_find(ln))
+    hits.sort(key=lambda h: (h["file"], h["sheet"], h["row"]))
+    not_fully_read = [{"file_num": file_nums.get(rel), "file": rel, "status": _status_ko(rs, rsn)}
+                      for rel, rs, rsn in conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid AND read_status<>'read' ORDER BY rel_path", [import_id])]
+    shown = hits[:limit]
+    return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "not_kept": not_kept, "not_fully_read": not_fully_read, "hits": shown}
+
 class StudioIntakeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -455,7 +488,7 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertEqual(self._run("header", imp_id, "tabs.csv", "tabs", "1")[0], 0)
             look = json.loads(self._run("look", imp_id, "--json")[1])
             self.assertEqual(next(c for c in next(t for t in look["tables"] if t["rel_path"] == "tabs.csv")["columns"] if c["name"] == "메모")["blanks"], 1)
-            self.assertTrue(any(f["kind"] == "not_read" and "p0_00_" in f["summary"] for f in look["findings"]), look["findings"])
+            self.assertTrue(any(f["kind"] == "renamed" and "p0_00_" in f["summary"] for f in look["findings"]), look["findings"])
             self.assertEqual(json.loads(self._run("find", imp_id, "L ok")[1])["matched"], 0)
         class _TrackC:
             def __init__(self): self.i, self.truncs = 0, []
@@ -889,7 +922,7 @@ class StudioIntakeTests(unittest.TestCase):
                 time.sleep(0.05)
             self.assertTrue(rdir.exists() and list(rdir.glob("*.jsonl")), "reader file never appeared")
             # Live load's reader file must not be listed by orphans
-            self.assertEqual(json.loads(self._run("orphans", "--json")[1])["temp_files"], [])
+            self.assertEqual(self._run("orphans", "--json"), (1, ""))
             os.kill(proc.pid, signal.SIGKILL)
             proc.wait(timeout=5)
             time.sleep(0.1)
@@ -1299,4 +1332,26 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertEqual([f for f in l_one["findings"] if f["kind"] == "contradiction" and f["detail"].get("column") == "수강료"], [])
             # Duplicate sheet with same key & different value in same import -> cross-sheet contradiction
             # (Already tested in test_20; here check one_sheet alone produced 0)
+
+    def test_26_find_matches_reference_on_mixed_import(self):
+        from studio.look import find_text
+        d = self.tmp / "find_ref_26"; d.mkdir()
+        _make_xlsx(d / "01_merged.xlsx", "명단", [
+            ["반", "이름", "금액", "메모", "빈열"],
+            ["3반", "가나다", ("F", "100+200", "300"), "   ", None],
+            [None, "라마바", ("F", "1+2", None), "공통 메모", None],
+            [None, "사아자", "185,000", None, None],
+            ["4반", "가나다", "0", "종료", None],
+        ], merges=["A2:A4"])
+        (d / "02_rows.csv").write_text("이름,메모\n가나다,공통\n차카타,테스트\n", encoding="utf-8")
+        (d / "03_notes.txt").write_text("첫 줄 가나다\n둘째 줄 공통\n셋째 줄 빈칸\n", encoding="utf-8")
+        (d / "04_undec.csv").write_text("이름;금액\n가나다;185,000\n", encoding="utf-8")
+        (d / "05_skip.bin").write_bytes(b"\x00\x01")
+        with self._intake(d) as (imp_id, _):
+            self.assertEqual(self._run("header", imp_id, "01_merged.xlsx", "명단", "1")[0], 0)
+            with connect(self.db_url) as c:
+                for q in ("3반", "가나다", "공통", "=100+200", "=1+2", "185,000", "300", "빈칸", "병합", "없음XYZ"):
+                    for lim in (0, 1, 2, 500):
+                        with self.subTest(q=q, limit=lim):
+                            self.assertEqual(find_text(c, imp_id, q, lim), _ref_find_text(c, imp_id, q, lim))
 if __name__ == "__main__": unittest.main()
