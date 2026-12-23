@@ -189,10 +189,40 @@ def _collect_lines(text: str, mt: int) -> tuple[str, int, bool]:
         if chs + add_ch > mt: trunc = True; break
         out_lines.append(ln); chs += add_ch; last_line = lno
     return "\n".join(out_lines), last_line, trunc
+_THOUSANDS_L, _THOUSANDS_R = re.compile(r"(?<!\d)\d{1,3}$"), re.compile(r"\d{3}")
+def _csv_rows_quoted(text: str, sep: str = ","):
+    i, n, row = 0, len(text), []
+    while i < n:
+        if text[i] == '"':
+            i += 1; buf = []
+            while i < n:
+                ch = text[i]
+                if ch == '"':
+                    if i + 1 < n and text[i + 1] == '"': buf.append('"'); i += 2
+                    else: i += 1; break
+                else: buf.append(ch); i += 1
+            row.append(("".join(buf), True))
+        else:
+            start = i
+            while i < n and text[i] not in (sep, "\r", "\n"): i += 1
+            row.append((text[start:i], False))
+        if i < n and text[i] == sep:
+            i += 1
+            if i == n or text[i] in ("\r", "\n"): row.append(("", False))
+        else:
+            if i < n and text[i] == "\r": i += 1
+            if i < n and text[i] == "\n": i += 1
+            yield row; row = []
+    if row: yield row
 def _detect_csv_sep(text: str) -> str | None:
     if "\t" in text or ";" in text or "|" in text: return None
-    widths = {len(row) for row in csv.reader(io.StringIO(text, newline=""), delimiter=",") if any(c.strip() for c in row)}
-    return "," if len(widths) == 1 and next(iter(widths)) >= 2 else None
+    widths = {len(row) for row in csv.reader(io.StringIO(text, newline=""), delimiter=",", strict=True) if any(c.strip() for c in row)}
+    if len(widths) != 1 or next(iter(widths)) < 2: return None
+    for row in _csv_rows_quoted(text, ","):
+        if not any(v.strip() for v, _ in row): continue
+        for (v1, q1), (v2, _) in zip(row, row[1:]):
+            if not q1 and _THOUSANDS_L.search(v1) and _THOUSANDS_R.fullmatch(v2): return None
+    return ","
 def _child_parse(path: Path, ext: str, stem: str, fp, sep: str | None = None):
     st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "sheets": 0, "trunc_sheet": "", "unread": [], "bad_coord": False}
     mt = max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "5000000")))
@@ -259,24 +289,38 @@ def _child_parse(path: Path, ext: str, stem: str, fp, sep: str | None = None):
     elif ext == ".csv":
         text, enc, err = _decode_strict(path.read_bytes())
         if err or text is None: return done("spreadsheet", "kept, not read", {"reason": err})
-        if sep is None: sep = _detect_csv_sep(text)
-        if sep is None:
+        def _csv_lines(tag: str, base_reason: str, extra_unread: list[str] | None = None):
             body, _, trunc = _collect_lines(text, mt)
-            reason = "구분 기호를 사람이 정해야 함: intake --sep; 글자가 길어 일부만 보관함" if trunc else "구분 기호를 사람이 정해야 함: intake --sep"
-            meta = {"encoding": enc, "reason": reason, **({"unread_parts": ["text_truncated"]} if trunc else {})}
-            rs = "partial (separator unknown, text cut)" if trunc else "partial (separator unknown)"
+            un = list(extra_unread or []) + (["text_truncated"] if trunc else [])
+            reason = f"{base_reason}; 글자가 길어 일부만 보관함" if trunc else base_reason
+            meta = {"encoding": enc, "reason": reason, **({"unread_parts": un} if un else {})}
+            rs = f"partial ({tag}, text cut)" if trunc else f"partial ({tag})"
             return done("csv", rs, meta, extracted_text=body)
-        mk = f"__STUDIO_EOF_{uuid.uuid4().hex}__\n"; mk_c = lambda ri, r: (ri, [{"r": ri, "c": ci, "ref": f"{_col(ci)}{ri}", "v": v, "f": v if v.startswith("=") else None, "isf": v.startswith("="), "ism": False, "mr": None, "ish": False} for ci, v in enumerate(r, 1) if v != ""])
-        def _csv_it():
-            prev, ri = None, 0
-            for row in csv.reader(itertools.chain(io.StringIO(text, newline=""), (mk,)), delimiter=sep):
-                if prev is not None: ri += 1; yield mk_c(ri, prev)
-                prev = row
-            if prev is not None and prev != [mk[:-1]]: st["unread"].append("csv:unclosed_quote"); (prev.__setitem__(-1, prev[-1][:-len(mk)]) if (prev and prev[-1].endswith(mk)) else None); yield mk_c(ri + 1, prev)
+        if sep is None:
+            try: sep = _detect_csv_sep(text)
+            except csv.Error as exc:
+                if "field larger than field limit" in str(exc): raise
+                return _csv_lines("bad quote", "따옴표가 맞지 않아 줄 그대로 둠", ["csv:unclosed_quote"] if "unexpected end of data" in str(exc) else None)
+        if sep is None:
+            return _csv_lines("separator unknown", "구분 기호를 사람이 정해야 함: intake --sep")
+        has_nl = False
+        try:
+            for row in csv.reader(io.StringIO(text, newline=""), delimiter=sep, strict=True):
+                if any("\n" in v or "\r" in v for v in row):
+                    if sep == "\t": return _csv_lines("bad quote", "따옴표가 맞지 않아 줄 그대로 둠")
+                    has_nl = True
+        except csv.Error as exc:
+            if "field larger than field limit" in str(exc): raise
+            return _csv_lines("bad quote", "따옴표가 맞지 않아 줄 그대로 둠", ["csv:unclosed_quote"] if "unexpected end of data" in str(exc) else None)
+        mk_c = lambda ri, r: (ri, [{"r": ri, "c": ci, "ref": f"{_col(ci)}{ri}", "v": v, "f": v if v.startswith("=") else None, "isf": v.startswith("="), "ism": False, "mr": None, "ish": False} for ci, v in enumerate(r, 1) if v != ""])
+        _csv_it = lambda: (mk_c(ri, row) for ri, row in enumerate(csv.reader(io.StringIO(text, newline=""), delimiter=sep, strict=True), 1))
         _stream_rows(fp, 1, _fit_title(stem, "csv", st["unread"]), _csv_it(), st)
-        rs = (f"read up to row {st['last_row']}" if st["last_row"] else "kept, not read") if st["trunc"] else ("partial (unclosed quote)" if "csv:unclosed_quote" in st["unread"] else ("partial (unread parts)" if st["unread"] else "read"))
+        rs = (f"read up to row {st['last_row']}" if st["last_row"] else "kept, not read") if st["trunc"] else ("partial (multiline cell)" if has_nl else ("partial (unread parts)" if st["unread"] else "read"))
         meta = {"encoding": enc, **({"separator": sep} if sep != "," else {}), **({"unread_parts": st["unread"]} if st["unread"] else {})}
-        if rs != "read": meta.setdefault("reason", "cell or text limit reached" if st["trunc"] else ("unclosed csv quote" if "csv:unclosed_quote" in st["unread"] else "unread parts"))
+        if rs != "read":
+            if st["trunc"]: meta["reason"] = "칸 안에 줄바꿈 있음; 셀 또는 글자 수 상한 도달" if has_nl else "cell or text limit reached"
+            elif has_nl: meta["reason"] = "칸 안에 줄바꿈 있음"
+            else: meta.setdefault("reason", "unread parts")
         done("spreadsheet", rs, meta)
     elif ext == ".txt":
         text, enc, err = _decode_strict(path.read_bytes())

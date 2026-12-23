@@ -1,11 +1,11 @@
-import argparse, json, os, shutil, signal, sys
+import argparse, json, os, shutil, signal, sys, uuid
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from studio.db import PGError, connect
 from studio.look import _STATE_KO, _load_rows_inner, find_orphans, find_text, finding_summary_ko, kind_ko, list_imports, load_look, render_look_html
 from studio.parse import IMAGE_EXTS, fit_seg, mkdir_private, read_file_isolated, release_reader_tmp, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder, write_private_text
-MIGRATION, _LOCK, _SEP_WORDS = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201, {"comma": ",", "semicolon": ";", "tab": "\t"}
+MIGRATION, _LOCK, _SEP_WORDS = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201, {"comma": ",", "semicolon": ";", "tab": "\t", "pipe": "|"}
 _RAW_TABLES = ("import", "not_kept", "file", "sheet", "sheet_col", "cell", "look_file", "look_table", "look_finding", "look_stat")
 _env = lambda k: os.environ.get(k, "").strip() or (_ for _ in ()).throw(SystemExit(f"{k} is required"))
 init_schema = lambda conn: conn.exec_script(MIGRATION.read_text(encoding="utf-8"))
@@ -52,10 +52,11 @@ def _parse_sep_specs(specs: list[str], items: list[tuple[str, Path, os.stat_resu
         with suppress(ValueError): raw_to_sr[path.relative_to(rr).as_posix()] = sr
         raw_to_sr.setdefault(sr, sr)
     for spec in specs:
-        if "=" not in spec: raise ValueError(f"구분 기호 지정 형식이 올바르지 않습니다: {spec} (파일명=comma|semicolon|tab)")
+        if "=" not in spec: raise ValueError(f"구분 기호 지정 형식이 올바르지 않습니다: {spec} (파일명=comma|semicolon|tab|pipe)")
         name, word = spec.rsplit("=", 1)
-        if word not in _SEP_WORDS: raise ValueError(f"구분 기호는 comma, semicolon, tab 중 하나여야 합니다: {spec}")
+        if word not in _SEP_WORDS: raise ValueError(f"구분 기호는 comma, semicolon, tab, pipe 중 하나여야 합니다: {spec}")
         if name not in raw_to_sr: raise ValueError(f"폴더에 없는 파일입니다(--sep): {name}")
+        if Path(name).suffix.lower() != ".csv": raise ValueError(f"CSV 파일이 아닙니다(--sep): {name}")
         out[raw_to_sr[name]] = _SEP_WORDS[word]
     return out
 def _parse_header_spec(spec: str) -> list[int]:
@@ -185,17 +186,42 @@ def cmd_export(a) -> int:
         rows = conn.query("SELECT rel_path,sha256 FROM raw.file WHERE import_id=$1 ORDER BY rel_path", [a.import_id])
         skips = [r[0] for r in conn.query("SELECT rel_path FROM raw.not_kept WHERE import_id=$1 ORDER BY id", [a.import_id]) if r[0]]
     out.mkdir(parents=True, exist_ok=False)
+    exported, missing, damaged = 0, [], []
     for rel, sha in rows:
-        dst = (out / "/".join(fit_seg(seg, seg.encode("utf-8"), 255) for seg in rel.split("/"))).resolve(); dst.relative_to(out); dst.parent.mkdir(parents=True, exist_ok=True)
-        try: dfd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError: raise ValueError(f"대상 파일이 이미 있습니다: {dst}")
-        try: os.fchmod(dfd, 0o600); wf = os.fdopen(dfd, "wb")
-        except BaseException:
-            with suppress(OSError): os.close(dfd)
-            raise
-        with (fdir / sha[:2] / sha).open("rb") as rf, wf: shutil.copyfileobj(rf, wf)
-        if sha256_file(dst) != sha: raise ValueError(f"파일 해시가 맞지 않습니다: {rel}")
-    print(json.dumps({"import_id": a.import_id, "exported_files": len(rows), "skipped_at_intake": skips}, ensure_ascii=False)); return 0
+        src = fdir / sha[:2] / sha
+        if not src.is_file():
+            missing.append(rel); continue
+        dst = (out / "/".join(fit_seg(seg, seg.encode("utf-8"), 255) for seg in rel.split("/"))).resolve(); dst.relative_to(out)
+        if dst.exists() or dst.is_symlink(): raise ValueError(f"대상 파일이 이미 있습니다: {dst}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.parent / f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        try:
+            try: dfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError: raise ValueError(f"대상 파일이 이미 있습니다: {tmp}")
+            try: os.fchmod(dfd, 0o600); wf = os.fdopen(dfd, "wb")
+            except BaseException:
+                with suppress(OSError): os.close(dfd)
+                raise
+            try:
+                with src.open("rb") as rf, wf: shutil.copyfileobj(rf, wf)
+            except FileNotFoundError:
+                missing.append(rel); continue
+            if sha256_file(tmp) != sha:
+                damaged.append(rel); continue
+            try: os.link(tmp, dst)
+            except FileExistsError: raise ValueError(f"대상 파일이 이미 있습니다: {dst}")
+            except OSError:
+                if dst.exists() or dst.is_symlink(): raise ValueError(f"대상 파일이 이미 있습니다: {dst}")
+                os.replace(tmp, dst)
+            exported += 1
+        finally:
+            tmp.unlink(missing_ok=True)
+            if not dst.exists() and dst.parent != out:
+                with suppress(OSError): dst.parent.rmdir()
+    if missing: print(f"내보내려던 원본 파일 {len(missing)}개를 찾지 못했습니다: {', '.join(missing[:5])}" + (f" 외 {len(missing) - 5}개" if len(missing) > 5 else ""), file=sys.stderr)
+    if damaged: print(f"원본 파일 {len(damaged)}개가 손상되어 내보내지 않았습니다: {', '.join(damaged[:5])}" + (f" 외 {len(damaged) - 5}개" if len(damaged) > 5 else ""), file=sys.stderr)
+    print(json.dumps({"import_id": a.import_id, "exported_files": exported, "skipped_at_intake": skips, "missing_files": missing, "damaged_files": damaged}, ensure_ascii=False))
+    return 1 if (missing or damaged) else 0
 def _make_serve_server(host: str, port: int, import_id: str, fdir: Path | None) -> ThreadingHTTPServer:
     class _Srv(ThreadingHTTPServer):
         daemon_threads, allow_reuse_address = True, True
@@ -260,6 +286,9 @@ def main(argv: list[str] | None = None) -> int:
                     rep = conn.one("SELECT raw.abort_import($1::uuid)", [a.import_id])[0]; rep["deleted_blobs"] = 0; print(json.dumps(rep, ensure_ascii=False))
             return 0
         return {"intake": cmd_intake, "header": cmd_header, "look": cmd_look, "destroy": cmd_destroy, "export": cmd_export, "serve": cmd_serve}[a.cmd](a)
+    except KeyboardInterrupt:
+        print("작업을 중단했습니다", file=sys.stderr)
+        return 130
     except (PGError, OSError, ValueError) as exc:
         label = " / ".join(x for x in (getattr(a, "file", ""), getattr(a, "sheet", "")) if x) or getattr(a, "folder", "")
         print(_error_ko(exc, getattr(a, "import_id", ""), label), file=sys.stderr)
