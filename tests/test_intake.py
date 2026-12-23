@@ -919,4 +919,41 @@ class StudioIntakeTests(unittest.TestCase):
             lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
             self.assertEqual(len(lines), 1, (argv, r.stderr))
             self.assertRegex(lines[0], r"[가-힣]", (argv, lines))
+
+    def test_22_vacuum_lock_timeout_destroy_and_purge_orphans(self):
+        import io
+        from contextlib import redirect_stderr
+        d = self.tmp / "vac_lock"; d.mkdir()
+        (d / "a.csv").write_text("이름,값\n박다솜,100\n", encoding="utf-8")
+        rc, out = self._run("intake", str(d), "--json")
+        self.assertEqual(rc, 0)
+        imp_id = json.loads(out)["import_id"]
+        err_d = io.StringIO()
+        try:
+            with connect(self.db_url) as lock_c, lock_c.tx():
+                lock_c.execute("LOCK TABLE raw.cell IN SHARE UPDATE EXCLUSIVE MODE")
+                t0 = time.monotonic()
+                with redirect_stderr(err_d):
+                    rc_d, out_d = self._run("destroy", imp_id)
+                elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 15.0)
+            self.assertEqual(rc_d, 0)
+            rep_d = json.loads(out_d)
+            self.assertEqual(rep_d["not_vacuumed"], ["raw.cell"])
+            err_lines = [ln for ln in err_d.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(err_lines), 1)
+            self.assertIn("raw.cell", err_lines[0])
+            self.assertRegex(err_lines[0], r"[가-힣]")
+            with connect(self.db_url) as c:
+                self.assertEqual(c.one("SELECT count(*) FROM raw.import WHERE id=$1", [imp_id])[0], 0)
+                self.assertEqual(c.one("SELECT count(*) FROM raw.cell WHERE import_id=$1", [imp_id])[0], 0)
+            imp_id = None
+            err_p = io.StringIO()
+            with redirect_stderr(err_p):
+                rc_p, out_p = self._run("purge-orphans", "--yes")
+            self.assertEqual(rc_p, 0)
+            self.assertEqual(json.loads(out_p)["not_vacuumed"], [])
+            self.assertEqual(err_p.getvalue().strip(), "")
+        finally:
+            if imp_id: self._run("destroy", imp_id)
 if __name__ == "__main__": unittest.main()

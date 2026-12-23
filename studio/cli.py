@@ -1,4 +1,4 @@
-import argparse, json, os, shutil, signal
+import argparse, json, os, shutil, signal, sys
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,9 +17,13 @@ def _pg_not_found(exc: PGError, imp_id: str, label: str = ""):
     if exc.code == "22P02" or (exc.code == "P0002" and "import_not_found" in exc.message): raise SystemExit(f"가져오기 기록을 찾을 수 없습니다: {imp_id}")
     if exc.code == "P0002" and "sheet_not_found" in exc.message: raise SystemExit(f"시트를 찾을 수 없습니다: {label or imp_id}")
     raise exc
-def _vacuum_raw(conn) -> None:
+def _vacuum_raw(conn) -> list[str]:
+    conn.execute("SET lock_timeout = '3s'")
+    skipped: list[str] = []
     for t in _RAW_TABLES:
-        with suppress(PGError): conn.execute(f"VACUUM raw.{t}")
+        try: conn.execute(f"VACUUM raw.{t}")
+        except PGError: skipped.append(f"raw.{t}")
+    return skipped
 def _parse_header_spec(spec: str) -> list[int]:
     if (s := (spec or "").strip()).lower() in ("none", "없음"): return []
     rows: set[int] = set()
@@ -121,8 +125,9 @@ def cmd_destroy(a) -> int:
                 with suppress(OSError): p.parent.rmdir()
         finally:
             with suppress(Exception): conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
-        _vacuum_raw(conn)
-    rep["removed_sha256s"], rep["removed_blobs"] = removed, len(removed); print(json.dumps(rep, ensure_ascii=False)); return 0
+        not_vac = _vacuum_raw(conn)
+    if not_vac: print(f"지운 값의 흔적이 표에 남아 있을 수 있습니다. 잠시 뒤 'studio purge-orphans --yes'를 다시 실행하세요: {', '.join(not_vac)}", file=sys.stderr)
+    rep["removed_sha256s"], rep["removed_blobs"], rep["not_vacuumed"] = removed, len(removed), not_vac; print(json.dumps(rep, ensure_ascii=False)); return 0
 def cmd_purge_orphans(a) -> int:
     fdir = Path(_env("STUDIO_FILES"))
     if not a.yes:
@@ -143,8 +148,9 @@ def cmd_purge_orphans(a) -> int:
                         with suppress(OSError): p.parent.rmdir()
         finally:
             with suppress(Exception): conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
-        _vacuum_raw(conn)
-    print(json.dumps({"dry_run": False, "removed_sha256s": rem_s, "removed_temp_files": rem_t, "removed_count": len(rem_s) + len(rem_t)}, ensure_ascii=False)); return 0
+        not_vac = _vacuum_raw(conn)
+    if not_vac: print(f"지운 값의 흔적이 표에 남아 있을 수 있습니다. 잠시 뒤 'studio purge-orphans --yes'를 다시 실행하세요: {', '.join(not_vac)}", file=sys.stderr)
+    print(json.dumps({"dry_run": False, "removed_sha256s": rem_s, "removed_temp_files": rem_t, "removed_count": len(rem_s) + len(rem_t), "not_vacuumed": not_vac}, ensure_ascii=False)); return 0
 def cmd_export(a) -> int:
     fdir, out = Path(_env("STUDIO_FILES")), Path(a.dest).resolve()
     if out.exists() and any(out.iterdir()): raise SystemExit(f"destination not empty: {out}")

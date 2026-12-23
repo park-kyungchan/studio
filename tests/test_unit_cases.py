@@ -788,6 +788,95 @@ class StudioUnitCaseTests(unittest.TestCase):
                 climod.main(["export", "00000000-0000-0000-0000-000000000000", str(dest)])
         self.assertFalse(dest.exists())
 
+    def test_case12_vacuum_lock_timeout_not_vacuumed_and_stderr(self):
+        class _LockConn:
+            def __init__(self, fail_tables: set[str]):
+                self.fail_tables = fail_tables
+                self.in_tx = False
+                self.sqls: list[str] = []
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            @contextmanager
+            def tx(self):
+                self.in_tx = True
+                try: yield self
+                finally: self.in_tx = False
+            def execute(self, sql, params=None):
+                self.sqls.append(sql)
+                if sql.startswith("SET lock_timeout") or sql.startswith("VACUUM "):
+                    assert not self.in_tx, f"{sql} must run outside a transaction"
+                if sql.startswith("VACUUM "):
+                    tbl = sql.split()[1]
+                    if tbl in self.fail_tables:
+                        raise dbmod.PGError("55P03", "canceling statement due to lock timeout")
+            def one(self, sql, params=None):
+                if "raw.orphan_blobs" in sql:
+                    return ([],)
+                return ({"import_id": params[0], "unreferenced_sha256s": []},)
+
+        env = {"STUDIO_FILES": str(self.tmp), "DATABASE_URL": "postgres://x/y"}
+        with mock.patch.dict(os.environ, env):
+            # 1) _vacuum_raw sets 3s lock_timeout first, continues past failures, returns full table names
+            c_raw = _LockConn({"raw.cell", "raw.look_stat"})
+            with mock.patch.object(climod, "connect", return_value=c_raw):
+                skipped = climod._vacuum_raw(c_raw)
+            self.assertEqual(skipped, ["raw.cell", "raw.look_stat"])
+            self.assertEqual(c_raw.sqls[0], "SET lock_timeout = '3s'")
+            self.assertEqual(c_raw.sqls[1:], [f"VACUUM raw.{t}" for t in climod._RAW_TABLES])
+
+            # 2) destroy with raw.cell locked: exit 0, not_vacuumed=["raw.cell"], one Korean stderr line
+            c_d = _LockConn({"raw.cell"})
+            out_d, err_d = io.StringIO(), io.StringIO()
+            with mock.patch.object(climod, "connect", return_value=c_d), \
+                 mock.patch("sys.stdout", out_d), mock.patch("sys.stderr", err_d):
+                rc_d = climod.main(["destroy", "00000000-0000-0000-0000-000000000001"])
+            self.assertEqual(rc_d, 0)
+            self.assertEqual(json.loads(out_d.getvalue())["not_vacuumed"], ["raw.cell"])
+            lines_d = [ln for ln in err_d.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines_d), 1)
+            self.assertIn("raw.cell", lines_d[0])
+            self.assertIn("purge-orphans --yes", lines_d[0])
+            self.assertRegex(lines_d[0], r"[가-힣]")
+            self.assertIn("SET lock_timeout = '3s'", c_d.sqls)
+
+            # 3) destroy with no lock: exit 0, not_vacuumed=[], empty stderr
+            c_d_ok = _LockConn(set())
+            out_d_ok, err_d_ok = io.StringIO(), io.StringIO()
+            with mock.patch.object(climod, "connect", return_value=c_d_ok), \
+                 mock.patch("sys.stdout", out_d_ok), mock.patch("sys.stderr", err_d_ok):
+                rc_d_ok = climod.main(["destroy", "00000000-0000-0000-0000-000000000001"])
+            self.assertEqual(rc_d_ok, 0)
+            self.assertEqual(json.loads(out_d_ok.getvalue())["not_vacuumed"], [])
+            self.assertEqual(err_d_ok.getvalue().strip(), "")
+
+            # 4) purge-orphans --yes with NO orphans and raw.cell locked: still vacuums, exit 0, warns
+            c_p = _LockConn({"raw.cell"})
+            out_p, err_p = io.StringIO(), io.StringIO()
+            with mock.patch.object(climod, "connect", return_value=c_p), \
+                 mock.patch("sys.stdout", out_p), mock.patch("sys.stderr", err_p):
+                rc_p = climod.main(["purge-orphans", "--yes"])
+            self.assertEqual(rc_p, 0)
+            rep_p = json.loads(out_p.getvalue())
+            self.assertEqual(rep_p["removed_count"], 0)
+            self.assertEqual(rep_p["not_vacuumed"], ["raw.cell"])
+            lines_p = [ln for ln in err_p.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines_p), 1)
+            self.assertIn("raw.cell", lines_p[0])
+            self.assertIn("purge-orphans --yes", lines_p[0])
+            self.assertRegex(lines_p[0], r"[가-힣]")
+            self.assertIn("SET lock_timeout = '3s'", c_p.sqls)
+
+            # 5) purge-orphans --yes with NO orphans and no lock: still vacuums, not_vacuumed=[], empty stderr
+            c_p_ok = _LockConn(set())
+            out_p_ok, err_p_ok = io.StringIO(), io.StringIO()
+            with mock.patch.object(climod, "connect", return_value=c_p_ok), \
+                 mock.patch("sys.stdout", out_p_ok), mock.patch("sys.stderr", err_p_ok):
+                rc_p_ok = climod.main(["purge-orphans", "--yes"])
+            self.assertEqual(rc_p_ok, 0)
+            self.assertEqual(json.loads(out_p_ok.getvalue())["not_vacuumed"], [])
+            self.assertEqual(err_p_ok.getvalue().strip(), "")
+            self.assertIn("VACUUM raw.cell", c_p_ok.sqls)
+
 
 if __name__ == "__main__":
     unittest.main()
