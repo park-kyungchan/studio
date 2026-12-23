@@ -3,7 +3,7 @@ from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from studio.db import PGError, connect
-from studio.look import _load_rows_inner, find_orphans, find_text, finding_summary_ko, is_locked_file, kind_ko, load_look, render_look_html
+from studio.look import _STATE_KO, _load_rows_inner, find_orphans, find_text, finding_summary_ko, is_locked_file, kind_ko, list_imports, load_look, render_look_html
 from studio.parse import IMAGE_EXTS, fit_seg, mkdir_private, read_file_isolated, release_reader_tmp, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder, write_private_text
 MIGRATION, _LOCK = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201
 _RAW_TABLES = ("import", "file", "sheet", "sheet_col", "cell", "look_file", "look_table", "look_finding", "look_stat")
@@ -18,8 +18,14 @@ def _error_ko(exc: Exception, imp_id: str = "", label: str = "") -> str:
     if isinstance(exc, PGError):
         if exc.code == "22P02" or (exc.code == "P0002" and "import_not_found" in exc.message): return clean(f"가져오기 기록을 찾을 수 없습니다: {imp_id}")
         if exc.code == "P0002" and "import_not_open" in exc.message: return clean(f"이미 확정되었거나 취소된 가져오기 기록입니다: {imp_id}")
-        if exc.code == "P0002" and "sheet_not_found" in exc.message: return clean(f"시트를 찾을 수 없습니다: {label or imp_id}")
-        if exc.code == "P0002" and "file_not_found" in exc.message: return clean(f"파일을 찾을 수 없습니다: {label or imp_id}")
+        if exc.code == "P0002" and exc.message == "sheet_not_found": return clean(f"시트를 찾을 수 없습니다: {label or imp_id}")
+        if exc.code == "P0002" and exc.message == "file_not_found": return clean(f"파일을 찾을 수 없습니다: {label or imp_id}")
+        if exc.code == "P0002" and exc.message.startswith("ambiguous_file:"):
+            parts = exc.message.split(":", 2); n = parts[1]; nums = f"({', '.join(parts[2].split(','))})" if len(parts) > 2 and parts[2] else ""
+            return clean(f"표기는 다르지만 같은 이름의 파일이 {n}개 있습니다{nums}. 파일 번호(#번호)로 지정해 주세요: {label or imp_id}")
+        if exc.code == "P0002" and exc.message.startswith("ambiguous_sheet:"):
+            n = exc.message.split(":", 1)[1]
+            return clean(f"표기는 다르지만 같은 이름의 시트가 {n}개 있습니다. 정확한 이름으로 지정해 주세요: {label or imp_id}")
         if exc.code == "P0002" and "row_not_found:" in exc.message: return clean(f"시트에 없는 줄입니다: {exc.message.split('row_not_found:', 1)[1]}")
         if exc.code[:2] == "08": return "데이터베이스 연결이 끊겼습니다"
         return clean(f"데이터베이스 오류({exc.code}): {exc.message.splitlines()[0] if exc.message else ''}")
@@ -198,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     x = s.add_parser("find"); x.add_argument("import_id"); x.add_argument("text"); x.add_argument("--limit", type=int, default=500)
     x = s.add_parser("rows"); x.add_argument("import_id"); x.add_argument("file"); x.add_argument("sheet", nargs="?"); x.add_argument("--from", dest="from_row", type=int); x.add_argument("--to", dest="to_row", type=int)
     for n in ("confirm", "abort", "destroy"): s.add_parser(n).add_argument("import_id")
-    x = s.add_parser("export"); x.add_argument("import_id"); x.add_argument("dest"); s.add_parser("orphans").add_argument("--json", action="store_true")
+    x = s.add_parser("export"); x.add_argument("import_id"); x.add_argument("dest"); s.add_parser("list").add_argument("--json", action="store_true"); s.add_parser("orphans").add_argument("--json", action="store_true")
     x = s.add_parser("purge-orphans"); x.add_argument("--yes", action="store_true"); x.add_argument("--json", action="store_true")
     x = s.add_parser("serve"); x.add_argument("import_id"); x.add_argument("--host", default="127.0.0.1"); x.add_argument("--port", type=int, default=8080); a = p.parse_args(argv)
     sigs = [(sig, signal.getsignal(sig)) for sig, code in ((signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 129)) if sig is not None]
@@ -207,9 +213,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "init":
             with connect(_env("DATABASE_URL")) as conn: init_schema(conn); print(json.dumps({"schema": "raw", "status": "ok"})); return 0
-        if a.cmd in ("orphans", "find", "rows", "confirm", "abort"):
-            with _tx("studio_look_reader" if a.cmd == "orphans" else "studio_raw_reader" if a.cmd in ("find", "rows") else "studio_intake_writer") as conn:
-                if a.cmd == "orphans": orph = find_orphans(conn, Path(_env("STUDIO_FILES"))); print(json.dumps(orph, ensure_ascii=False) if a.json else "\n".join([f"orphans={orph['count']}", *orph["sha256s"], *orph["temp_files"]]))
+        if a.cmd in ("list", "orphans", "find", "rows", "confirm", "abort"):
+            with _tx("studio_look_reader" if a.cmd in ("list", "orphans") else "studio_raw_reader" if a.cmd in ("find", "rows") else "studio_intake_writer") as conn:
+                if a.cmd == "list":
+                    items = list_imports(conn)
+                    print(json.dumps(items, ensure_ascii=False) if a.json else ("\n".join(f"{it['id']}  {it['imported_at']}  {_STATE_KO.get(it['state'], it['state'])}  {it['file_count']}개  {it['source']}" for it in items) if items else "가져오기 기록이 없습니다"))
+                elif a.cmd == "orphans": orph = find_orphans(conn, Path(_env("STUDIO_FILES"))); print(json.dumps(orph, ensure_ascii=False) if a.json else "\n".join([f"orphans={orph['count']}", *orph["sha256s"], *orph["temp_files"]]))
                 elif a.cmd == "find":
                     rep = find_text(conn, a.import_id, a.text, a.limit)
                     if rep["shown"] < rep["matched"]: print(f"전체 {rep['matched']}건 중 {rep['shown']}건만 표시", file=sys.stderr)

@@ -1,8 +1,10 @@
-import csv, ctypes, datetime, fcntl, hashlib, io, itertools, json, math, os, re, resource, shutil, signal, stat, struct, subprocess, sys, tempfile, time, uuid, zipfile, zlib
+import csv, ctypes, datetime, fcntl, hashlib, io, itertools, json, math, os, re, resource, shutil, signal, stat, struct, subprocess, sys, tempfile, time, uuid, xml.etree.ElementTree as ET, zipfile, zlib
 from contextlib import suppress
 from pathlib import Path
 ARCHIVE_EXTS, MACRO_EXTS = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar"}, {".xlsm", ".docm", ".pptm", ".xlsb"}
 IMAGE_EXTS, MAX_XLSX_BYTES, READER_TMP_DIR = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic"}, 50 * 1024 * 1024, ".reader_tmp"
+_KO_DATE_FMT_IDS = (27, 28, 29, 30, 31, 36, 50, 51, 52, 53, 54, 55, 56, 57, 58)
+_KO_TIME_FMT_IDS = (32, 33, 34, 35)
 _emit, _col = lambda fp, obj: (fp.write(json.dumps(obj, ensure_ascii=False) + "\n"), fp.flush()), lambda c: "" if c <= 0 else _col((c - 1) // 26) + chr(65 + (c - 1) % 26)
 _formula_str = lambda v: None if v is None else (safe_text((s if s.startswith("=") else "=" + s)) if (s := v if isinstance(v, str) else v.text if (isinstance(getattr(v, "text", None), str) and v.text) else f"=TABLE({getattr(v, 'r1', None) or ''},{getattr(v, 'r2', None) or ''})" if type(v).__name__ == "DataTableFormula" else f"=[{type(v).__name__}]") else None)
 _LOCK_FDS: dict[str, int] = {}
@@ -141,16 +143,68 @@ def _stream_rows(fp, idx: int, name: str, row_iter, st: dict, hidden: bool = Fal
         _emit(fp, {"t": "row", "idx": idx, "r": rn, "cells": cs}); st["last_row"] = rn
     if not emitted: _emit(fp, {"t": "sheet", "idx": idx, "name": name, "hdr": 0, "cols": [], "hidden": hidden}); st["sheets"] += 1
     _emit(fp, {"t": "sheet_done", "idx": idx})
+def _defined_numfmt_ids(path: Path) -> set[int]:
+    try:
+        with zipfile.ZipFile(path, "r") as z: raw = z.read("xl/styles.xml")
+        root = ET.fromstring(raw)
+    except (KeyError, zipfile.BadZipFile, ET.ParseError, OSError): return set()
+    out: set[int] = set()
+    for el in root:
+        if el.tag.rsplit("}", 1)[-1] == "numFmts":
+            for nf in el:
+                if nf.tag.rsplit("}", 1)[-1] == "numFmt" and (nid := nf.get("numFmtId")) is not None:
+                    with suppress(ValueError): out.add(int(nid))
+    return out
+def _detect_csv_sep(text: str) -> str:
+    has_nonempty = False; all_tab = all_semi = all_comma = True; in_q = False; lt = ls = lc = False; row_has_text = False
+    for line in text.splitlines():
+        if not in_q:
+            if not line.strip(): continue
+            lt = ls = lc = False; row_has_text = True
+        i, n = 0, len(line)
+        while i < n:
+            ch = line[i]
+            if in_q:
+                if ch == '"':
+                    if i + 1 < n and line[i + 1] == '"': i += 1
+                    else: in_q = False
+            elif ch == '"': in_q = True
+            elif ch == "\t": lt = True
+            elif ch == ";": ls = True
+            elif ch == ",": lc = True
+            i += 1
+        if not in_q and row_has_text:
+            has_nonempty = True
+            if not lt: all_tab = False
+            if not ls: all_semi = False
+            if not lc: all_comma = False
+            row_has_text = False
+    if in_q and row_has_text:
+        has_nonempty = True
+        if not lt: all_tab = False
+        if not ls: all_semi = False
+        if not lc: all_comma = False
+    if not has_nonempty: return ","
+    if all_tab: return "\t"
+    if all_semi and not all_comma: return ";"
+    return ","
 def _child_parse(path: Path, ext: str, stem: str, fp):
     st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "sheets": 0, "trunc_sheet": "", "unread": [], "bad_coord": False}
-    mt = max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "100000")))
+    mt = max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "5000000")))
     done = lambda kind, rs, meta=None, **kw: _emit(fp, {"t": "done", "kind": kind, "read_status": rs, "meta": meta or {}, **kw})
     if ext == ".xlsx":
         err, zu = _check_xlsx_zip(path)
         if err: return done("spreadsheet", "kept, not read", {"reason": err})
-        try: import openpyxl, openpyxl.reader.excel as _oxe, openpyxl.worksheet._reader as _oxr, openpyxl.worksheet.worksheet as _oxw  # type: ignore
+        try: import openpyxl, openpyxl.reader.excel as _oxe, openpyxl.styles.numbers as _oxn, openpyxl.worksheet._reader as _oxr, openpyxl.worksheet.worksheet as _oxw  # type: ignore
         except ImportError: return done("spreadsheet", "kept, not read", {"reason": "openpyxl not installed"})
-        orig_fe, orig_cmr, wb_f, wb_v = _oxr.from_excel, _oxw.Worksheet._clean_merge_range, None, None
+        orig_fe, orig_cmr, wb_f, wb_v, added_fmts = _oxr.from_excel, _oxw.Worksheet._clean_merge_range, None, None, []
+        defined_fmts = _defined_numfmt_ids(path)
+        for nid in _KO_DATE_FMT_IDS:
+            if nid not in defined_fmts and nid not in _oxn.BUILTIN_FORMATS:
+                _oxn.BUILTIN_FORMATS[nid] = _oxn.BUILTIN_FORMATS[14]; added_fmts.append(nid)
+        for nid in _KO_TIME_FMT_IDS:
+            if nid not in defined_fmts and nid not in _oxn.BUILTIN_FORMATS:
+                _oxn.BUILTIN_FORMATS[nid] = _oxn.BUILTIN_FORMATS[21]; added_fmts.append(nid)
         def _safe_fe(v, ep=_oxr.WINDOWS_EPOCH, timedelta=False):
             try: return v if (v is None or (not timedelta and isinstance(v, (int, float)) and (v <= 0 or not math.isfinite(v)))) else orig_fe(v, ep, timedelta=timedelta)
             except (OverflowError, ValueError): return v
@@ -194,20 +248,23 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
                 meta = {"unread_parts": unread} if unread else {}
                 if rs != "read": meta.setdefault("reason", "cell or text limit reached" if st["trunc"] else ("no worksheets" if not wb_f.worksheets else "unread workbook elements"))
                 done("spreadsheet", rs, meta)
-        finally: (wb_f.close() if wb_f else None); (wb_v.close() if wb_v else None); _oxr.from_excel, _oxw.Worksheet._clean_merge_range = orig_fe, orig_cmr
+        finally:
+            (wb_f.close() if wb_f else None); (wb_v.close() if wb_v else None); _oxr.from_excel, _oxw.Worksheet._clean_merge_range = orig_fe, orig_cmr
+            for _k in added_fmts: _oxn.BUILTIN_FORMATS.pop(_k, None)
     elif ext == ".csv":
         text, enc, err = _decode_strict(path.read_bytes())
         if err or text is None: return done("spreadsheet", "kept, not read", {"reason": err})
+        sep = _detect_csv_sep(text)
         mk = f"__STUDIO_EOF_{uuid.uuid4().hex}__\n"; mk_c = lambda ri, r: (ri, [{"r": ri, "c": ci, "ref": f"{_col(ci)}{ri}", "v": v, "f": v if v.startswith("=") else None, "isf": v.startswith("="), "ism": False, "mr": None, "ish": False} for ci, v in enumerate(r, 1) if v != ""])
         def _csv_it():
             prev, ri = None, 0
-            for row in csv.reader(itertools.chain(io.StringIO(text, newline=""), (mk,))):
+            for row in csv.reader(itertools.chain(io.StringIO(text, newline=""), (mk,)), delimiter=sep):
                 if prev is not None: ri += 1; yield mk_c(ri, prev)
                 prev = row
             if prev is not None and prev != [mk[:-1]]: st["unread"].append("csv:unclosed_quote"); (prev.__setitem__(-1, prev[-1][:-len(mk)]) if (prev and prev[-1].endswith(mk)) else None); yield mk_c(ri + 1, prev)
         _stream_rows(fp, 1, _fit_title(stem, "csv", st["unread"]), _csv_it(), st)
         rs = (f"read up to row {st['last_row']}" if st["last_row"] else "kept, not read") if st["trunc"] else ("partial (unclosed quote)" if "csv:unclosed_quote" in st["unread"] else ("partial (unread parts)" if st["unread"] else "read"))
-        meta = {"encoding": enc, **({"unread_parts": st["unread"]} if st["unread"] else {})}
+        meta = {"encoding": enc, **({"separator": sep} if sep != "," else {}), **({"unread_parts": st["unread"]} if st["unread"] else {})}
         if rs != "read": meta.setdefault("reason", "cell or text limit reached" if st["trunc"] else ("unclosed csv quote" if "csv:unclosed_quote" in st["unread"] else "unread parts"))
         done("spreadsheet", rs, meta)
     elif ext == ".txt":

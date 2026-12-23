@@ -96,23 +96,16 @@ class _RowStubConn:
         import unicodedata
         if "FROM raw.import" in sql:
             return (1,) if (params and params[0] in self.imports) else None
+        if "FROM raw.file" in sql and "ORDER BY rel_path OFFSET" in sql:
+            all_f = self._all_files()
+            off = params[1]
+            if 0 <= off < len(all_f):
+                return all_f[off]
+            return None
         if "FROM raw.file" in sql and "normalize(" in sql:
             target = unicodedata.normalize("NFC", params[1])
-            for fid, (rel, kind, ext) in enumerate(self.texts, 1):
-                if unicodedata.normalize("NFC", rel) == target:
-                    rs, rsn = self._file_meta(rel)
-                    return (fid, rel, kind, rs, rsn, ext)
-            seen = {}
-            for s in self.sheets:
-                seen.setdefault(s["file"], len(seen) + len(self.texts) + 1)
-            for rel, fid in seen.items():
-                if unicodedata.normalize("NFC", rel) == target:
-                    rs, rsn = self._file_meta(rel)
-                    return (fid, rel, "spreadsheet", rs, rsn, None)
-            for idx, f in enumerate(self.files or [], 1):
-                if unicodedata.normalize("NFC", f["rel_path"]) == target:
-                    return (1000 + idx, f["rel_path"], f.get("kind", "other"), f.get("read_status", "read"), f.get("read_reason"), None)
-            return None
+            matches = [f for f in self._all_files() if unicodedata.normalize("NFC", f[1]) == target]
+            return matches[0] if matches else None
         if "FROM raw.sheet" in sql and "normalize(" in sql:
             target_sh = unicodedata.normalize("NFC", params[2])
             for idx, s in enumerate(self.sheets, 1):
@@ -121,7 +114,46 @@ class _RowStubConn:
             return None
         return None
 
+    def _all_files(self):
+        items = {}
+        for fid, (rel, kind, ext) in enumerate(self.texts, 1):
+            rs, rsn = self._file_meta(rel)
+            items[rel] = (fid, rel, kind, rs, rsn, None, ext)
+        nxt = len(self.texts) + 1
+        for s in self.sheets:
+            if s["file"] not in items:
+                rs, rsn = self._file_meta(s["file"])
+                items[s["file"]] = (nxt, s["file"], "spreadsheet", rs, rsn, s.get("separator"), None)
+                nxt += 1
+        for idx, f in enumerate(self.files or [], 1):
+            rel = f["rel_path"]
+            if rel not in items:
+                items[rel] = (1000 + idx, rel, f.get("kind", "other"), f.get("read_status", "read"), f.get("read_reason"), f.get("separator"), None)
+            else:
+                old = items[rel]
+                items[rel] = (old[0], old[1], old[2], f.get("read_status", old[3]), f.get("read_reason", old[4]), f.get("separator", old[5]), old[6])
+        return [items[k] for k in sorted(items)]
+
     def query(self, sql: str, params=None):
+        import unicodedata
+        if "FROM raw.v_look_imports" in sql:
+            return getattr(self, "import_rows", [])
+        if "FROM raw.file" in sql and "rel_path=$2" in sql:
+            return [f for f in self._all_files() if f[1] == params[1]]
+        if "FROM raw.file" in sql and "normalize(rel_path,NFC)=normalize($2,NFC)" in sql:
+            target = unicodedata.normalize("NFC", params[1])
+            return [f for f in self._all_files() if unicodedata.normalize("NFC", f[1]) == target]
+        if "SELECT rel_path FROM raw.file" in sql and "ORDER BY rel_path" in sql:
+            return [(f[1],) for f in self._all_files()]
+        if "FROM raw.sheet" in sql and "sheet_name=$3" in sql:
+            fid = params[1]
+            fname = next((f[1] for f in self._all_files() if f[0] == fid), None)
+            return [(idx, s["sheet"], s.get("decided", False), s.get("header_rows")) for idx, s in enumerate(self.sheets, 1) if s["file"] == fname and s["sheet"] == params[2]]
+        if "FROM raw.sheet" in sql and "normalize(sheet_name,NFC)=normalize($3,NFC)" in sql:
+            fid = params[1]
+            fname = next((f[1] for f in self._all_files() if f[0] == fid), None)
+            target_sh = unicodedata.normalize("NFC", params[2])
+            return [(idx, s["sheet"], s.get("decided", False), s.get("header_rows")) for idx, s in enumerate(self.sheets, 1) if s["file"] == fname and unicodedata.normalize("NFC", s["sheet"]) == target_sh]
         if "FROM raw.cell" in sql:
             inc = "jsonb_agg(x.v)" in sql
             rows = []
@@ -133,7 +165,9 @@ class _RowStubConn:
                     rows.extend(self._sheet_rows(s, inc))
             return rows
         if "FROM raw.sheet" in sql and "ORDER BY sheet_index" in sql:
-            return [(idx, s["sheet"], s.get("decided", False), s.get("header_rows")) for idx, s in enumerate(self.sheets, 1)]
+            fid = params[1] if params and len(params) >= 2 else None
+            fname = next((f[1] for f in self._all_files() if f[0] == fid), None) if fid is not None else None
+            return [(idx, s["sheet"], s.get("decided", False), s.get("header_rows")) for idx, s in enumerate(self.sheets, 1) if fname is None or s["file"] == fname]
         if "FROM raw.file" in sql and "read_status<>'read'" in sql:
             items = []
             seen = set()
@@ -1167,8 +1201,8 @@ class StudioUnitCaseTests(unittest.TestCase):
         self.assertEqual([h["row"] for h in lookmod.find_text(conn, "1", "=300+0")["hits"]], [2])
         # not_fully_read includes partial and kept-not-read files, excludes read files
         self.assertEqual(res_col["not_fully_read"], [
-            {"file": "clip.mp4", "status": "보관(읽지 않음): 지원하지 않는 파일 형식"},
-            {"file": "cut.csv", "status": "일부만 읽음(250행까지): 셀 또는 글자 수 상한 도달"},
+            {"file_num": 1, "file": "clip.mp4", "status": "보관(읽지 않음): 지원하지 않는 파일 형식"},
+            {"file_num": 2, "file": "cut.csv", "status": "일부만 읽음(250행까지): 셀 또는 글자 수 상한 도달"},
         ])
 
         @contextmanager
@@ -1229,6 +1263,279 @@ class StudioUnitCaseTests(unittest.TestCase):
                 self.assertEqual(json.loads(bo.getvalue())["shown"], exp_shown, args)
                 self.assertEqual(be.getvalue().strip(), exp_err, args)
 
+    def test_case15_ko_builtin_dates_default_text_limit_and_readme(self):
+        import types, zipfile
+        # Exact Korean built-in id sets
+        self.assertEqual(set(parsemod._KO_DATE_FMT_IDS), {27, 28, 29, 30, 31, 36, *range(50, 59)})
+        self.assertEqual(set(parsemod._KO_TIME_FMT_IDS), {32, 33, 34, 35})
 
-if __name__ == "__main__":
-    unittest.main()
+        # _defined_numfmt_ids reads custom/overridden numFmtIds from styles.xml
+        p_def = self.tmp / "styles_def.xlsx"
+        with zipfile.ZipFile(p_def, "w") as z:
+            z.writestr(
+                "xl/styles.xml",
+                '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<numFmts count="2"><numFmt numFmtId="30" formatCode="0"/><numFmt numFmtId="164" formatCode="0.00"/></numFmts>'
+                '</styleSheet>',
+            )
+        self.assertEqual(parsemod._defined_numfmt_ids(p_def), {30, 164})
+
+        p_no_ns = self.tmp / "styles_nons.xlsx"
+        with zipfile.ZipFile(p_no_ns, "w") as z:
+            z.writestr("xl/styles.xml", '<styleSheet><numFmts><numFmt numFmtId="32" formatCode="0"/></numFmts></styleSheet>')
+        self.assertEqual(parsemod._defined_numfmt_ids(p_no_ns), {32})
+
+        p_missing = self.tmp / "no_styles.xlsx"
+        with zipfile.ZipFile(p_missing, "w") as z:
+            z.writestr("xl/workbook.xml", "<workbook/>")
+        self.assertEqual(parsemod._defined_numfmt_ids(p_missing), set())
+
+        # Temporary patch of BUILTIN_FORMATS leaves workbook-defined ids untouched and restores after
+        builtin = {0: "General", 14: "mm-dd-yy", 21: "h:mm:ss"}
+        seen = {}
+        fake_num = types.SimpleNamespace(BUILTIN_FORMATS=builtin)
+        fake_ws_mod = types.SimpleNamespace(Worksheet=type("WS", (), {"_clean_merge_range": lambda ws, mcr: None}))
+        fake_rd_mod = types.SimpleNamespace(from_excel=lambda v, ep=None, timedelta=False: v, WINDOWS_EPOCH=None)
+        class _FakeER:
+            def __init__(self, f, read_only=False, data_only=False): pass
+            def read(self):
+                seen.update(builtin)
+                raise RuntimeError("stop after read")
+        fake_ex_mod = types.SimpleNamespace(ExcelReader=_FakeER)
+        fake_ox = types.SimpleNamespace(
+            reader=types.SimpleNamespace(excel=fake_ex_mod),
+            worksheet=types.SimpleNamespace(_reader=fake_rd_mod, worksheet=fake_ws_mod),
+            styles=types.SimpleNamespace(numbers=fake_num),
+            load_workbook=lambda *a, **kw: None,
+        )
+        p_xlsx = self.tmp / "ko_check.xlsx"
+        with zipfile.ZipFile(p_xlsx, "w") as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            z.writestr(
+                "xl/styles.xml",
+                '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<numFmts count="2"><numFmt numFmtId="30" formatCode="0"/><numFmt numFmtId="164" formatCode="0.00"/></numFmts>'
+                '</styleSheet>',
+            )
+        mods = {
+            "openpyxl": fake_ox,
+            "openpyxl.reader.excel": fake_ex_mod,
+            "openpyxl.worksheet._reader": fake_rd_mod,
+            "openpyxl.worksheet.worksheet": fake_ws_mod,
+            "openpyxl.styles.numbers": fake_num,
+        }
+        with mock.patch.dict(sys.modules, mods):
+            with self.assertRaises(RuntimeError):
+                _parse_events(p_xlsx, ".xlsx", "ko_check")
+        self.assertNotIn(30, seen)
+        self.assertNotIn(164, seen)
+        for nid in (27, 28, 29, 31, 36, *range(50, 59)):
+            self.assertEqual(seen[nid], "mm-dd-yy", nid)
+        for nid in (32, 33, 34, 35):
+            self.assertEqual(seen[nid], "h:mm:ss", nid)
+        # Restored cleanly even after exception
+        self.assertEqual(builtin, {0: "General", 14: "mm-dd-yy", 21: "h:mm:ss"})
+
+        # Default STUDIO_MAX_TEXT_CHARS is 5000000
+        p_txt = self.tmp / "big_default.txt"
+        p_txt.write_text("가" * 100_050 + "\n", encoding="utf-8")
+        env_no_mt = {k: v for k, v in os.environ.items() if k != "STUDIO_MAX_TEXT_CHARS"}
+        with mock.patch.dict(os.environ, env_no_mt, clear=True):
+            ev = _parse_events(p_txt, ".txt", "big_default")[0]
+        self.assertEqual(ev["read_status"], "read")
+        self.assertEqual(len(ev["extracted_text"]), 100_050)
+
+        # README.md names both env vars
+        readme = (_REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("STUDIO_MAX_TEXT_CHARS", readme)
+        self.assertIn("STUDIO_MAX_CELLS", readme)
+
+    def test_case16_nfc_nfd_collision_file_numbers_and_preview_marker(self):
+        import unicodedata
+        nfc_f = unicodedata.normalize("NFC", "회비.csv")
+        nfd_f = unicodedata.normalize("NFD", "회비.csv")
+        mixed_f = unicodedata.normalize("NFC", "회") + unicodedata.normalize("NFD", "비") + ".csv"
+        nfc_s = unicodedata.normalize("NFC", "회비")
+        nfd_s = unicodedata.normalize("NFD", "회비")
+        mixed_s = unicodedata.normalize("NFC", "회") + unicodedata.normalize("NFD", "비")
+        self.assertNotEqual(nfc_f, nfd_f)
+        self.assertNotIn(mixed_f, (nfc_f, nfd_f))
+
+        conn = _RowStubConn([
+            {"file": nfc_f, "sheet": nfc_s, "decided": False, "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "NFC내용"}])]},
+            {"file": nfd_f, "sheet": nfd_s, "decided": False, "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "NFD내용"}])]},
+            {"file": unicodedata.normalize("NFD", "명단.csv"), "sheet": unicodedata.normalize("NFD", "명단"), "decided": False, "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "단일"}])]},
+        ])
+        sorted_rels = sorted([nfc_f, nfd_f, unicodedata.normalize("NFD", "명단.csv")])
+        num_of = {rel: i for i, rel in enumerate(sorted_rels, 1)}
+
+        # find shows file_num for every file
+        fr = lookmod.find_text(conn, "1", "내용")
+        self.assertEqual(fr["matched"], 2)
+        for h in fr["hits"]:
+            self.assertEqual(h["file_num"], num_of[h["file"]])
+
+        # Exact match wins for NFC and NFD
+        self.assertIn("NFC내용", lookmod.load_rows(conn, "1", nfc_f)["rows"][0]["text"])
+        self.assertIn("NFD내용", lookmod.load_rows(conn, "1", nfd_f)["rows"][0]["text"])
+        # File numbers reach each
+        self.assertIn("NFC내용", lookmod.load_rows(conn, "1", f"#{num_of[nfc_f]}")["rows"][0]["text"])
+        self.assertIn("NFD내용", lookmod.load_rows(conn, "1", f"#{num_of[nfd_f]}")["rows"][0]["text"])
+        # Unique NFC match still works
+        self.assertIn("단일", lookmod.load_rows(conn, "1", unicodedata.normalize("NFC", "명단.csv"))["rows"][0]["text"])
+        # Multiple NFC matches without exact match -> refused with one Korean line mentioning count & numbers
+        @contextmanager
+        def _fake_tx(_role): yield conn
+        with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
+            bo, be = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+                rc = climod.main(["rows", "1", mixed_f])
+        self.assertEqual(rc, 1)
+        self.assertEqual(bo.getvalue().strip(), "")
+        lines = [ln for ln in be.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("2", lines[0])
+        self.assertIn("번호", lines[0])
+        self.assertIn(f"#{num_of[nfc_f]}", lines[0])
+        self.assertIn(f"#{num_of[nfd_f]}", lines[0])
+
+        # Ambiguous sheets inside one file
+        conn_sh = _RowStubConn([
+            {"file": "dup_sh.xlsx", "sheet": nfc_s, "decided": False, "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "S_NFC"}])]},
+            {"file": "dup_sh.xlsx", "sheet": nfd_s, "decided": False, "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "S_NFD"}])]},
+        ])
+        self.assertIn("S_NFC", lookmod.load_rows(conn_sh, "1", "dup_sh.xlsx", nfc_s)["rows"][0]["text"])
+        self.assertIn("S_NFD", lookmod.load_rows(conn_sh, "1", "dup_sh.xlsx", nfd_s)["rows"][0]["text"])
+        with self.assertRaises(dbmod.PGError) as cm:
+            lookmod.load_rows(conn_sh, "1", "dup_sh.xlsx", mixed_s)
+        self.assertEqual(cm.exception.code, "P0002")
+        self.assertIn("ambiguous_sheet:2", cm.exception.message)
+
+        # render_look_html shows file numbers and marks duplicate NFC files
+        look = {
+            "import": {"id": "1", "state": "open", "purpose": "p", "actor": "a"},
+            "files": [
+                {"num": 1, "rel_path": nfc_f, "sha256": "a" * 64, "size_bytes": 10, "kind": "spreadsheet", "read_status": "read", "place_status": "absent"},
+                {"num": 2, "rel_path": nfd_f, "sha256": "b" * 64, "size_bytes": 10, "kind": "spreadsheet", "read_status": "read", "place_status": "absent"},
+                {"num": 3, "rel_path": "단독.csv", "sha256": "c" * 64, "size_bytes": 10, "kind": "spreadsheet", "read_status": "read", "place_status": "absent"},
+            ],
+            "tables": [
+                {"rel_path": nfc_f, "sheet_name": nfc_s, "row_count": 1, "header_row_count": 0, "columns": [], "likely_keys": [], "preview_rows": [], "truncated": False, "is_hidden": False},
+                {"rel_path": nfd_f, "sheet_name": nfd_s, "row_count": 1, "header_row_count": 0, "columns": [], "likely_keys": [], "preview_rows": [], "truncated": False, "is_hidden": False},
+            ],
+            "findings": [], "orphans": {"count": 0, "sha256s": [], "temp_files": []},
+        }
+        h = lookmod.render_look_html(look)
+        self.assertIn("#1", h)
+        self.assertIn("#2", h)
+        self.assertIn("#3", h)
+        self.assertIn("이름이 같은 파일이 또 있음", h)
+        # Only the two colliding files get the marker
+        self.assertGreaterEqual(h.count("이름이 같은 파일이 또 있음"), 2)
+        self.assertNotIn("단독.csv (이름이 같은 파일이 또 있음)", h)
+
+    def test_case17_csv_separator_detection_and_labels(self):
+        # Tab-separated with comma inside number
+        p_tab = self.tmp / "tab.csv"
+        p_tab.write_text("name\t185,000\t미납\n가나다\t185,000\t완납\n", encoding="utf-8")
+        evs_tab = _parse_events(p_tab, ".csv", "tab")
+        rows_tab = [e for e in evs_tab if e["t"] == "row"]
+        done_tab = evs_tab[-1]
+        self.assertEqual([c["v"] for c in rows_tab[0]["cells"]], ["name", "185,000", "미납"])
+        self.assertEqual([c["v"] for c in rows_tab[1]["cells"]], ["가나다", "185,000", "완납"])
+        self.assertEqual(done_tab["meta"].get("separator"), "\t")
+
+        # Semicolon-separated where header lacks comma and data has comma
+        p_semi = self.tmp / "semi.csv"
+        p_semi.write_text("이름;금액;상태\n가나다;185,000;미납\n라마바;185,000;완납\n", encoding="utf-8")
+        evs_semi = _parse_events(p_semi, ".csv", "semi")
+        rows_semi = [e for e in evs_semi if e["t"] == "row"]
+        done_semi = evs_semi[-1]
+        self.assertEqual([c["v"] for c in rows_semi[0]["cells"]], ["이름", "금액", "상태"])
+        self.assertEqual([c["v"] for c in rows_semi[1]["cells"]], ["가나다", "185,000", "미납"])
+        self.assertEqual(done_semi["meta"].get("separator"), ";")
+
+        # Ordinary comma file with quoted "185,000" -> comma, no separator key
+        p_com = self.tmp / "comma.csv"
+        p_com.write_text('이름,금액,상태\n가나다,"185,000",미납\n', encoding="utf-8")
+        evs_com = _parse_events(p_com, ".csv", "comma")
+        self.assertEqual([c["v"] for c in evs_com[2]["cells"]], ["가나다", "185,000", "미납"])
+        self.assertNotIn("separator", evs_com[-1]["meta"])
+
+        # Comma file where some cells hold a tab or semicolon -> comma
+        p_mix1 = self.tmp / "mix1.csv"
+        p_mix1.write_text("이름,메모\n가나다,a\tb\n라마바,일반\n", encoding="utf-8")
+        self.assertNotIn("separator", _parse_events(p_mix1, ".csv", "mix1")[-1]["meta"])
+        p_mix2 = self.tmp / "mix2.csv"
+        p_mix2.write_text("이름,메모\n가나다,a;b\n라마바,c;d\n", encoding="utf-8")
+        self.assertNotIn("separator", _parse_events(p_mix2, ".csv", "mix2")[-1]["meta"])
+        p_mix3 = self.tmp / "mix3.csv"
+        p_mix3.write_text('이름,메모\n가나다,"a\tb"\n라마바,"c\td"\n', encoding="utf-8")
+        self.assertNotIn("separator", _parse_events(p_mix3, ".csv", "mix3")[-1]["meta"])
+
+        # Multi-line quoted TSV stays tab-separated
+        p_ml = self.tmp / "ml.csv"
+        p_ml.write_text('이름\t메모\n가나다\t"첫줄\n둘째줄"\n', encoding="utf-8")
+        self.assertEqual(_parse_events(p_ml, ".csv", "ml")[-1]["meta"].get("separator"), "\t")
+
+        # rows and preview show Korean separator label only when not comma
+        conn = _RowStubConn([
+            {"file": "tab.csv", "sheet": "tab", "separator": "\t", "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "x"}])]},
+            {"file": "semi.csv", "sheet": "semi", "separator": ";", "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "x"}])]},
+            {"file": "comma.csv", "sheet": "comma", "separator": None, "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "x"}])]},
+        ])
+        self.assertEqual(lookmod.load_rows(conn, "1", "tab.csv").get("separator"), "구분: 탭")
+        self.assertEqual(lookmod.load_rows(conn, "1", "semi.csv").get("separator"), "구분: 쌍반점")
+        self.assertNotIn("separator", lookmod.load_rows(conn, "1", "comma.csv"))
+
+        h = lookmod.render_look_html({
+            "import": {"id": "1", "state": "open", "purpose": "p", "actor": "a"},
+            "files": [
+                {"num": 1, "rel_path": "tab.csv", "sha256": "a" * 64, "size_bytes": 1, "kind": "spreadsheet", "read_status": "read", "place_status": "absent", "separator": "\t"},
+                {"num": 2, "rel_path": "semi.csv", "sha256": "b" * 64, "size_bytes": 1, "kind": "spreadsheet", "read_status": "read", "place_status": "absent", "separator": ";"},
+                {"num": 3, "rel_path": "comma.csv", "sha256": "c" * 64, "size_bytes": 1, "kind": "spreadsheet", "read_status": "read", "place_status": "absent", "separator": None},
+            ],
+            "tables": [
+                {"rel_path": "tab.csv", "sheet_name": "tab", "row_count": 1, "header_row_count": 0, "columns": [], "likely_keys": [], "preview_rows": [], "truncated": False, "is_hidden": False},
+                {"rel_path": "semi.csv", "sheet_name": "semi", "row_count": 1, "header_row_count": 0, "columns": [], "likely_keys": [], "preview_rows": [], "truncated": False, "is_hidden": False},
+            ],
+            "findings": [], "orphans": {"count": 0, "sha256s": [], "temp_files": []},
+        })
+        self.assertIn("구분: 탭", h)
+        self.assertIn("구분: 쌍반점", h)
+
+    def test_case18_list_command_and_sql_guards(self):
+        conn = _RowStubConn([])
+        conn.import_rows = [
+            ("id-2", "2026-12-25 10:00:00+09", "committed", "/folder/new", 5),
+            ("id-1", "2026-12-24 09:00:00+09", "open", "/folder/old", 2),
+        ]
+        items = lookmod.list_imports(conn)
+        self.assertEqual([x["id"] for x in items], ["id-2", "id-1"])
+        @contextmanager
+        def _fake_tx(_role): yield conn
+        with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
+            bo, be = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+                rc = climod.main(["list", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(bo.getvalue())[0]["file_count"], 5)
+            bt, bte = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", bt), mock.patch("sys.stderr", bte):
+                rc2 = climod.main(["list"])
+            self.assertEqual(rc2, 0)
+            lines = [ln for ln in bt.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 2)
+            self.assertIn("id-2", lines[0])
+            self.assertIn("/folder/new", lines[0])
+            self.assertIn("확정됨", lines[0])
+            self.assertIn("5", lines[0])
+
+        sql = (_REPO / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8")
+        self.assertIn("b.sheet_id>a.sheet_id AND b.vn<>a.vn", sql)
+        self.assertIn("count(DISTINCT sheet_id)>1", sql)
+        self.assertNotIn("count(DISTINCT vn) OVER", sql)
+        self.assertIn("ambiguous_file", sql)
+        self.assertIn("ambiguous_sheet", sql)
+        self.assertIn("ORDER BY imported_at DESC", (_REPO / "studio" / "look.py").read_text(encoding="utf-8"))
+if __name__ == "__main__": unittest.main()

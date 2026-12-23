@@ -185,7 +185,7 @@ class StudioIntakeTests(unittest.TestCase):
             look = json.loads(self._run("look", imp_id, "--json")[1])
             self.assertEqual([c["name"] for c in next(t for t in look["tables"] if t["rel_path"] == "two_hdr.xlsx")["columns"]], ["이름", "3월 / 출석", "3월 / 금액", "4월 / 출석", "4월 / 금액"])
             contras = [f for f in look["findings"] if f["kind"] == "contradiction"]
-            for fn in ("same_col.csv", "two_hdr.xlsx"): self.assertTrue(any(f["detail"]["left"]["file"] == fn and f["detail"]["left"]["value"] == "100" and f["detail"]["right"]["value"] == "200" for f in contras))
+            for fn in ("same_col.csv", "two_hdr.xlsx"): self.assertFalse(any(f["detail"]["left"]["file"] == fn for f in contras))
             with connect(self.db_url) as c: self.assertEqual(c.one("SELECT count(*) FROM raw.cell WHERE import_id=$1 AND raw_value='01000000009'", [imp_id])[0], 1)
 
     def test_04_bombs_30_full_sheets_streaming_and_free_disk_refusal(self):
@@ -1159,4 +1159,156 @@ class StudioIntakeTests(unittest.TestCase):
             jv = json.loads(rv.stdout)
             self.assertIn("보관(읽지 않음)", jv["read_status"])
             self.assertEqual(rv.stderr.strip(), f"다 읽지 못한 파일입니다: clip.mp4 ({jv['read_status']})")
+
+    def test_25_ko_builtin_dates_nfc_collisions_csv_sep_list_and_cross_sheet_only(self):
+        import unicodedata
+        d = self.tmp / "intake_ready25"; d.mkdir()
+
+        # 1) Korean built-in Excel date/time formats via raw XML + styles.xml
+        date_ids = [27, 28, 29, 30, 31, 36, *range(50, 59)]
+        time_ids = [32, 33, 34, 35]
+        xf_ids = [0, 14, 21, 164, *date_ids, *time_ids]
+        styles_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<numFmts count="1"><numFmt numFmtId="164" formatCode="0.00"/></numFmts>'
+            f'<cellXfs count="{len(xf_ids)}">'
+            + "".join(f'<xf numFmtId="{nid}"/>' for nid in xf_ids)
+            + '</cellXfs></styleSheet>'
+        )
+        sidx = {nid: i for i, nid in enumerate(xf_ids)}
+        rows_xml = [f'<row r="1"><c r="A1" t="inlineStr"><is><t>k</t></is></c><c r="B1" t="inlineStr"><is><t>v</t></is></c></row>']
+        rn = 2
+        for label, nid, serial in [
+            ("plain", 0, "46384"),
+            ("id14", 14, "46384"),
+            ("id21", 21, "0.6875"),
+            ("id164", 164, "46384"),
+            *[(f"id{nid}", nid, "46384") for nid in date_ids],
+            *[(f"id{nid}", nid, "0.6875") for nid in time_ids],
+            ("zero30", 30, "0"),
+            ("neg30", 30, "-5"),
+            ("big30", 30, "20260302"),
+        ]:
+            rows_xml.append(
+                f'<row r="{rn}"><c r="A{rn}" t="inlineStr"><is><t>{label}</t></is></c>'
+                f'<c r="B{rn}" s="{sidx[nid]}"><v>{serial}</v></c></row>'
+            )
+            rn += 1
+        _make_raw_xlsx(
+            d / "ko_dates.xlsx",
+            [("날짜", f'<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{"".join(rows_xml)}</sheetData></worksheet>')],
+            extra={"xl/styles.xml": styles_xml},
+        )
+        # Workbook that explicitly overrides id 30 with numeric format "0"
+        _make_raw_xlsx(
+            d / "ko_override.xlsx",
+            [("S", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>46384</v></c></row></sheetData></worksheet>')],
+            extra={"xl/styles.xml": '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="30" formatCode="0"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="30"/></cellXfs></styleSheet>'},
+        )
+
+        # 2) NFC and NFD filenames with different content + unique NFD filename
+        nfc_f = unicodedata.normalize("NFC", "회비.csv")
+        nfd_f = unicodedata.normalize("NFD", "회비.csv")
+        mixed_f = unicodedata.normalize("NFC", "회") + unicodedata.normalize("NFD", "비") + ".csv"
+        (d / nfc_f).write_text("이름,금액\n엔에프씨,10000\n", encoding="utf-8")
+        (d / nfd_f).write_text("이름,금액\n엔에프디,20000\n", encoding="utf-8")
+        (d / unicodedata.normalize("NFD", "단독명단.csv")).write_text("이름,금액\n단독,30000\n", encoding="utf-8")
+
+        # 3) CSV separators
+        (d / "tab.csv").write_text("이름\t금액\t상태\n가나다\t185,000\t미납\n라마바\t185,000\t완납\n", encoding="utf-8")
+        (d / "semi.csv").write_text("이름;금액;상태\n가나다;185,000;미납\n라마바;185,000;완납\n", encoding="utf-8")
+        (d / "comma_q.csv").write_text('이름,금액,상태\n가나다,"185,000",미납\n', encoding="utf-8")
+        (d / "comma_mix.csv").write_text("이름,메모\n가나다,a\tb\n라마바,c;d\n", encoding="utf-8")
+
+        # 4) Same-sheet differing values (must NOT produce contradiction by itself)
+        (d / "one_sheet.csv").write_text("이름,수강료\n같은애,100\n같은애,200\n", encoding="utf-8")
+
+        with self._intake(d) as (imp_id, look):
+            # 1) Korean built-in dates/times
+            with connect(self.db_url) as c:
+                vals = dict(c.query(
+                    "SELECT a.raw_value, b.raw_value FROM raw.cell a JOIN raw.cell b ON b.sheet_id=a.sheet_id AND b.row_num=a.row_num AND b.col_num=2 "
+                    "JOIN raw.sheet s ON s.id=a.sheet_id JOIN raw.file f ON f.id=s.file_id "
+                    "WHERE a.import_id=$1 AND f.rel_path='ko_dates.xlsx' AND a.col_num=1 AND a.row_num>1",
+                    [imp_id],
+                ))
+                ov_val = c.one(
+                    "SELECT c.raw_value FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id "
+                    "WHERE c.import_id=$1 AND f.rel_path='ko_override.xlsx' AND c.col_ref='A1'",
+                    [imp_id],
+                )[0]
+            self.assertEqual(vals["plain"], "46384")
+            self.assertEqual(vals["id14"], "2026-12-28")
+            self.assertEqual(vals["id164"], "46384")
+            self.assertEqual((vals["zero30"], vals["neg30"], vals["big30"]), ("0", "-5", "20260302"))
+            for nid in date_ids:
+                self.assertEqual(vals[f"id{nid}"], "2026-12-28", f"numFmtId={nid}")
+            self.assertTrue(vals["id21"].startswith("16:30"), vals["id21"])
+            for nid in time_ids:
+                self.assertEqual(vals[f"id{nid}"], vals["id21"], f"numFmtId={nid}")
+            self.assertEqual(ov_val, "46384")
+
+            # 2) NFC/NFD collisions
+            fnums = {f["rel_path"]: f["num"] for f in look["files"]}
+            self.assertEqual(sorted(fnums.values()), list(range(1, len(look["files"]) + 1)))
+            html_out = render_look_html(look)
+            self.assertIn("이름이 같은 파일이 또 있음", html_out)
+            self.assertIn("엔에프씨", self._run("rows", imp_id, nfc_f)[1])
+            self.assertIn("엔에프디", self._run("rows", imp_id, nfd_f)[1])
+            self.assertIn("엔에프씨", self._run("rows", imp_id, f"#{fnums[nfc_f]}")[1])
+            self.assertIn("엔에프디", self._run("rows", imp_id, f"#{fnums[nfd_f]}")[1])
+            self.assertIn("단독", self._run("rows", imp_id, unicodedata.normalize("NFC", "단독명단.csv"))[1])
+            r_amb = subprocess.run([sys.executable, "-m", "studio", "rows", imp_id, mixed_f], capture_output=True, text=True)
+            self.assertEqual(r_amb.returncode, 1)
+            self.assertIn("2", r_amb.stderr)
+            self.assertNotIn("Traceback", r_amb.stderr)
+            # header on NFC file leaves NFD file undecided
+            self.assertEqual(self._run("header", imp_id, nfc_f, unicodedata.normalize("NFC", "회비"), "1")[0], 0)
+            look_h = json.loads(self._run("look", imp_id, "--json")[1])
+            t_nfc = next(t for t in look_h["tables"] if t["rel_path"] == nfc_f)
+            t_nfd = next(t for t in look_h["tables"] if t["rel_path"] == nfd_f)
+            self.assertIsNotNone(t_nfc["header_decided_at"])
+            self.assertIsNone(t_nfd["header_decided_at"])
+            # header by number reaches NFD file
+            self.assertEqual(self._run("header", imp_id, f"#{fnums[nfd_f]}", unicodedata.normalize("NFD", "회비"), "1")[0], 0)
+            look_h2 = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertIsNotNone(next(t for t in look_h2["tables"] if t["rel_path"] == nfd_f)["header_decided_at"])
+
+            # 3) CSV separators
+            f185 = json.loads(self._run("find", imp_id, "185,000")[1])
+            tab_hits = [h for h in f185["hits"] if h["file"] == "tab.csv"]
+            semi_hits = [h for h in f185["hits"] if h["file"] == "semi.csv"]
+            self.assertEqual(len(tab_hits), 2)
+            self.assertEqual(len(semi_hits), 2)
+            for h in f185["hits"]:
+                self.assertEqual(h["file_num"], fnums[h["file"]])
+            r_tab = json.loads(self._run("rows", imp_id, "tab.csv")[1])
+            r_semi = json.loads(self._run("rows", imp_id, "semi.csv")[1])
+            r_cq = json.loads(self._run("rows", imp_id, "comma_q.csv")[1])
+            r_cm = json.loads(self._run("rows", imp_id, "comma_mix.csv")[1])
+            self.assertEqual(r_tab.get("separator"), "구분: 탭")
+            self.assertEqual(r_semi.get("separator"), "구분: 쌍반점")
+            self.assertNotIn("separator", r_cq)
+            self.assertNotIn("separator", r_cm)
+            self.assertIn("구분: 탭", html_out)
+            self.assertIn("구분: 쌍반점", html_out)
+
+            # 4) studio list (newest first)
+            d2 = self.tmp / "intake_ready25_2"; d2.mkdir()
+            (d2 / "extra.csv").write_text("이름,수강료\n같은애,300\n", encoding="utf-8")
+            with self._intake(d2) as (imp_id2, _):
+                lst = json.loads(self._run("list", "--json")[1])
+                ids = [x["id"] for x in lst]
+                self.assertLess(ids.index(imp_id2), ids.index(imp_id))
+                txt_lst = self._run("list")[1]
+                self.assertIn(imp_id2, txt_lst)
+                self.assertIn(imp_id, txt_lst)
+
+            # 5) Conflicts only between two different sheets
+            self.assertEqual(self._run("header", imp_id, "one_sheet.csv", "one_sheet", "1")[0], 0)
+            l_one = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertEqual([f for f in l_one["findings"] if f["kind"] == "contradiction" and f["detail"].get("column") == "수강료"], [])
+            # Duplicate sheet with same key & different value in same import -> cross-sheet contradiction
+            # (Already tested in test_20; here check one_sheet alone produced 0)
 if __name__ == "__main__": unittest.main()

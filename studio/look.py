@@ -83,10 +83,13 @@ def find_orphans(conn, fdir: Path | None) -> dict:
     if fdir and (rdir := fdir / READER_TMP_DIR).is_dir(): tmps.extend(sorted(f"{READER_TMP_DIR}/{p.name}" for p in rdir.iterdir() if p.is_file() and not is_locked_file(p)))
     orph = (conn.one("SELECT raw.orphan_blobs($1::jsonb)", [shas])[0] or []) if shas else []
     return {"count": len(orph) + len(tmps), "sha256s": orph, "temp_files": tmps}
+_sep_ko = lambda s: "구분: 탭" if s == "\t" else "구분: 쌍반점" if s == ";" else ""
+def list_imports(conn) -> list[dict]:
+    return [dict(zip(["id", "imported_at", "state", "source", "file_count"], r)) for r in conn.query("SELECT id::text,imported_at::text,state,source,file_count FROM raw.v_look_imports ORDER BY imported_at DESC, id DESC")]
 def load_look(conn, imp_id: str, fdir: Path | None = None) -> dict:
     imp = conn.one("SELECT id::text,source,imported_at::text,actor,purpose,state,file_count FROM raw.v_look_imports WHERE id=$1", [imp_id])
     if not imp: raise PGError("P0002", "import_not_found")
-    files = [dict(zip(["rel_path", "sha256", "size_bytes", "kind", "read_status", "file_mtime", "taken_at", "place_status", "read_reason"], r)) for r in conn.query("SELECT rel_path,sha256,size_bytes,kind,read_status,file_mtime::text,taken_at,place_status,read_reason FROM raw.v_look_files WHERE import_id=$1 ORDER BY rel_path", [imp_id])]
+    files = [dict(zip(["num", "rel_path", "sha256", "size_bytes", "kind", "read_status", "file_mtime", "taken_at", "place_status", "read_reason", "separator"], (i, *r))) for i, r in enumerate(conn.query("SELECT rel_path,sha256,size_bytes,kind,read_status,file_mtime::text,taken_at,place_status,read_reason,separator FROM raw.v_look_files WHERE import_id=$1 ORDER BY rel_path", [imp_id]), 1)]
     tables = [dict(zip(["rel_path", "sheet_name", "row_count", "header_row_count", "columns", "likely_keys", "truncated", "is_hidden", "header_rows", "header_decided_by", "header_decided_at", "preview_rows"], r)) for r in conn.query("SELECT rel_path,sheet_name,row_count,header_row_count,columns,likely_keys,truncated,is_hidden,header_rows,header_decided_by,header_decided_at::text,preview_rows FROM raw.v_look_tables WHERE import_id=$1 ORDER BY rel_path,sheet_name", [imp_id])]
     finds = sorted((dict(zip(["kind", "is_guess", "summary", "detail"], r)) for r in conn.query("SELECT kind,is_guess,summary,detail FROM raw.v_look_findings WHERE import_id=$1 ORDER BY id", [imp_id])), key=lambda f: _ORDER.get(f["kind"], 99))
     return {"import": dict(zip(["id", "source", "imported_at", "actor", "purpose", "state", "file_count"], imp)), "files": files, "tables": tables, "findings": finds, "orphans": find_orphans(conn, fdir)}
@@ -94,26 +97,43 @@ def find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
     if limit < 0: raise ValueError("표시 상한은 0 이상이어야 합니다")
     if not (needle := _norm_find(text)): raise ValueError("검색할 글자를 입력해 주세요")
     if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [import_id]): raise PGError("P0002", "import_not_found")
-    hits = [{"file": rel, "sheet": sh, "row": rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}
+    file_nums = {rel: i for i, (rel,) in enumerate(conn.query("SELECT rel_path FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path", [import_id]), 1)}
+    hits = [{"file_num": file_nums.get(rel), "file": rel, "sheet": sh, "row": rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}
             for rel, sh, rn, hdr_dec, hrows, txt, vals in conn.query(_sheet_rows_sql(False, True), [import_id])
             if any(v and needle in _norm_find(v) for v in (vals or ()))]
     for rel, kind, ext in conn.query("SELECT rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1::uuid AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
-        hits.extend({"file": rel, "sheet": kind, "row": lno, "header": None, "text": ln} for lno, ln in enumerate(ext.splitlines(), 1) if needle in _norm_find(ln))
+        hits.extend({"file_num": file_nums.get(rel), "file": rel, "sheet": kind, "row": lno, "header": None, "text": ln} for lno, ln in enumerate(ext.splitlines(), 1) if needle in _norm_find(ln))
     hits.sort(key=lambda h: (h["file"], h["sheet"], h["row"]))
-    not_fully_read = [{"file": rel, "status": _status_ko(rs, rsn)}
+    not_fully_read = [{"file_num": file_nums.get(rel), "file": rel, "status": _status_ko(rs, rsn)}
                       for rel, rs, rsn in conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid AND read_status<>'read' ORDER BY rel_path", [import_id])]
     shown = hits[:limit]
     return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "not_fully_read": not_fully_read, "hits": shown}
+def _resolve_file(conn, import_id: str, file_arg: str):
+    if (exact := conn.query("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text FROM raw.file WHERE import_id=$1::uuid AND rel_path=$2", [import_id, file_arg])): return exact[0]
+    if re.fullmatch(r"#[1-9]\d{0,8}", file_arg):
+        if (by_num := conn.one("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path OFFSET $2 LIMIT 1", [import_id, int(file_arg[1:]) - 1])): return by_num
+        raise PGError("P0002", "file_not_found")
+    matches = conn.query("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text FROM raw.file WHERE import_id=$1::uuid AND normalize(rel_path,NFC)=normalize($2,NFC) ORDER BY rel_path", [import_id, file_arg])
+    if not matches: raise PGError("P0002", "file_not_found")
+    if len(matches) > 1:
+        pos = {rel: i for i, (rel,) in enumerate(conn.query("SELECT rel_path FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path", [import_id]), 1)}
+        nums = ",".join(f"#{pos[m[1]]}" for m in matches if m[1] in pos)
+        raise PGError("P0002", f"ambiguous_file:{len(matches)}:{nums}")
+    return matches[0]
+def _resolve_sheet(conn, import_id: str, fid: int, sheet_arg: str):
+    if (exact := conn.query("SELECT id,sheet_name,(header_decided_at IS NOT NULL),header_rows FROM raw.sheet WHERE import_id=$1::uuid AND file_id=$2::bigint AND sheet_name=$3 ORDER BY sheet_index", [import_id, fid, sheet_arg])): return exact[0]
+    matches = conn.query("SELECT id,sheet_name,(header_decided_at IS NOT NULL),header_rows FROM raw.sheet WHERE import_id=$1::uuid AND file_id=$2::bigint AND normalize(sheet_name,NFC)=normalize($3,NFC) ORDER BY sheet_index", [import_id, fid, sheet_arg])
+    if not matches: raise PGError("P0002", "sheet_not_found")
+    if len(matches) > 1: raise PGError("P0002", f"ambiguous_sheet:{len(matches)}")
+    return matches[0]
 def _load_rows_inner(conn, import_id: str, file_arg: str, sheet_arg: str | None = None, from_row: int | None = None, to_row: int | None = None) -> tuple[dict, bool]:
     if from_row is not None and from_row < 1: raise ValueError("시작 줄은 1 이상이어야 합니다")
     if to_row is not None and to_row < 1: raise ValueError("끝 줄은 1 이상이어야 합니다")
     if from_row is not None and to_row is not None and to_row < from_row: raise ValueError("끝 줄이 시작 줄보다 작습니다")
     if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [import_id]): raise PGError("P0002", "import_not_found")
-    if not (frow := conn.one("SELECT id,rel_path,kind,read_status,meta->>'reason',extracted_text FROM raw.file WHERE import_id=$1::uuid AND normalize(rel_path,NFC)=normalize($2,NFC) LIMIT 1", [import_id, file_arg])): raise PGError("P0002", "file_not_found")
-    fid, rel, kind, rstat, rreason, ext_text = frow
+    fid, rel, kind, rstat, rreason, sep, ext_text = _resolve_file(conn, import_id, file_arg)
     if sheet_arg is not None:
-        if not (srow := conn.one("SELECT id,sheet_name,(header_decided_at IS NOT NULL),header_rows FROM raw.sheet WHERE import_id=$1::uuid AND file_id=$2::bigint AND normalize(sheet_name,NFC)=normalize($3,NFC) LIMIT 1", [import_id, fid, sheet_arg])): raise PGError("P0002", "sheet_not_found")
-        sid, sname, hdr_dec, hrows = srow; hdr = _header_label(hdr_dec, hrows)
+        sid, sname, hdr_dec, hrows = _resolve_sheet(conn, import_id, fid, sheet_arg); hdr = _header_label(hdr_dec, hrows)
         all_rows = [{"file": r, "sheet": sh, "row": rn, "header": _header_label(hd, hr), "text": tx or ""} for r, sh, rn, hd, hr, tx in conn.query(_sheet_rows_sql(True), [import_id, sid])]
     else:
         sheets = conn.query("SELECT id,sheet_name,(header_decided_at IS NOT NULL),header_rows FROM raw.sheet WHERE import_id=$1::uuid AND file_id=$2::bigint ORDER BY sheet_index", [import_id, fid])
@@ -126,18 +146,28 @@ def _load_rows_inner(conn, import_id: str, file_arg: str, sheet_arg: str | None 
             all_rows = [{"file": rel, "sheet": kind, "row": lno, "header": None, "text": ln} for lno, ln in enumerate(ext_text.splitlines(), 1)] if ext_text is not None else []
     sel = [r for r in all_rows if (from_row is None or r["row"] >= from_row) and (to_row is None or r["row"] <= to_row)]
     shown = sel[:200] if to_row is None else sel
-    return {"import_id": import_id, "file": rel, "sheet": sname, "header": hdr, "read_status": _status_ko(rstat, rreason), "total": len(all_rows), "shown": len(shown), "rows": shown}, len(shown) < len(sel)
+    rep = {"import_id": import_id, "file": rel, "sheet": sname, "header": hdr, "read_status": _status_ko(rstat, rreason), "total": len(all_rows), "shown": len(shown), "rows": shown}
+    if (sep_l := _sep_ko(sep)): rep["separator"] = sep_l
+    return rep, len(shown) < len(sel)
 def load_rows(conn, import_id: str, file_arg: str, sheet_arg: str | None = None, from_row: int | None = None, to_row: int | None = None) -> dict:
     return _load_rows_inner(conn, import_id, file_arg, sheet_arg, from_row, to_row)[0]
 def render_look_html(look: dict) -> str:
     e, imp, orph = lambda x, lim=400: html.escape((s[:lim] + "…") if len(s := str("" if x is None else x)) > lim else s, quote=True), look["import"], look.get("orphans", {"count": 0, "sha256s": [], "temp_files": []})
     pl = lambda s: "있음" if s == "present" else ("미확인" if s == "unchecked" else "-")
     f_rsn = {f["detail"]["file"]: f["detail"]["meta"]["reason"] for f in look.get("findings", []) if f.get("kind") == "not_read" and isinstance(f.get("detail"), dict) and f["detail"].get("file") and isinstance(f["detail"].get("meta"), dict) and f["detail"]["meta"].get("reason")}
-    frows = "".join(f"<tr><td>{e(f['rel_path'])}</td><td>{e(_FILE_KIND_KO.get(f['kind'], f['kind']))}</td><td>{e(f['size_bytes'])}B</td><td>{e(_status_ko(f['read_status'], f.get('read_reason') or f_rsn.get(f['rel_path'])))}</td><td>{pl(f['place_status'])}</td></tr>" for f in look["files"][:500]) + (f'<tr><td colspan="5">외 {len(look["files"])-500}개 파일</td></tr>' if len(look["files"]) > 500 else "")
+    f_num, f_sep, nfc_cnt = {}, {}, {}
+    for idx, f in enumerate(look["files"], 1):
+        f_num[f["rel_path"]] = f.get("num", idx)
+        if (sl := _sep_ko(f.get("separator"))): f_sep[f["rel_path"]] = sl
+        nk = unicodedata.normalize("NFC", f["rel_path"]); nfc_cnt[nk] = nfc_cnt.get(nk, 0) + 1
+    dup_mark = lambda rp: " (이름이 같은 파일이 또 있음)" if nfc_cnt.get(unicodedata.normalize("NFC", rp), 0) > 1 else ""
+    sep_mark = lambda rp: f" ({f_sep[rp]})" if rp in f_sep else ""
+    frows = "".join(f"<tr><td>#{e(f.get('num', idx))}</td><td>{e(f['rel_path'])}{dup_mark(f['rel_path'])}</td><td>{e(_FILE_KIND_KO.get(f['kind'], f['kind']))}{sep_mark(f['rel_path'])}</td><td>{e(f['size_bytes'])}B</td><td>{e(_status_ko(f['read_status'], f.get('read_reason') or f_rsn.get(f['rel_path'])))}</td><td>{pl(f['place_status'])}</td></tr>" for idx, f in enumerate(look["files"][:500], 1)) + (f'<tr><td colspan="6">외 {len(look["files"])-500}개 파일</td></tr>' if len(look["files"]) > 500 else "")
     col_li = lambda c: f"<li>{e((c['col'] + ' ' + c['name']) if c.get('col') and c['name'] != c['col'] else c['name'])}: 채움 {round(c['filled']*100)}%{f'(빈칸 {b})' if (b := c.get('blanks', 0)) > 0 else ''}, {e(_VAL_KIND_KO.get(c['kind'], c['kind']))}</li>"
     keys_s = lambda ks: (", ".join(ks[:10]) + (f" 외 {len(ks)-10}개" if len(ks) > 10 else "")) if ks else "없음"
     def render_table(t: dict) -> str:
-        head, tr_s = f'<b>{e(t["rel_path"])}</b> / {e(t["sheet_name"])}{" [숨김]" if t.get("is_hidden") else ""}', (" 이상(일부만 읽음)" if t.get("truncated") else "")
+        np = f"#{e(f_num[t['rel_path']])} " if t["rel_path"] in f_num else ""
+        head, tr_s = f'{np}<b>{e(t["rel_path"])}</b>{dup_mark(t["rel_path"])} / {e(t["sheet_name"])}{sep_mark(t["rel_path"])}{" [숨김]" if t.get("is_hidden") else ""}', (" 이상(일부만 읽음)" if t.get("truncated") else "")
         if not t.get("header_decided_at"):
             prows = t.get("preview_rows") or []
             pcols = [c["col"] for c in prows[0]["cells"]] if prows and prows[0].get("cells") else [c.get("col", c["name"]) for c in t.get("columns", [])[:30]]
@@ -151,4 +181,4 @@ def render_look_html(look: dict) -> str:
     fitems, oall = "".join(f"<li><b>[{e(kind_ko(f['kind']))}]{' [추정]' if f['is_guess'] else ''}</b> {e(finding_summary_ko(f))}</li>" for f in look["findings"]), list(orph.get("sha256s", [])) + list(orph.get("temp_files", []))
     olist = "".join(f"<li><code>{e(s)}</code></li>" for s in oall[:50]) + (f"<li>외 {len(oall)-50}개</li>" if len(oall) > 50 else "")
     return ('<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>자료 미리보기</title><style>body{font-family:sans-serif;max-width:720px;margin:0 auto;padding:12px;line-height:1.5}table{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}th,td{border:1px solid #ddd;padding:6px;word-break:break-all}.c{border:1px solid #ccc;border-radius:8px;padding:10px;margin:8px 0}</style></head><body>'
-            f'<h1>들어온 자료 확인</h1><p>상태: <b>{e(_STATE_KO.get(imp["state"], imp["state"]))}</b> | 목적: {e(imp["purpose"])} | 올린 사람: {e(imp["actor"])}</p><h2>1. 발견 사항 (빈 곳 · 중복 · 충돌 · 못 읽은 파일)</h2><ul>{fitems or "<li>특이 사항 없음</li>"}</ul><h2>2. 표 미리보기</h2>{tcards or "<p>표 없음</p>"}<h2>3. 들어온 파일 ({len(look["files"])}개)</h2><table><tr><th>파일</th><th>종류</th><th>크기</th><th>읽기</th><th>위치</th></tr>{frows}</table><h2>4. 참조 없는 원본 파일 ({e(orph["count"])}개)</h2><ul>{olist or "<li>없음</li>"}</ul></body></html>')
+            f'<h1>들어온 자료 확인</h1><p>상태: <b>{e(_STATE_KO.get(imp["state"], imp["state"]))}</b> | 목적: {e(imp["purpose"])} | 올린 사람: {e(imp["actor"])}</p><h2>1. 발견 사항 (빈 곳 · 중복 · 충돌 · 못 읽은 파일)</h2><ul>{fitems or "<li>특이 사항 없음</li>"}</ul><h2>2. 표 미리보기</h2>{tcards or "<p>표 없음</p>"}<h2>3. 들어온 파일 ({len(look["files"])}개)</h2><table><tr><th>번호</th><th>파일</th><th>종류</th><th>크기</th><th>읽기</th><th>위치</th></tr>{frows}</table><h2>4. 참조 없는 원본 파일 ({e(orph["count"])}개)</h2><ul>{olist or "<li>없음</li>"}</ul></body></html>')
