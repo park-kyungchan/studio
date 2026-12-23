@@ -1,8 +1,14 @@
-import hashlib, http.client, io, json, os, shutil, socket, stat, struct, tempfile, threading, time, unittest
+import fcntl, hashlib, http.client, io, json, os, re, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, unittest
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 from studio import cli as climod, db as dbmod, look as lookmod, parse as parsemod
+
+_REPO = Path(__file__).resolve().parent.parent
+
+
+def _col_let(n: int) -> str:
+    return "" if n <= 0 else _col_let((n - 1) // 26) + chr(65 + (n - 1) % 26)
 
 
 def _parse_events(path: Path, ext: str, stem: str) -> list[dict]:
@@ -26,65 +32,45 @@ class _AskStubConn:
 
     def query(self, sql: str, params=None):
         if "FROM raw.cell" in sql:
-            # Verify whether ask_import SQL uses raw.sheet_col to label columns & show blanks.
-            if "sheet_col" not in sql:
-                # Old behavior: skip blank cells and omit column names
-                out = []
-                for s in self.sheets:
-                    for rn, cells in s["rows"]:
-                        vals = []
-                        for c in sorted(cells, key=lambda x: x["c"]):
-                            v, f, isf = c.get("v"), c.get("f"), c.get("isf", False)
-                            if isf and f and (v or "") != "" and v != f:
-                                vals.append(f"{v} ({f})")
-                            else:
-                                vals.append(v if v is not None else (f or ""))
-                        out.append((s["file"], s["sheet"], rn, " | ".join(vals)))
-                return out
-            # New behavior: join raw.sheet_col for data rows
+            has_dec = "header_decided_at" in sql
             out = []
             for s in self.sheets:
+                decided = s.get("decided", False)
+                hrows = s.get("header_rows", [])
+                has_hdr = decided and bool(hrows)
+                max_h = max(hrows) if has_hdr else 0
                 cols = s["cols"]
                 for rn, cells in s["rows"]:
                     by_c = {c["c"]: c for c in cells}
-                    is_hdr = bool(cells) and all(c.get("ish", False) for c in cells)
-                    if is_hdr:
-                        parts = []
-                        for c in sorted(cells, key=lambda x: x["c"]):
-                            v, f, isf = c.get("v"), c.get("f"), c.get("isf", False)
-                            vt = (v or "").strip() if v is not None else ""
-                            if vt or f:
-                                if isf and f and vt and v != f:
-                                    parts.append(f"{v} ({f})")
-                                elif isf and not vt:
-                                    parts.append((f or "").strip() or "(읽지 못함)")
-                                else:
-                                    parts.append(v if v is not None else (f or ""))
-                        out.append((s["file"], s["sheet"], rn, " | ".join(parts)))
-                    else:
-                        parts = []
-                        for col in cols:
-                            c = by_c.get(col["c"])
-                            if c is None:
-                                val = "(빈칸)"
+                    is_hdr = has_hdr and rn <= max_h
+                    parts = []
+                    for col in cols:
+                        let = _col_let(col["c"])
+                        nm = col["name"]
+                        is_named = col.get("is_named", has_hdr and nm != let)
+                        c = by_c.get(col["c"])
+                        if c is None:
+                            val = "(빈칸)"
+                        else:
+                            v, f, isf, ism, mr = c.get("v"), c.get("f"), c.get("isf", False), c.get("ism", False), c.get("mr")
+                            vt = v.strip() if isinstance(v, str) else ""
+                            ft = f.strip() if isinstance(f, str) else ""
+                            if isf and f is not None and vt and v != f:
+                                val = f"{v} ({f})"
+                            elif isf:
+                                val = (v if vt else (f if ft else "(읽지 못함)"))
+                            elif vt:
+                                val = v
+                            elif v is None and ism:
+                                val = f"(병합 {mr})" if mr else "(병합)"
+                            elif v is None:
+                                val = "(읽지 못함)"
                             else:
-                                v, f, isf, ism, mr = c.get("v"), c.get("f"), c.get("isf", False), c.get("ism", False), c.get("mr")
-                                vt = v.strip() if isinstance(v, str) else ""
-                                ft = f.strip() if isinstance(f, str) else ""
-                                if isf and f is not None and vt and v != f:
-                                    val = f"{v} ({f})"
-                                elif isf:
-                                    val = (v if vt else (f if ft else "(읽지 못함)"))
-                                elif vt:
-                                    val = v
-                                elif v is None and ism:
-                                    val = f"(병합 {mr})" if mr else "(병합)"
-                                elif v is None:
-                                    val = "(읽지 못함)"
-                                else:
-                                    val = "(빈칸)"
-                            parts.append(f"{col['name']}: {val}")
-                        out.append((s["file"], s["sheet"], rn, " | ".join(parts)))
+                                val = "(빈칸)"
+                        lbl = f"{let} {nm}" if (has_hdr and not is_hdr and is_named and nm != let) else let
+                        parts.append(f"{lbl}: {val}")
+                    txt = " | ".join(parts)
+                    out.append((s["file"], s["sheet"], rn, decided, txt) if has_dec else (s["file"], s["sheet"], rn, txt))
             return out
         if "FROM raw.chat_message" in sql:
             return self.chats
@@ -100,121 +86,204 @@ class StudioUnitCaseTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="studio_u_"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def test_case01_ask_labels_columns_marks_blanks_and_unread_cells(self):
-        p = self.tmp / "tuition.csv"
-        p.write_text("이름,과목,청구액,납부액,미납액,연락처\n박다솜,피아노,180000,,180000,010-0000-0101\n", encoding="utf-8")
-        evs = _parse_events(p, ".csv", "tuition")
-        sh = next(e for e in evs if e["t"] == "sheet")
-        rows = [(e["r"], e["cells"]) for e in evs if e["t"] == "row"]
-        # Add a second sheet with an unreadable cell (v=None, not merged) and an uncached formula
-        conn = _AskStubConn([
-            {"file": "tuition.csv", "sheet": sh["name"], "cols": sh["cols"], "rows": rows},
+    def test_case01_ask_before_and_after_header_decision_blanks_and_unread(self):
+        # Undecided sheet: letter alone ("A: 나래솔 | B: (빈칸) | C: ×"), "제목줄 미정", first 6 rows carried ONCE
+        rows_att = [
+            (1, [{"c": 1, "v": "12월 출석부"}]),
+            (2, [{"c": 1, "v": "번호"}, {"c": 2, "v": "이름"}, {"c": 3, "v": "9일"}]),
+            (3, [{"c": 1, "v": "1"}, {"c": 2, "v": "나래솔"}, {"c": 3, "v": "×"}]),
+            (4, [{"c": 1, "v": "2"}, {"c": 2, "v": "다솜"}, {"c": 3, "v": "○"}]),
+            (5, [{"c": 1, "v": "3"}, {"c": 2, "v": "나래솔"}, {"c": 3, "v": "○"}]),
+            (6, [{"c": 1, "v": "4"}, {"c": 2, "v": "라온"}, {"c": 3, "v": "○"}]),
+            (7, [{"c": 1, "v": "5"}, {"c": 2, "v": "시우"}, {"c": 3, "v": "×"}]),
+        ]
+        cols_raw = [{"c": 1, "name": "A"}, {"c": 2, "name": "B"}, {"c": 3, "name": "C"}]
+        conn_undec = _AskStubConn([
+            {"file": "att.xlsx", "sheet": "출석", "decided": False, "cols": cols_raw, "rows": rows_att},
             {
                 "file": "broken.xlsx",
                 "sheet": "S1",
-                "cols": [{"c": 1, "name": "이름"}, {"c": 2, "name": "읽기실패"}, {"c": 3, "name": "빈칸열"}, {"c": 4, "name": "수식열"}],
+                "decided": True,
+                "header_rows": [1],
+                "cols": [
+                    {"c": 1, "name": "이름", "is_named": True},
+                    {"c": 2, "name": "읽기실패", "is_named": True},
+                    {"c": 3, "name": "C", "is_named": False},
+                    {"c": 4, "name": "수식열", "is_named": True},
+                ],
                 "rows": [
                     (2, [
-                        {"c": 1, "v": "최라온", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
-                        {"c": 2, "v": None, "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
-                        {"c": 4, "v": None, "f": None, "isf": True, "ism": False, "mr": None, "ish": False},
+                        {"c": 1, "v": "최라온", "f": None, "isf": False, "ism": False, "mr": None},
+                        {"c": 2, "v": None, "f": None, "isf": False, "ism": False, "mr": None},
+                        {"c": 4, "v": None, "f": None, "isf": True, "ism": False, "mr": None},
                     ])
                 ],
             },
         ])
-        res = lookmod.ask_import(conn, "00000000-0000-0000-0000-000000000001", "박다솜 수강료")
-        row_txt = next(e["text"] for e in res["evidence"] if e["file"] == "tuition.csv" and e["row"] == 2)
-        self.assertIn("이름: 박다솜", row_txt)
-        self.assertIn("과목: 피아노", row_txt)
-        self.assertIn("청구액: 180000", row_txt)
-        self.assertIn("납부액: (빈칸)", row_txt)
-        self.assertIn("미납액: 180000", row_txt)
-        self.assertIn("연락처: 010-0000-0101", row_txt)
-        self.assertNotIn("180000 | 180000", row_txt)
+        res = lookmod.ask_import(conn_undec, "00000000-0000-0000-0000-000000000001", "나래솔")
+        att_evs = [e for e in res["evidence"] if e["file"] == "att.xlsx"]
+        self.assertGreaterEqual(len(att_evs), 2)
+        self.assertIn("A: 1 | B: 나래솔 | C: ×", att_evs[0]["text"])
+        self.assertEqual(att_evs[0].get("header_status"), "제목줄 미정")
+        # First 6 rows carried ONCE per undecided sheet
+        with_top = [e for e in att_evs if "sheet_top_rows" in e]
+        self.assertEqual(len(with_top), 1)
+        self.assertEqual(len(with_top[0]["sheet_top_rows"]), 6)
+        self.assertEqual([r["row"] for r in with_top[0]["sheet_top_rows"]], [1, 2, 3, 4, 5, 6])
 
-        res2 = lookmod.ask_import(conn, "00000000-0000-0000-0000-000000000001", "최라온")
+        # After header decision: letter AND name ("C 9일: ×"), no "제목줄 미정", no sheet_top_rows
+        cols_dec = [
+            {"c": 1, "name": "번호", "is_named": True},
+            {"c": 2, "name": "이름", "is_named": True},
+            {"c": 3, "name": "9일", "is_named": True},
+        ]
+        conn_dec = _AskStubConn([
+            {"file": "att.xlsx", "sheet": "출석", "decided": True, "header_rows": [2], "cols": cols_dec, "rows": rows_att}
+        ])
+        res_dec = lookmod.ask_import(conn_dec, "00000000-0000-0000-0000-000000000001", "나래솔")
+        ev3 = next(e for e in res_dec["evidence"] if e["row"] == 3)
+        self.assertIn("A 번호: 1 | B 이름: 나래솔 | C 9일: ×", ev3["text"])
+        self.assertNotIn("header_status", ev3)
+        self.assertNotIn("sheet_top_rows", ev3)
+
+        # Unreadable cells vs blank cells, and blank header cell uses letter alone (no "C C:")
+        res2 = lookmod.ask_import(conn_undec, "00000000-0000-0000-0000-000000000001", "최라온")
         btxt = next(e["text"] for e in res2["evidence"] if e["file"] == "broken.xlsx")
-        self.assertIn("빈칸열: (빈칸)", btxt)
-        self.assertNotIn("읽기실패: (빈칸)", btxt)
-        self.assertNotIn("수식열: (빈칸)", btxt)
+        self.assertIn("A 이름: 최라온", btxt)
+        self.assertIn("C: (빈칸)", btxt)
+        self.assertNotIn("C C:", btxt)
+        self.assertIn("B 읽기실패: (읽지 못함)", btxt)
+        self.assertIn("D 수식열: (읽지 못함)", btxt)
 
-    def test_case02_attendance_headers_weekdays_merged_title_and_headerless(self):
-        # 1) Title + 번호,이름,1..31 + 80 students
-        p1 = self.tmp / "att1.csv"
-        lines = ["2026년 12월 출석부"]
-        lines.append("번호,이름," + ",".join(str(d) for d in range(1, 32)))
-        for i in range(1, 81):
-            days = [""] * 31
-            if i == 1:
-                days[0], days[3], days[7] = "○", "×", "○"
-            else:
-                days[0] = "○"
-            lines.append(f"{i},학생{i:02d}," + ",".join(days))
-        p1.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        evs = _parse_events(p1, ".csv", "att1")
-        sh = next(e for e in evs if e["t"] == "sheet")
-        data_rows = [e for e in evs if e["t"] == "row" and not all(c["ish"] for c in e["cells"])]
-        self.assertEqual(sh["hdr"], 2)
-        self.assertEqual(len(data_rows), 80)
-        self.assertEqual([c["name"] for c in sh["cols"]], ["번호", "이름"] + [str(d) for d in range(1, 32)])
+    def test_case02_no_header_guess_five_academy_sheets_and_preview(self):
+        # Requirement 5: _header_and_cols is removed
+        self.assertFalse(hasattr(parsemod, "_header_and_cols"))
 
-        # Verify ask shows day 2 blank and day 4 as ×
-        conn = _AskStubConn([{"file": "att1.csv", "sheet": sh["name"], "cols": sh["cols"], "rows": [(e["r"], e["cells"]) for e in evs if e["t"] == "row"]}])
-        ask = lookmod.ask_import(conn, "00000000-0000-0000-0000-000000000001", "학생01")
-        st1 = next(e["text"] for e in ask["evidence"] if e["row"] == 3)
-        self.assertIn("1: ○", st1)
-        self.assertIn("2: (빈칸)", st1)
-        self.assertIn("4: ×", st1)
-        self.assertIn("8: ○", st1)
-
-        # 2) Same with weekday second header row AND merged title cells (both partial and full width)
-        wds = ["화", "수", "목", "금", "토", "일", "월"]
-        for merge_end_col, merge_ref in [(33, "A1:AG1"), (5, "A1:E1")]:
-            rows_in = [
-                (1, [{"r": 1, "c": 1, "v": "2026년 12월 출석부", "ism": True, "mr": merge_ref, "isf": False}]),
-                (2, [{"r": 2, "c": 1, "v": "번호", "ism": False, "mr": None, "isf": False}, {"r": 2, "c": 2, "v": "이름", "ism": False, "mr": None, "isf": False}] +
-                    [{"r": 2, "c": d + 2, "v": str(d), "ism": False, "mr": None, "isf": False} for d in range(1, 32)]),
-                (3, [{"r": 3, "c": d + 2, "v": wds[(d - 1) % 7], "ism": False, "mr": None, "isf": False} for d in range(1, 32)]),
-                (4, [{"r": 4, "c": 1, "v": "1", "ism": False, "mr": None, "isf": False}, {"r": 4, "c": 2, "v": "박다솜", "ism": False, "mr": None, "isf": False},
-                     {"r": 4, "c": 3, "v": "○", "ism": False, "mr": None, "isf": False}, {"r": 4, "c": 6, "v": "×", "ism": False, "mr": None, "isf": False}]),
-                (5, [{"r": 5, "c": 1, "v": "2", "ism": False, "mr": None, "isf": False}, {"r": 5, "c": 2, "v": "최라온", "ism": False, "mr": None, "isf": False},
-                     {"r": 5, "c": 3, "v": "○", "ism": False, "mr": None, "isf": False}]),
-            ]
-            hdr, cols = parsemod._header_and_cols(rows_in, [(1, 1, 1, merge_end_col, merge_ref)])
-            self.assertEqual(hdr, 3, merge_ref)
-            self.assertEqual(cols[0]["name"], "번호")
-            self.assertEqual(cols[1]["name"], "이름")
-            self.assertTrue(cols[2]["name"].startswith("1"), cols[2])
-            self.assertNotIn("출석부", cols[0]["name"])
-            self.assertNotIn("출석부", cols[2]["name"])
-
-        # 3) Headerless sheet stays without a header (hdr == 0)
-        p_nohdr = self.tmp / "nohdr.csv"
-        p_nohdr.write_text("박다솜,피아노,180000,010-0000-0101\n최라온,미술,200000,010-0000-0102\n", encoding="utf-8")
-        evs_nh = _parse_events(p_nohdr, ".csv", "nohdr")
-        sh_nh = next(e for e in evs_nh if e["t"] == "sheet")
-        self.assertEqual(sh_nh["hdr"], 0)
-        self.assertEqual(len([e for e in evs_nh if e["t"] == "row" and not any(c["ish"] for c in e["cells"])]), 2)
-
-    def test_case03_preview_marks_row_count_as_guess_when_header_row_count_is_one(self):
-        look_one = {
-            "import": {"id": "1", "state": "open", "purpose": "p", "actor": "a"},
-            "files": [],
-            "findings": [],
-            "orphans": {"count": 0, "sha256s": [], "temp_files": []},
-            "tables": [{"rel_path": "a.csv", "sheet_name": "a", "row_count": 80, "header_row_count": 1, "columns": [], "likely_keys": [], "truncated": False, "is_hidden": False}],
+        # All 5 academy sheet cases produce hdr=0, cols=[], ish=False after parse (no code guesses headers)
+        cases = {
+            "lesson_att.csv": "2026년 12월 출석부\n번호,이름,2,4,9,11\n1,나래솔,○,,×,○\n2,다솜,○,○,○,\n",
+            "merged_ban.csv": "반,이름,과목\n피아노반,나래솔,피아노\n,다솜,피아노\n",
+            "title_director.csv": "2026년 12월 원생\n담당: 원장\n이름,과목,금액\n나래솔,피아노,180000\n다솜,미술,200000\n",
+            "no_header_list.csv": "나래솔,피아노,화목\n다솜,미술,월수\n라온,바이올린,금\n",
+            "recurring_word.csv": "구분,이름,비고\n신규,나래솔,비고\n재원,다솜,정상\n",
         }
-        html_one = lookmod.render_look_html(look_one)
-        self.assertRegex(html_one, r"행\s*80\s*(?:\(추정\)|추정)")
-        sql = (Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8")
-        self.assertNotIn("s.header_row_count>1", sql)
+        student_names = ("나래솔", "다솜", "라온")
+        for fn, body in cases.items():
+            p = self.tmp / fn
+            p.write_text(body, encoding="utf-8")
+            evs = _parse_events(p, ".csv", p.stem)
+            sh = next(e for e in evs if e["t"] == "sheet")
+            rows = [e for e in evs if e["t"] == "row"]
+            self.assertEqual(sh["hdr"], 0, fn)
+            self.assertEqual(sh["cols"], [], fn)
+            for r in rows:
+                for c in r["cells"]:
+                    self.assertFalse(c["ish"], fn)
+
+        # Preview before decision: shows first 6 rows as they stand with row numbers & A,B,C,
+        # merged/blank marked, "내용이 있는 줄 수", "제목줄 미정", never student name as col name or "추정" of headers
+        look_before = {
+            "import": {"id": "1", "state": "open", "purpose": "첫 폴더", "actor": "원장"},
+            "files": [], "findings": [], "orphans": {"count": 0, "sha256s": [], "temp_files": []},
+            "tables": [{
+                "rel_path": "merged_ban.xlsx", "sheet_name": "명단", "row_count": 3, "header_row_count": 0,
+                "header_rows": None, "header_decided_by": None, "header_decided_at": None,
+                "columns": [{"col": "A", "name": "A", "filled": 1.0, "blanks": 0, "kind": "text"},
+                            {"col": "B", "name": "B", "filled": 1.0, "blanks": 0, "kind": "text"}],
+                "likely_keys": [], "truncated": False, "is_hidden": False,
+                "preview_rows": [
+                    {"row": 1, "cells": [{"col": "A", "text": "반"}, {"col": "B", "text": "이름"}]},
+                    {"row": 2, "cells": [{"col": "A", "text": "피아노반"}, {"col": "B", "text": "나래솔"}]},
+                    {"row": 3, "cells": [{"col": "A", "text": "(병합 A2:A3)"}, {"col": "B", "text": "다솜"}]},
+                ],
+            }],
+        }
+        html_before = lookmod.render_look_html(look_before)
+        self.assertIn("내용이 있는 줄 수", html_before)
+        self.assertIn("제목줄 미정", html_before)
+        self.assertIn("(병합 A2:A3)", html_before)
+        self.assertIn("<th>A</th>", html_before)
+        self.assertIn("<th>B</th>", html_before)
+        self.assertNotIn("머리글", html_before)
+        self.assertNotIn("학생 수", html_before)
+        self.assertNotIn("레코드", html_before)
+        for nm in student_names:
+            self.assertNotIn(f"<th>{nm}</th>", html_before)
+
+        # Preview after decision: shows who & when ("사람 결정"), decided rows, and content row count below
+        look_after = {
+            **look_before,
+            "tables": [{
+                **look_before["tables"][0],
+                "row_count": 2, "header_row_count": 1,
+                "header_rows": [1], "header_decided_by": "원장", "header_decided_at": "2026-12-25T09:00:00+09:00",
+                "columns": [{"col": "A", "name": "반", "filled": 0.5, "blanks": 1, "kind": "text"},
+                            {"col": "B", "name": "이름", "filled": 1.0, "blanks": 0, "kind": "text"}],
+                "likely_keys": ["이름"],
+            }],
+        }
+        html_after = lookmod.render_look_html(look_after)
+        self.assertIn("원장", html_after)
+        self.assertIn("2026-12-25", html_after)
+        self.assertIn("A 반", html_after)
+        self.assertIn("B 이름", html_after)
+        self.assertNotIn("제목줄 미정", html_after)
+
+    def test_case03_header_spec_parsing_and_unknown_ids_korean_no_traceback(self):
+        self.assertEqual(climod._parse_header_spec("2"), [2])
+        self.assertEqual(climod._parse_header_spec("2-3"), [2, 3])
+        self.assertEqual(climod._parse_header_spec("none"), [])
+        self.assertEqual(climod._parse_header_spec("NONE"), [])
+        for bad in ("0", "-1", "3-2", "abc", ""):
+            with self.assertRaises(SystemExit) as se:
+                climod._parse_header_spec(bad)
+            self.assertIn("제목줄", str(se.exception))
+
+        # abort, destroy, header with unknown id (both non-UUID and missing UUID) -> 1 Korean line, no traceback
+        for cmd in (
+            ["abort", "not-a-uuid"],
+            ["destroy", "not-a-uuid"],
+            ["header", "not-a-uuid", "a.csv", "a", "1"],
+            ["abort", "00000000-0000-0000-0000-000000000000"],
+            ["destroy", "00000000-0000-0000-0000-000000000000"],
+            ["header", "00000000-0000-0000-0000-000000000000", "a.csv", "a", "1"],
+        ):
+            code = (
+                "import os, sys\n"
+                "from contextlib import contextmanager\n"
+                "from unittest import mock\n"
+                "from studio import cli, db\n"
+                "class _C:\n"
+                "    def __enter__(self): return self\n"
+                "    def __exit__(self, *_): pass\n"
+                "    @contextmanager\n"
+                "    def tx(self): yield self\n"
+                "    def execute(self, s, p=None): pass\n"
+                "    def one(self, s, p=None):\n"
+                "        if 'not-a-uuid' in str(p): raise db.PGError('22P02', 'invalid input syntax for type uuid')\n"
+                "        raise db.PGError('P0002', 'import_not_found')\n"
+                "with mock.patch.object(cli, 'connect', return_value=_C()):\n"
+                f"    raise SystemExit(cli.main({cmd!r}))\n"
+            )
+            env = {**os.environ, "DATABASE_URL": "postgres://x/y", "STUDIO_FILES": str(self.tmp)}
+            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=str(_REPO))
+            self.assertNotEqual(r.returncode, 0, cmd)
+            self.assertEqual(r.stdout.strip(), "", cmd)
+            self.assertNotIn("Traceback", r.stderr, cmd)
+            lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, (cmd, r.stderr))
+            self.assertTrue(re.search(r"[가-힣]", lines[0]), (cmd, lines))
 
     def test_case04_ask_korean_particles_and_name_ending_in_particle_syllable(self):
-        rows = [(1, [{"c": 1, "v": "이름", "ish": True}, {"c": 2, "v": "과목", "ish": True}])]
+        rows = [(1, [{"c": 1, "v": "이름"}, {"c": 2, "v": "과목"}])]
         names = ["최라온", "김가은", "김가영", "박다솜"] + [f"학생{i:02d}" for i in range(1, 45)]
         for idx, nm in enumerate(names, 2):
-            rows.append((idx, [{"c": 1, "v": nm, "ish": False}, {"c": 2, "v": "피아노", "ish": False}]))
-        conn = _AskStubConn([{"file": "roster.csv", "sheet": "roster", "cols": [{"c": 1, "name": "이름"}, {"c": 2, "name": "과목"}], "rows": rows}])
+            rows.append((idx, [{"c": 1, "v": nm}, {"c": 2, "v": "피아노"}]))
+        conn = _AskStubConn([{
+            "file": "roster.csv", "sheet": "roster", "decided": True, "header_rows": [1],
+            "cols": [{"c": 1, "name": "이름", "is_named": True}, {"c": 2, "name": "과목", "is_named": True}],
+            "rows": rows,
+        }])
 
         base_rows = [e["row"] for e in lookmod.ask_import(conn, "1", "최라온")["evidence"]]
         self.assertEqual(base_rows, [2])
@@ -226,7 +295,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         self.assertIn(3, gaeun)
         self.assertNotIn(4, gaeun)  # must not falsely match 김가영
 
-    def test_case05_purge_orphans_lock_dry_run_and_yes(self):
+    def test_case05_purge_orphans_lock_reader_files_dry_run_yes_and_vacuum(self):
         fdir = self.tmp / "blobs"
         fdir.mkdir(mode=0o700)
         keep_sha = hashlib.sha256(b"keep").hexdigest()
@@ -237,6 +306,16 @@ class StudioUnitCaseTests(unittest.TestCase):
             (d / sha).write_bytes(data)
         tmp_f = fdir / ".tmp.12345.deadbeef"
         tmp_f.write_bytes(b"partial")
+        # Reader temp files: one leftover (unlocked), one belonging to a live load (flock-locked)
+        rdir = fdir / parsemod.READER_TMP_DIR
+        rdir.mkdir(mode=0o700)
+        dead_nd = rdir / "nd_99999_dead.jsonl"
+        dead_nd.write_text('{"t":"row","v":"leftover"}\n', encoding="utf-8")
+        live_nd = rdir / "nd_11111_live.jsonl"
+        live_nd.write_text('{"t":"row","v":"running"}\n', encoding="utf-8")
+        live_fd = os.open(live_nd, os.O_RDWR)
+        self.addCleanup(os.close, live_fd)
+        fcntl.flock(live_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
         class _FakeConn:
             def __init__(self):
@@ -255,7 +334,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         fake = _FakeConn()
         with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://x/y"}), \
              mock.patch.object(climod, "connect", return_value=fake):
-            # Dry run without --yes: lists only, removes nothing
+            # Dry run without --yes: lists orphan blob, .tmp, and dead reader file; NEVER live reader file
             buf = io.StringIO()
             with mock.patch("sys.stdout", buf):
                 rc = climod.main(["purge-orphans"])
@@ -263,11 +342,11 @@ class StudioUnitCaseTests(unittest.TestCase):
             out_dry = buf.getvalue()
             self.assertIn(orph_sha, out_dry)
             self.assertIn(".tmp.12345.deadbeef", out_dry)
-            self.assertTrue((fdir / orph_sha[:2] / orph_sha).exists())
-            self.assertTrue(tmp_f.exists())
-            self.assertTrue((fdir / keep_sha[:2] / keep_sha).exists())
+            self.assertIn("nd_99999_dead.jsonl", out_dry)
+            self.assertNotIn("nd_11111_live.jsonl", out_dry)
+            self.assertTrue(dead_nd.exists() and live_nd.exists())
 
-            # With --yes: acquires same exclusive advisory lock as destroy, removes orphans + temps, keeps live
+            # With --yes: removes orphans + dead reader file, keeps live blob & live reader file, vacuums raw tables
             fake.sqls.clear()
             buf2 = io.StringIO()
             with mock.patch("sys.stdout", buf2):
@@ -275,21 +354,54 @@ class StudioUnitCaseTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             out_yes = buf2.getvalue()
             self.assertIn(orph_sha, out_yes)
-            self.assertIn(".tmp.12345.deadbeef", out_yes)
+            self.assertIn("nd_99999_dead.jsonl", out_yes)
+            self.assertNotIn("nd_11111_live.jsonl", out_yes)
             self.assertFalse((fdir / orph_sha[:2] / orph_sha).exists())
             self.assertFalse(tmp_f.exists())
+            self.assertFalse(dead_nd.exists())
             self.assertTrue((fdir / keep_sha[:2] / keep_sha).exists())
+            self.assertTrue(live_nd.exists())
             self.assertTrue(any(f"pg_advisory_lock({climod._LOCK})" in s for s in fake.sqls), fake.sqls)
             self.assertTrue(any(f"pg_advisory_unlock({climod._LOCK})" in s for s in fake.sqls), fake.sqls)
+            self.assertTrue(any("VACUUM raw.cell" in s for s in fake.sqls), fake.sqls)
 
-    def test_case06_destroy_refreshes_stats_and_readme_mentions_wal_and_backups(self):
-        repo = Path(__file__).resolve().parent.parent
-        readme = (repo / "README.md").read_text(encoding="utf-8").lower()
+    def test_case06_set_statistics_zero_vacuum_on_destroy_and_readme_traces(self):
+        readme = (_REPO / "README.md").read_text(encoding="utf-8").lower()
         self.assertTrue("write-ahead log" in readme or "wal" in readme)
         self.assertIn("backup", readme)
-        sql = (repo / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8")
-        self.assertIn("ANALYZE", sql)
-        self.assertIn("pg_statistic", sql)
+        self.assertTrue("vacuum" in readme or "heap" in readme)
+        sql = (_REPO / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8")
+        self.assertIn("SET STATISTICS 0", sql)
+        self.assertNotIn("pg_statistic", sql)
+        self.assertNotIn("CREATE OR REPLACE FUNCTION raw._refresh_table_stats", sql)
+
+        # destroy vacuums raw tables outside the transaction
+        class _DestroyConn:
+            def __init__(self):
+                self.in_tx = False
+                self.vacuums = []
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            @contextmanager
+            def tx(self):
+                self.in_tx = True
+                try: yield self
+                finally: self.in_tx = False
+            def execute(self, sql, params=None):
+                if sql.startswith("VACUUM "):
+                    assert not self.in_tx, "VACUUM must not run inside a transaction"
+                    self.vacuums.append(sql)
+            def one(self, sql, params=None):
+                return ({"import_id": params[0], "unreferenced_sha256s": []},)
+
+        dc = _DestroyConn()
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(self.tmp), "DATABASE_URL": "postgres://x/y"}), \
+             mock.patch.object(climod, "connect", return_value=dc), \
+             mock.patch("sys.stdout", io.StringIO()):
+            rc = climod.main(["destroy", "00000000-0000-0000-0000-000000000001"])
+        self.assertEqual(rc, 0)
+        self.assertIn("VACUUM raw.cell", dc.vacuums)
+        self.assertIn("VACUUM raw.look_table", dc.vacuums)
 
     def test_case07_serve_reads_each_request_404_empty_and_nonblocking(self):
         state = {"alive": True}
@@ -301,7 +413,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         def fake_load(_conn, imp_id, _fdir=None):
             if imp_id == "imp-1" and state["alive"]:
                 return sample_look
-            raise SystemExit(f"import not found: {imp_id}")
+            raise SystemExit(f"가져오기 기록을 찾을 수 없습니다: {imp_id}")
 
         @contextmanager
         def fake_tx(_role):
@@ -315,9 +427,7 @@ class StudioUnitCaseTests(unittest.TestCase):
             t.start()
             idle = None
             try:
-                # Hold an idle connection open without sending bytes
                 idle = socket.create_connection(("127.0.0.1", port), timeout=2)
-                # Another client must still get 200 immediately
                 c1 = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
                 c1.request("GET", "/")
                 r1 = c1.getresponse()
@@ -326,7 +436,6 @@ class StudioUnitCaseTests(unittest.TestCase):
                 self.assertEqual(r1.status, 200)
                 self.assertIn("들어온 자료 확인", b1.decode("utf-8"))
 
-                # After destroy, next request must return 404 with empty body
                 state["alive"] = False
                 c2 = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
                 c2.request("GET", "/")
@@ -341,7 +450,6 @@ class StudioUnitCaseTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
-            # Never existed import also starts and answers 404 without content
             srv2 = climod._make_serve_server("127.0.0.1", 0, "never-existed", None)
             port2 = srv2.server_address[1]
             t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
@@ -358,26 +466,32 @@ class StudioUnitCaseTests(unittest.TestCase):
                 srv2.shutdown()
                 srv2.server_close()
 
-    def test_case08_owner_only_permissions_and_lost_db_cleanup(self):
+    def test_case08_owner_only_permissions_reader_tmp_sighup_kill9_and_lost_db(self):
         old_umask = os.umask(0o000)
         self.addCleanup(os.umask, old_umask)
         fdir = self.tmp / "priv_blobs"
         src = self.tmp / "a.csv"
-        src.write_text("이름,값\n박다솜,1\n", encoding="utf-8")
+        marker = "비밀학생_KILL9_TEST_7721"
+        src.write_text(f"이름,값\n{marker},1\n", encoding="utf-8")
 
         sha, _, dst = parsemod.stream_store_file(src, fdir)
         self.assertEqual(stat.S_IMODE(os.stat(fdir).st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(os.stat(dst.parent).st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(os.stat(dst).st_mode), 0o600)
 
-        fast, nd_path, kill_err = parsemod.read_file_isolated(dst, "a.csv")
+        # Reader temp files live below STUDIO_FILES in a 0700 dir with 0600 files (not in /tmp)
+        before_sys_tmp = set(Path(tempfile.gettempdir()).glob("*studio*"))
+        fast, nd_path, kill_err = parsemod.read_file_isolated(dst, "a.csv", fdir)
         try:
             self.assertIsNone(fast)
             self.assertIsNone(kill_err)
-            self.assertEqual(stat.S_IMODE(os.stat(nd_path).st_mode), 0o600)
+            nd_p = Path(nd_path)
+            self.assertEqual(nd_p.parent, fdir / parsemod.READER_TMP_DIR)
+            self.assertEqual(stat.S_IMODE(os.stat(nd_p.parent).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(nd_p).st_mode), 0o600)
+            self.assertEqual(set(Path(tempfile.gettempdir()).glob("*studio*")) - before_sys_tmp, set())
         finally:
-            if nd_path:
-                Path(nd_path).unlink(missing_ok=True)
+            parsemod.release_reader_tmp(nd_path)
 
         # look --html must be 0600 even under umask 0000
         out_html = self.tmp / "preview.html"
@@ -394,31 +508,103 @@ class StudioUnitCaseTests(unittest.TestCase):
             climod.main(["look", "1", "--html", str(out_html)])
         self.assertEqual(stat.S_IMODE(os.stat(out_html).st_mode), 0o600)
 
-        # Lost DB connection right at SAVEPOINT f_sp must leave no studio_nd_*.jsonl
-        in_dir = self.tmp / "in_lost"
+        # SIGHUP during intake cleans up reader temp file like SIGTERM
+        in_dir = self.tmp / "in_hup"
         in_dir.mkdir()
-        (in_dir / "x.csv").write_text("이름,값\n박다솜,1\n", encoding="utf-8")
-        before_nd = set(Path(tempfile.gettempdir()).glob("studio_nd_*.jsonl"))
+        (in_dir / "x.csv").write_text(f"이름,값\n{marker},1\n", encoding="utf-8")
+        class _HupConn:
+            def execute(self, sql, params=None): pass
+            def one(self, sql, params=None):
+                if "open_import" in sql: return ("00000000-0000-0000-0000-000000000099",)
+                return (0, 0)
+        @contextmanager
+        def hup_tx(_role): yield _HupConn()
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://x/y"}), \
+             mock.patch.object(climod, "_tx", side_effect=hup_tx), \
+             mock.patch("studio.parse.time.sleep", side_effect=lambda _t: os.kill(os.getpid(), signal.SIGHUP)):
+            with self.assertRaises(SystemExit) as se:
+                climod.main(["intake", str(in_dir), "--json"])
+            self.assertEqual(se.exception.code, 129)
+        rdir = fdir / parsemod.READER_TMP_DIR
+        self.assertEqual(list(rdir.glob("*")) if rdir.exists() else [], [])
 
+        # Lost DB connection at SAVEPOINT f_sp leaves no reader temp file
         class _DropConn:
             def execute(self, sql, params=None):
                 if "SAVEPOINT f_sp" in sql:
                     raise dbmod.PGError("08006", "unexpected EOF")
             def one(self, sql, params=None):
-                if "open_import" in sql:
-                    return ("00000000-0000-0000-0000-000000000099",)
+                if "open_import" in sql: return ("00000000-0000-0000-0000-000000000099",)
                 return (0, 0)
-
         @contextmanager
-        def drop_tx(_role):
-            yield _DropConn()
-
+        def drop_tx(_role): yield _DropConn()
         with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://x/y"}), \
              mock.patch.object(climod, "_tx", side_effect=drop_tx):
             with self.assertRaises(dbmod.PGError):
                 climod.main(["intake", str(in_dir), "--json"])
-        after_nd = set(Path(tempfile.gettempdir()).glob("studio_nd_*.jsonl"))
-        self.assertEqual(after_nd - before_nd, set())
+        self.assertEqual(list(rdir.glob("*")) if rdir.exists() else [], [])
+
+        # kill -9 during reading -> reader file left in STUDIO_FILES/.reader_tmp (not /tmp),
+        # then purge-orphans --yes leaves no file containing marker anywhere under STUDIO_FILES or /tmp
+        fdir_k9 = self.tmp / "k9_blobs"
+        big_csv = self.tmp / "k9.csv"
+        big_csv.write_text("이름,값\n" + "".join(f"{marker}_{i},{i}\n" for i in range(500)), encoding="utf-8")
+        _, _, k9_blob = parsemod.stream_store_file(big_csv, fdir_k9)
+        before_tmp = set(Path(tempfile.gettempdir()).iterdir())
+        probe_py = (
+            "import os, time\n"
+            "from pathlib import Path\n"
+            "from studio import parse\n"
+            "orig = parse._child_parse\n"
+            "def slow(p, e, s, fp):\n"
+            "    orig(p, e, s, fp)\n"
+            "    time.sleep(30)\n"
+            "parse._child_parse = slow\n"
+            f"parse.read_file_isolated(Path({str(k9_blob)!r}), 'k9.csv', Path({str(fdir_k9)!r}))\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", probe_py], cwd=str(_REPO), env={**os.environ, "STUDIO_FILES": str(fdir_k9)})
+        rdir_k9 = fdir_k9 / parsemod.READER_TMP_DIR
+        try:
+            deadline = time.monotonic() + 5.0
+            nd_files = []
+            while time.monotonic() < deadline:
+                nd_files = list(rdir_k9.glob("*.jsonl")) if rdir_k9.exists() else []
+                if nd_files and nd_files[0].stat().st_size > 0:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(nd_files, "reader temp file never created")
+            # While running, find_orphans must NOT list the live reader file
+            class _NoOrphConn:
+                def one(self, sql, params=None): return (params[0],)
+            live_orph = lookmod.find_orphans(_NoOrphConn(), fdir_k9)
+            self.assertEqual(live_orph["temp_files"], [])
+            # Now kill -9 parent during reading
+            os.kill(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+            time.sleep(0.1)
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+
+        # After kill -9, purge-orphans --yes cleans both blob and reader temp file
+        class _PurgeAllConn:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            @contextmanager
+            def tx(self): yield self
+            def execute(self, sql, params=None): pass
+            def one(self, sql, params=None): return (params[0],)
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir_k9), "DATABASE_URL": "postgres://x/y"}), \
+             mock.patch.object(climod, "connect", return_value=_PurgeAllConn()), \
+             mock.patch("sys.stdout", io.StringIO()):
+            climod.main(["purge-orphans", "--yes"])
+        # Zero files with marker anywhere below STUDIO_FILES or newly created in /tmp
+        for p in fdir_k9.rglob("*"):
+            if p.is_file():
+                self.assertNotIn(marker.encode(), p.read_bytes(), p)
+        for p in set(Path(tempfile.gettempdir()).iterdir()) - before_tmp:
+            if p.is_file():
+                self.assertNotIn(marker.encode(), p.read_bytes(), p)
 
     def test_case09_android_kakaotalk_export_parsed_as_chat(self):
         p = self.tmp / "kakao_android.txt"
@@ -441,7 +627,14 @@ class StudioUnitCaseTests(unittest.TestCase):
         self.assertEqual(msgs[1]["s"], "원장")
         self.assertEqual(msgs[1]["b"], "네 5시에 뵙겠습니다")
 
-    def test_case10_cancel_request_on_interrupt_and_compare_timeout_keeps_import(self):
+    def test_case10_cancel_request_compare_timeout_on_header_and_test17_probe_syntax(self):
+        # Verify tests/test_intake.py test_17 probe compiles cleanly (Requirement 8)
+        src_intake = (_REPO / "tests" / "test_intake.py").read_text(encoding="utf-8")
+        m = re.search(r"def test_17_.*?(?=\n    def |\Z)", src_intake, re.S)
+        self.assertIsNotNone(m)
+        self.assertNotIn("; with connect(", m.group(0))
+        self.assertNotIn("); \"", m.group(0))
+
         # 1) Fake PG v3 TCP server verifying CancelRequest is sent when client aborts a running query
         cancel_seen = []
         srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -471,7 +664,6 @@ class StudioUnitCaseTests(unittest.TestCase):
                             rest = s.recv(8)
                             pid, key = struct.unpack("!II", rest)
                             cancel_seen.append((pid, key))
-                            # Simulate backend aborting query on original connection
                             for qc in list(query_conn_holder):
                                 try:
                                     err_b = b"C57014\x00Mcanceling statement\x00\x00"
@@ -479,14 +671,12 @@ class StudioUnitCaseTests(unittest.TestCase):
                                 except OSError:
                                     pass
                             return
-                        # Startup packet
                         rem = ln - 8
                         while rem > 0:
                             chunk = s.recv(rem)
                             if not chunk:
                                 return
                             rem -= len(chunk)
-                        # Send AuthOK + BackendKeyData(pid=4242, key=9999) + ReadyForQuery
                         s.sendall(
                             b"R" + struct.pack("!II", 8, 0)
                             + b"K" + struct.pack("!III", 12, 4242, 9999)
@@ -504,7 +694,6 @@ class StudioUnitCaseTests(unittest.TestCase):
                             if b"SET client_connection_check_interval" in body:
                                 s.sendall(b"C" + struct.pack("!I", 8) + b"SET\x00" + b"Z" + struct.pack("!I", 5) + b"I")
                             else:
-                                # Block simulating long-running query until cancel arrives
                                 stop_ev.wait(5)
                                 break
                     except OSError:
@@ -526,50 +715,29 @@ class StudioUnitCaseTests(unittest.TestCase):
             srv_sock.close()
             th.join(timeout=2)
 
-        # 2) Analysis timeout keeps import and adds Korean finding
-        in_dir = self.tmp / "in_tmo"
-        in_dir.mkdir()
-        (in_dir / "a.csv").write_text("이름,값\n박다솜,1\n", encoding="utf-8")
-        fdir = self.tmp / "blobs_tmo"
-        findings_added = []
-
-        class _TimeoutConn:
-            def __init__(self):
-                self.phase = "all"
+        # 2) Comparison timeout on `header` keeps decision and records Korean timeout finding
+        timeout_called = []
+        class _HdrTmoConn:
             def execute(self, sql, params=None):
-                if "studio.analyze_phase" in sql and params:
-                    self.phase = params[0]
-                elif "raw.analyze_import" in sql and self.phase == "compare":
+                if "raw.recompare_import($1::uuid,NULL)" in sql:
                     raise dbmod.PGError("57014", "canceling statement due to statement timeout")
-                elif "raw.add_finding" in sql:
-                    findings_added.append((sql, params[1] if len(params) == 3 else params[3]))
+                if "raw.recompare_import($1::uuid,$2::int)" in sql:
+                    timeout_called.append(params)
             def one(self, sql, params=None):
-                if "open_import" in sql:
-                    return ("00000000-0000-0000-0000-000000000077",)
-                if "raw.add_file" in sql:
-                    return (1,)
-                if "raw.add_sheet" in sql:
-                    return (1,)
-                if "v_look_tables" in sql:
-                    return (1, len(findings_added))
+                if "raw.set_header" in sql:
+                    return ({"import_id": params[0], "file": params[1], "sheet": params[2], "header_rows": params[3]},)
                 return (0,)
-
-        tconn = _TimeoutConn()
         @contextmanager
-        def tmo_tx(_role):
-            yield tconn
-
+        def tmo_tx(_role): yield _HdrTmoConn()
         buf = io.StringIO()
-        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://x/y"}), \
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "postgres://x/y"}), \
              mock.patch.object(climod, "_tx", side_effect=tmo_tx), \
              mock.patch("sys.stdout", buf):
-            rc = climod.main(["intake", str(in_dir), "--json"])
+            rc = climod.main(["header", "00000000-0000-0000-0000-000000000077", "a.csv", "a", "1"])
         self.assertEqual(rc, 0)
-        rep = json.loads(buf.getvalue())
-        self.assertEqual(rep["state"], "open")
-        self.assertTrue(any("비교" in sm and ("완료" in sm or "끝나지" in sm or "중단" in sm) for _, sm in findings_added), findings_added)
+        self.assertEqual(len(timeout_called), 1)
 
-    def test_case11_korean_reasons_korean_finding_kinds_hidden_sheet_and_export_unknown(self):
+    def test_case11_korean_findings_korean_reasons_hidden_sheet_and_export_unknown(self):
         look = {
             "import": {"id": "1", "state": "open", "purpose": "p", "actor": "a"},
             "files": [
@@ -578,91 +746,47 @@ class StudioUnitCaseTests(unittest.TestCase):
                 {"rel_path": "깨짐.csv", "sha256": "c" * 64, "size_bytes": 10, "kind": "spreadsheet", "read_status": "kept, not read", "read_reason": "damaged or unsupported text encoding", "file_mtime": None, "taken_at": None, "place_status": "absent"},
             ],
             "tables": [
-                {"rel_path": "장부.xlsx", "sheet_name": "숨겨진시트", "row_count": 3, "header_row_count": 1, "columns": [], "likely_keys": [], "truncated": False, "is_hidden": True},
+                {"rel_path": "장부.xlsx", "sheet_name": "숨겨진시트", "row_count": 3, "header_row_count": 0, "header_rows": None, "header_decided_by": None, "header_decided_at": None, "columns": [], "likely_keys": [], "preview_rows": [], "truncated": False, "is_hidden": True},
             ],
             "findings": [
                 {"kind": "contradiction", "is_guess": True, "summary": "값 충돌 예시", "detail": {}},
-                {"kind": "not_read", "is_guess": False, "summary": "묶음.zip", "detail": {}},
+                {"kind": "not_read", "is_guess": False, "summary": "읽지 않음/일부 읽음(묶음.zip): kept, not read", "detail": {"file": "묶음.zip", "status": "kept, not read", "meta": {"reason": "archive not unpacked"}}},
+                {"kind": "not_read", "is_guess": False, "summary": "미읽음 요소(장부.xlsx): images:media(1), comments(2), chartsheet:차트1", "detail": {"file": "장부.xlsx", "unread_parts": ["images:media(1)", "comments(2)", "chartsheet:차트1"]}},
                 {"kind": "duplicate_row", "is_guess": False, "summary": "중복 예시", "detail": {}},
                 {"kind": "empty", "is_guess": False, "summary": "빈 열 예시", "detail": {}},
             ],
             "orphans": {"count": 0, "sha256s": [], "temp_files": []},
         }
         html_out = lookmod.render_look_html(look)
-        # Reasons in Korean
         self.assertIn("압축", html_out)
         self.assertIn("매크로", html_out)
         self.assertIn("인코딩", html_out)
-        # Finding kinds in Korean, not raw English keys
-        for raw_kind in ("[contradiction]", "[not_read]", "[duplicate_row]", "[empty]"):
-            self.assertNotIn(raw_kind, html_out)
+        # No English finding keys, statuses, or unread_parts tokens in HTML findings list
+        for eng in ("[contradiction]", "[not_read]", "[duplicate_row]", "[empty]", "kept, not read", "images:media", "comments(2)", "chartsheet:"):
+            self.assertNotIn(eng, html_out)
         self.assertIn("값 충돌", html_out)
         self.assertIn("읽지 않음", html_out)
         self.assertIn("중복 행", html_out)
         self.assertIn("빈 곳", html_out)
-        # Hidden sheet marked hidden
+        self.assertIn("그림 1개", html_out)
+        self.assertIn("메모 2개", html_out)
+        self.assertIn("차트 시트(차트1)", html_out)
         self.assertIn("숨김", html_out)
+        # reason_ko has no raw English leaks
+        self.assertNotIn("child exit", lookmod.reason_ko("child exit 137"))
+        self.assertNotIn("KeyError", lookmod.reason_ko("KeyError: 'foo'"))
 
-        # export with unknown import id ends with an error and does not create dest
         class _EmptyConn:
             def one(self, sql, params=None): return None
             def query(self, sql, params=None): return []
         @contextmanager
-        def empty_tx(_role):
-            yield _EmptyConn()
+        def empty_tx(_role): yield _EmptyConn()
         dest = self.tmp / "exp_unknown"
         with mock.patch.dict(os.environ, {"STUDIO_FILES": str(self.tmp), "DATABASE_URL": "postgres://x/y"}), \
              mock.patch.object(climod, "_tx", side_effect=empty_tx):
             with self.assertRaises(SystemExit):
                 climod.main(["export", "00000000-0000-0000-0000-000000000000", str(dest)])
         self.assertFalse(dest.exists())
-
-    def test_case12_header_regression_checks(self):
-        # two_hdr.xlsx (merged 2-row header)
-        two_hdr = [
-            (1, [{"c": 1, "v": "이름", "ism": True, "mr": "A1:A2", "isf": False}, {"c": 2, "v": "3월", "ism": True, "mr": "B1:C1", "isf": False}, {"c": 4, "v": "4월", "ism": True, "mr": "D1:E1", "isf": False}]),
-            (2, [{"c": 2, "v": "출석", "ism": False, "mr": None, "isf": False}, {"c": 3, "v": "금액", "ism": False, "mr": None, "isf": False}, {"c": 4, "v": "출석", "ism": False, "mr": None, "isf": False}, {"c": 5, "v": "금액", "ism": False, "mr": None, "isf": False}]),
-            (3, [{"c": 1, "v": "가", "ism": False, "mr": None, "isf": False}, {"c": 2, "v": "1회", "ism": False, "mr": None, "isf": False}, {"c": 3, "v": "100", "ism": False, "mr": None, "isf": False}]),
-        ]
-        hdr, cols = parsemod._header_and_cols(two_hdr, [(1, 1, 2, 1, "A1:A2"), (1, 2, 1, 3, "B1:C1"), (1, 4, 1, 5, "D1:E1")])
-        self.assertEqual(hdr, 2)
-        self.assertEqual([c["name"] for c in cols], ["이름", "3월 / 출석", "3월 / 금액", "4월 / 출석", "4월 / 금액"])
-
-        # fourcol.csv: a,b,c,d / 1,2,3,4 / 5,6,7,8 -> hdr=1
-        fourcol = [
-            (1, [{"c": i, "v": ch, "ism": False, "mr": None, "isf": False} for i, ch in enumerate(["a", "b", "c", "d"], 1)]),
-            (2, [{"c": i, "v": str(i), "ism": False, "mr": None, "isf": False} for i in range(1, 5)]),
-            (3, [{"c": i, "v": str(i + 4), "ism": False, "mr": None, "isf": False} for i in range(1, 5)]),
-        ]
-        self.assertEqual(parsemod._header_and_cols(fourcol, [])[0], 1)
-
-        # huge_merge: k,v / a,1 with A1:XFD1048576 -> hdr=1
-        huge = [
-            (1, [{"c": 1, "v": "k", "ism": True, "mr": "A1:XFD1048576", "isf": False}, {"c": 2, "v": "v", "ism": True, "mr": "A1:XFD1048576", "isf": False}]),
-            (2, [{"c": 1, "v": "a", "ism": True, "mr": "A1:XFD1048576", "isf": False}, {"c": 2, "v": "1", "ism": True, "mr": "A1:XFD1048576", "isf": False}]),
-        ]
-        self.assertEqual(parsemod._header_and_cols(huge, [(1, 1, 1048576, 16384, "A1:XFD1048576")])[0], 1)
-
-        # datatable: ["이름"] / ["가", "=TABLE(A1,A2)"] -> hdr=1
-        dt = [
-            (1, [{"c": 1, "v": "이름", "ism": False, "mr": None, "isf": False}]),
-            (2, [{"c": 1, "v": "가", "ism": False, "mr": None, "isf": False}, {"c": 2, "v": "42", "ism": False, "mr": None, "isf": True}]),
-        ]
-        self.assertEqual(parsemod._header_and_cols(dt, [])[0], 1)
-
-        # attendance without title row: 번호,이름,1..31 / 화,수,목... / 1,박다솜,○... -> hdr=2
-        wds = ["화", "수", "목", "금", "토", "일", "월"]
-        att_nt = [
-            (1, [{"c": 1, "v": "번호", "ism": False, "mr": None, "isf": False}, {"c": 2, "v": "이름", "ism": False, "mr": None, "isf": False}] +
-                [{"c": d + 2, "v": str(d), "ism": False, "mr": None, "isf": False} for d in range(1, 32)]),
-            (2, [{"c": d + 2, "v": wds[(d - 1) % 7], "ism": False, "mr": None, "isf": False} for d in range(1, 32)]),
-            (3, [{"c": 1, "v": "1", "ism": False, "mr": None, "isf": False}, {"c": 2, "v": "박다솜", "ism": False, "mr": None, "isf": False}, {"c": 3, "v": "○", "ism": False, "mr": None, "isf": False}]),
-        ]
-        hdr_nt, cols_nt = parsemod._header_and_cols(att_nt, [])
-        self.assertEqual(hdr_nt, 2)
-        self.assertEqual(cols_nt[0]["name"], "번호")
-        self.assertEqual(cols_nt[1]["name"], "이름")
-        self.assertEqual(cols_nt[2]["name"], "1 / 화")
 
 
 if __name__ == "__main__":

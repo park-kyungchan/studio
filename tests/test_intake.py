@@ -105,6 +105,17 @@ class StudioIntakeTests(unittest.TestCase):
                 self.assertEqual(c.one("SELECT read_status FROM raw.file WHERE import_id=$1 AND rel_path='매크로.xlsm'", [imp_id])[0], "kept, not read")
 
             look = json.loads(self._run("look", imp_id, "--json")[1])
+            # Before header decision: no conflicts/similar_rows/likely_keys; duplicate_file, duplicate_row, not_read work
+            fkinds_pre = {f["kind"] for f in look["findings"]}
+            self.assertTrue({"duplicate_row", "duplicate_file", "not_read"} <= fkinds_pre)
+            self.assertFalse({"contradiction", "similar_row"} & fkinds_pre)
+            self.assertTrue(all(t["likely_keys"] == [] for t in look["tables"]))
+            # Decide headers for the spreadsheets
+            self.assertEqual(self._run("header", imp_id, "01_목록.xlsx", "명단", "2", "--who", "tester")[0], 0)
+            self.assertEqual(self._run("header", imp_id, "02_회비_cp949.csv", "02_회비_cp949", "1", "--who", "tester")[0], 0)
+            self.assertEqual(self._run("header", imp_id, "03_출석_utf8.csv", "03_출석_utf8", "1", "--who", "tester")[0], 0)
+            self.assertEqual(self._run("header", imp_id, "03_출석_복사본.csv", "03_출석_복사본", "1", "--who", "tester")[0], 0)
+            look = json.loads(self._run("look", imp_id, "--json")[1])
             fkinds = {f["kind"] for f in look["findings"]}
             self.assertTrue({"empty", "duplicate_row", "duplicate_file", "similar_row", "contradiction", "not_read"} <= fkinds)
             self.assertTrue(any("01_목록.xlsx" in json.dumps(f, ensure_ascii=False) and "02_회비_cp949.csv" in json.dumps(f, ensure_ascii=False) for f in look["findings"] if f["kind"] == "contradiction"))
@@ -168,6 +179,9 @@ class StudioIntakeTests(unittest.TestCase):
             by_f = {f["rel_path"]: f for f in look["files"]}; self.assertEqual(by_f["cp949_lead.csv"]["read_status"], "read")
             for bad in ("bad_utf8.csv", "utf16_nobom.csv", "fake.xlsx", "huge_field.csv"): self.assertEqual(by_f[bad]["read_status"], "kept, not read", bad)
             self.assertEqual([f for f in look["findings"] if f["kind"] == "duplicate_row"], [])
+            self.assertEqual(self._run("header", imp_id, "same_col.csv", "same_col", "1")[0], 0)
+            self.assertEqual(self._run("header", imp_id, "two_hdr.xlsx", "출석표", "1-2")[0], 0)
+            look = json.loads(self._run("look", imp_id, "--json")[1])
             self.assertEqual([c["name"] for c in next(t for t in look["tables"] if t["rel_path"] == "two_hdr.xlsx")["columns"]], ["이름", "3월 / 출석", "3월 / 금액", "4월 / 출석", "4월 / 금액"])
             contras = [f for f in look["findings"] if f["kind"] == "contradiction"]
             for fn in ("same_col.csv", "two_hdr.xlsx"): self.assertTrue(any(f["detail"]["left"]["file"] == fn and f["detail"]["left"]["value"] == "100" and f["detail"]["right"]["value"] == "200" for f in contras))
@@ -196,8 +210,14 @@ class StudioIntakeTests(unittest.TestCase):
         d = self.tmp / "daily365"; d.mkdir(); body = "이름,출석\n" + "\n".join(f"학생{j:02d},출석" for j in range(1, 21)) + "\n"
         for i in range(365): (d / f"day_{i:03d}.csv").write_text(body + f"비고{i},확인\n", encoding="utf-8")
         t0 = time.monotonic()
-        with self._intake(d) as (_, look):
-            self.assertLess(time.monotonic() - t0, 60.0); self.assertEqual(len(look["files"]), 365)
+        with self._intake(d) as (imp_id, look):
+            self.assertEqual(len(look["files"]), 365)
+            with connect(self.db_url) as c, c.tx():
+                c.execute("SET LOCAL ROLE studio_intake_writer")
+                for i in range(364): c.one("SELECT raw.set_header($1::uuid,$2,$3,$4::jsonb,$5)", [imp_id, f"day_{i:03d}.csv", f"day_{i:03d}", [1], "tester"])
+            self.assertEqual(self._run("header", imp_id, "day_364.csv", "day_364", "1")[0], 0)
+            look = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertLess(time.monotonic() - t0, 60.0)
             sims = [f for f in look["findings"] if f["kind"] == "similar_row"]; self.assertEqual(len(sims), 201)
             self.assertTrue(any("생략" in f["summary"] and f["detail"].get("omitted", 0) > 60000 for f in sims)); self.assertLess(len(render_look_html(look)), 200_000)
 
@@ -320,11 +340,11 @@ class StudioIntakeTests(unittest.TestCase):
         exp2 = self.tmp / "exp_race2"
         try: self.assertEqual(self._run("export", imp2, str(exp2))[0], 0); self.assertEqual(_sha(exp2 / "shared.csv"), shared_sha)
         finally: self._run("destroy", imp2)
-        d_sig = self.tmp / "sig_nd"; d_sig.mkdir(); (d_sig / "a.csv").write_text("k,v\n1,2\n", encoding="utf-8"); before_nd = set(Path(tempfile.gettempdir()).glob("studio_nd_*.jsonl"))
+        d_sig = self.tmp / "sig_nd"; d_sig.mkdir(); (d_sig / "a.csv").write_text("k,v\n1,2\n", encoding="utf-8"); rdir = self.files_dir / ".reader_tmp"
         with mock.patch("studio.parse.time.sleep", side_effect=lambda _t: os.kill(os.getpid(), signal.SIGTERM)):
             with self.assertRaises(SystemExit) as se: self._run("intake", str(d_sig), "--json")
             self.assertEqual(se.exception.code, 143)
-        self.assertEqual(set(Path(tempfile.gettempdir()).glob("studio_nd_*.jsonl")) - before_nd, set())
+        self.assertEqual(list(rdir.glob("*.jsonl")) if rdir.exists() else [], [])
         dangling = self.files_dir / ".tmp.99999.deadbeef"; dangling.write_bytes(b"partial")
         try: orph = json.loads(self._run("orphans", "--json")[1]); self.assertIn(".tmp.99999.deadbeef", orph.get("temp_files", [])); self.assertGreaterEqual(orph["count"], 1)
         finally: dangling.unlink(missing_ok=True); s_sig = _sha(d_sig / "a.csv"); (self.files_dir / s_sig[:2] / s_sig).unlink(missing_ok=True)
@@ -336,6 +356,9 @@ class StudioIntakeTests(unittest.TestCase):
         _make_jpeg(d / "edited.jpg", gps=True, orig_dt=b"2020:01:02 03:04:05\x00", mod_dt=b"2024:05:05 12:00:00\x00"); _make_jpeg(d / "mod_only.jpg", gps=False, orig_dt=None, mod_dt=b"2024:05:05 12:00:00\x00")
         (d / "long_ask.csv").write_text("이름,내용\n가," + ("X" * 2400) + "숨은키워드99끝\n", encoding="utf-8")
         with self._intake(d) as (imp_id, look):
+            self.assertEqual(self._run("header", imp_id, "blanks300.csv", "blanks300", "1")[0], 0)
+            self.assertEqual(self._run("header", imp_id, "wide.csv", "wide", "1")[0], 0)
+            look = json.loads(self._run("look", imp_id, "--json")[1])
             memo_c = next(c for c in next(t for t in look["tables"] if t["rel_path"] == "blanks300.csv")["columns"] if c["name"] == "메모"); self.assertLess(memo_c["filled"], 1.0); self.assertEqual(memo_c["blanks"], 1)
             html = render_look_html(look); self.assertIn("빈칸 1", html); self.assertNotIn("메모: 채움 100%", html); self.assertIn("외 2970개 열", html); self.assertLess(len(html), 100_000)
             dup_f = next(f for f in look["findings"] if f["kind"] == "duplicate_file"); self.assertIn("외 7개", dup_f["summary"]); self.assertEqual(len(dup_f["detail"]["files"]), 5)
@@ -343,7 +366,7 @@ class StudioIntakeTests(unittest.TestCase):
             ask = json.loads(self._run("ask", imp_id, "숨은키워드99")[1]); self.assertTrue(any(e["file"] == "long_ask.csv" and "잘림" in e["text"] for e in ask["evidence"]), ask); self.assertTrue(ask["truncated"])
             nonempty = self.tmp / "nonempty_exp"; nonempty.mkdir(); (nonempty / "keep.txt").write_text("x", encoding="utf-8")
             with self.assertRaises(SystemExit): self._run("export", imp_id, str(nonempty))
-        h_huge = render_look_html({"import": {"state": "open", "purpose": "p", "actor": "a"}, "files": [], "findings": [], "orphans": {"count": 0, "sha256s": []}, "tables": [{"rel_path": "w.csv", "sheet_name": "w", "row_count": 1, "header_row_count": 1, "likely_keys": [f"k{i}" for i in range(50)], "columns": [{"name": f"c{i}", "filled": 1.0, "blanks": 0, "kind": "text"} for i in range(40000)], "truncated": False}]})
+        h_huge = render_look_html({"import": {"state": "open", "purpose": "p", "actor": "a"}, "files": [], "findings": [], "orphans": {"count": 0, "sha256s": []}, "tables": [{"rel_path": "w.csv", "sheet_name": "w", "row_count": 1, "header_row_count": 1, "header_rows": [1], "header_decided_by": "t", "header_decided_at": "2026-12-25", "likely_keys": [f"k{i}" for i in range(50)], "columns": [{"col": "A", "name": f"c{i}", "filled": 1.0, "blanks": 0, "kind": "text"} for i in range(40000)], "preview_rows": [], "truncated": False}]})
         self.assertLess(len(h_huge), 20_000); self.assertIn("외 39970개 열", h_huge)
         def fake_run(cmd, **_kw):
             if "--list-langs" in cmd: return subprocess.CompletedProcess(cmd, 0, "kor\n", "")
@@ -366,6 +389,9 @@ class StudioIntakeTests(unittest.TestCase):
         for i in range(16): deep = deep / f"sub{i:02d}_{'x' * 180}"
         deep.mkdir(parents=True); (deep / "leaf.csv").write_text("이름,값\n가,1\n", encoding="utf-8")
         with self._intake(d) as (imp_id, look):
+            for fn in ("a_sim.csv", "b_sim.csv", "c_sim.csv", "d_sim.csv", "spaces.csv"):
+                self.assertEqual(self._run("header", imp_id, fn, Path(fn).stem, "1")[0], 0)
+            look = json.loads(self._run("look", imp_id, "--json")[1])
             by_f = {f["rel_path"]: f for f in look["files"]}
             sim = next(f for f in look["findings"] if f["kind"] == "similar_row" and "a_sim.csv" in f["summary"] and "b_sim.csv" in f["summary"]); self.assertNotIn("가 2행↔2행", sim["summary"]); self.assertIn("나 2행↔2행", sim["summary"])
             sim2 = next(f for f in look["findings"] if f["kind"] == "similar_row" and "c_sim.csv" in f["summary"] and "d_sim.csv" in f["summary"]); self.assertIn("가 3행↔4행", sim2["summary"])
@@ -424,6 +450,8 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertEqual((mc["B3"], mc["B4"], dz), (("55555", None, True, "B2:B4"), ("=1+2", "=1+2", True, "B2:B4"), "0"))
             self.assertTrue(any(e["file"] == "merge_val.xlsx" and "55555" in e["text"] for e in json.loads(self._run("ask", imp_id, "55555")[1])["evidence"]))
             self.assertTrue(any(f["kind"] == "not_read" and "미읽음 요소" in f["summary"] and "long_unread_name.xlsx" in f["summary"] for f in look["findings"]), look["findings"])
+            self.assertEqual(self._run("header", imp_id, "tabs.csv", "tabs", "1")[0], 0)
+            look = json.loads(self._run("look", imp_id, "--json")[1])
             self.assertEqual(next(c for c in next(t for t in look["tables"] if t["rel_path"] == "tabs.csv")["columns"] if c["name"] == "메모")["blanks"], 1)
             self.assertTrue(any(f["kind"] == "not_read" and "p0_00_" in f["summary"] for f in look["findings"]), look["findings"])
             self.assertFalse(any(e["sheet"] == "chat" and e["text"].startswith("L") for e in json.loads(self._run("ask", imp_id, "L ok")[1])["evidence"] if e["file"] == "cut_prefix.txt"))
@@ -470,15 +498,25 @@ class StudioIntakeTests(unittest.TestCase):
         (d / "원생명단.csv").write_text("\n".join(roster) + "\n", encoding="utf-8")
 
         with self._intake(d) as (imp_id, look):
+            # Decide headers explicitly (no auto-guess)
+            for fn, sh, spec in [
+                ("수강료.csv", "수강료", "1"), ("수식셀.xlsx", "표", "1"),
+                ("출석1.xlsx", "출석", "2"), ("출석2_요일병합.xlsx", "출석요일", "2-3"),
+                ("출석3_부분병합.xlsx", "출석부분", "2"), ("머리글없음.csv", "머리글없음", "none"),
+                ("빈단일머리글.csv", "빈단일머리글", "1"), ("원생명단.csv", "원생명단", "1"),
+            ]:
+                self.assertEqual(self._run("header", imp_id, fn, sh, spec, "--who", "원장")[0], 0)
+            look = json.loads(self._run("look", imp_id, "--json")[1])
+
             # Case 1 assertions
             ask1 = json.loads(self._run("ask", imp_id, "박다솜 수강료")[1])
             t_row = next(e["text"] for e in ask1["evidence"] if e["file"] == "수강료.csv" and e["row"] == 2)
-            for part in ("이름: 박다솜", "과목: 피아노", "청구액: 180000", "납부액: (빈칸)", "미납액: 180000", "연락처: 010-0000-0101"):
+            for part in ("A 이름: 박다솜", "B 과목: 피아노", "C 청구액: 180000", "D 납부액: (빈칸)", "E 미납액: 180000", "F 연락처: 010-0000-0101"):
                 self.assertIn(part, t_row)
             self.assertNotIn("180000 | 180000", t_row)
             ask_f = json.loads(self._run("ask", imp_id, "한시우")[1])
             f_row = next(e["text"] for e in ask_f["evidence"] if e["file"] == "수식셀.xlsx" and e["row"] == 2)
-            self.assertIn("빈셀: (빈칸)", f_row); self.assertIn("미계산: =1+2", f_row); self.assertNotIn("읽기불가: (빈칸)", f_row)
+            self.assertIn("B 빈셀: (빈칸)", f_row); self.assertIn("C 미계산: =1+2", f_row); self.assertNotIn("읽기불가: (빈칸)", f_row)
 
             # Case 2 assertions
             by_t = {t["rel_path"]: t for t in look["tables"]}
@@ -493,15 +531,13 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertEqual(by_t["머리글없음.csv"]["row_count"], 2)
             ask_att = json.loads(self._run("ask", imp_id, "출석생01")[1])
             r_att1 = next(e["text"] for e in ask_att["evidence"] if e["file"] == "출석1.xlsx")
-            self.assertIn("1: ○", r_att1); self.assertIn("2: (빈칸)", r_att1); self.assertIn("4: ×", r_att1); self.assertIn("8: ○", r_att1)
+            self.assertIn("C 1: ○", r_att1); self.assertIn("D 2: (빈칸)", r_att1); self.assertIn("F 4: ×", r_att1); self.assertIn("J 8: ○", r_att1)
             r_att2 = next(e["text"] for e in ask_att["evidence"] if e["file"] == "출석2_요일병합.xlsx")
-            self.assertIn("2 / 수: (빈칸)", r_att2); self.assertIn("4 / 금: ×", r_att2)
+            self.assertIn("D 2 / 수: (빈칸)", r_att2); self.assertIn("F 4 / 금: ×", r_att2)
 
-            # Case 3 assertions
-            html_out = render_look_html(look)
-            self.assertRegex(html_out, r"수강료\.csv.*?행\s*1\s*(?:\(추정\)|추정)")
+            # Case 3: decided empty table is not a guess
             emp_f = next(f for f in look["findings"] if f["kind"] == "empty" and "빈단일머리글.csv" in f["summary"])
-            self.assertTrue(emp_f["is_guess"])
+            self.assertFalse(emp_f["is_guess"])
 
             # Case 4 assertions
             base = [(e["file"], e["row"]) for e in json.loads(self._run("ask", imp_id, "최라온")[1])["evidence"] if e["file"] == "원생명단.csv"]
@@ -622,7 +658,13 @@ class StudioIntakeTests(unittest.TestCase):
         d_cmp = self.tmp / "c10_cmp"; d_cmp.mkdir()
         for i in range(20):
             (d_cmp / f"t{i:02d}.csv").write_text("이름,값\n" + "\n".join(f"학생{j:03d},{i+j}" for j in range(100)) + "\n", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"STUDIO_ANALYZE_TIMEOUT_MS": "1"}), self._intake(d_cmp) as (imp_t, look_t):
+        with self._intake(d_cmp) as (imp_t, _):
+            with connect(self.db_url) as c, c.tx():
+                c.execute("SET LOCAL ROLE studio_intake_writer")
+                for i in range(19): c.one("SELECT raw.set_header($1::uuid,$2,$3,$4::jsonb,$5)", [imp_t, f"t{i:02d}.csv", f"t{i:02d}", [1], "tester"])
+            with mock.patch.dict(os.environ, {"STUDIO_ANALYZE_TIMEOUT_MS": "1"}):
+                self.assertEqual(self._run("header", imp_t, "t19.csv", "t19", "1")[0], 0)
+            look_t = json.loads(self._run("look", imp_t, "--json")[1])
             self.assertEqual(look_t["import"]["state"], "open")
             self.assertEqual(len(look_t["files"]), 20)
             self.assertGreater(len(look_t["tables"]), 0)
@@ -631,10 +673,11 @@ class StudioIntakeTests(unittest.TestCase):
         # Case 10c: client exit cancels running server query
         tag = "studio_cancel_probe_7711"
         code = (
-            "import os, signal, sys; "
-            "from studio.db import connect; "
-            "signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143))); "
-            f"with connect(os.environ['DATABASE_URL']) as c: c.query('SELECT pg_sleep(30) /* {tag} */')"
+            "import os, signal, sys\n"
+            "from studio.db import connect\n"
+            "signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))\n"
+            f"with connect(os.environ['DATABASE_URL']) as c:\n"
+            f"    c.query('SELECT pg_sleep(30) /* {tag} */')\n"
         )
         p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -683,4 +726,197 @@ class StudioIntakeTests(unittest.TestCase):
         self.assertFalse(exp_bad.exists())
         with self.assertRaises(SystemExit): self._run("export", "not-a-uuid", str(exp_bad))
         self.assertFalse(exp_bad.exists())
+
+    def test_19_five_academy_sheets_no_guess_header_decision_and_ask(self):
+        d = self.tmp / "acad5"; d.mkdir()
+        # 1) lesson-day attendance with 번호,이름,2,4,9,11
+        _make_xlsx(d / "01_출석.xlsx", "출석", [
+            ["2026년 12월 수업일 출석부", None, None, None, None, None],
+            ["번호", "이름", "2", "4", "9", "11"],
+            ["1", "나래솔", "○", None, "×", "○"],
+            ["2", "다솜", "○", "○", "○", None],
+            ["3", "나래솔", "○", "×", "○", "○"],
+        ])
+        # 2) merged group column 반 over two students
+        _make_xlsx(d / "02_반배정.xlsx", "반배정", [
+            ["반", "이름", "과목"],
+            ["피아노반", "나래솔", "피아노"],
+            [None, "다솜", "피아노"],
+        ], merges=["A2:A3"])
+        # 3) title, then "담당: 원장", then the header
+        _make_xlsx(d / "03_수강료.xlsx", "수강료", [
+            ["2026년 12월 수강료 명단", None, None],
+            ["담당: 원장", None, None],
+            ["이름", "과목", "금액"],
+            ["나래솔", "피아노", "180000"],
+            ["다솜", "미술", "200000"],
+        ])
+        # 4) a list without a header
+        (d / "04_목록.csv").write_text("나래솔,피아노,화목\n다솜,미술,월수\n라온,바이올린,금\n", encoding="utf-8")
+        # 5) a header whose word recurs below it
+        (d / "05_비고.csv").write_text("구분,이름,비고\n신규,나래솔,비고\n재원,다솜,정상\n", encoding="utf-8")
+
+        students = {"나래솔", "다솜", "라온"}
+        with self._intake(d) as (imp_id, look):
+            # Before decision: no student name as column name, preview has first 6 rows, "내용이 있는 줄 수", no cross-sheet findings
+            for t in look["tables"]:
+                self.assertIsNone(t["header_decided_at"])
+                self.assertEqual(t["likely_keys"], [])
+                for c in t["columns"]:
+                    self.assertNotIn(c["name"], students)
+                    self.assertEqual(c["name"], c["col"])
+            html_pre = render_look_html(look)
+            self.assertIn("내용이 있는 줄 수", html_pre)
+            self.assertIn("제목줄 미정", html_pre)
+            self.assertIn("(병합 A2:A3)", html_pre)
+            self.assertNotIn("머리글", html_pre)
+            self.assertEqual([f for f in look["findings"] if f["kind"] in ("contradiction", "similar_row")], [])
+
+            # ask before decision: letter alone, "제목줄 미정", first 6 rows carried ONCE per sheet
+            ask_pre = json.loads(self._run("ask", imp_id, "나래솔")[1])
+            att_evs = [e for e in ask_pre["evidence"] if e["file"] == "01_출석.xlsx"]
+            self.assertGreaterEqual(len(att_evs), 2)
+            self.assertIn("B: 나래솔", att_evs[0]["text"])
+            self.assertIn("D: (빈칸)", att_evs[0]["text"])
+            self.assertIn("E: ×", att_evs[0]["text"])
+            self.assertEqual(att_evs[0]["header_status"], "제목줄 미정")
+            self.assertEqual(sum(1 for e in att_evs if "sheet_top_rows" in e), 1)
+
+            # Decide all five with the right rows
+            for fn, sh, spec in [
+                ("01_출석.xlsx", "출석", "2"),
+                ("02_반배정.xlsx", "반배정", "1"),
+                ("03_수강료.xlsx", "수강료", "3"),
+                ("04_목록.csv", "04_목록", "none"),
+                ("05_비고.csv", "05_비고", "1"),
+            ]:
+                self.assertEqual(self._run("header", imp_id, fn, sh, spec, "--who", "원장")[0], 0)
+            look_post = json.loads(self._run("look", imp_id, "--json")[1])
+            by_f = {t["rel_path"]: t for t in look_post["tables"]}
+            self.assertEqual(([c["name"] for c in by_f["01_출석.xlsx"]["columns"]], by_f["01_출석.xlsx"]["row_count"]), (["번호", "이름", "2", "4", "9", "11"], 3))
+            self.assertEqual(([c["name"] for c in by_f["02_반배정.xlsx"]["columns"]], by_f["02_반배정.xlsx"]["row_count"]), (["반", "이름", "과목"], 2))
+            self.assertEqual(([c["name"] for c in by_f["03_수강료.xlsx"]["columns"]], by_f["03_수강료.xlsx"]["row_count"]), (["이름", "과목", "금액"], 2))
+            self.assertEqual(([c["name"] for c in by_f["04_목록.csv"]["columns"]], by_f["04_목록.csv"]["row_count"]), (["A", "B", "C"], 3))
+            self.assertEqual(([c["name"] for c in by_f["05_비고.csv"]["columns"]], by_f["05_비고.csv"]["row_count"]), (["구분", "이름", "비고"], 2))
+            for t in look_post["tables"]:
+                self.assertEqual(t["header_decided_by"], "원장")
+                self.assertIsNotNone(t["header_decided_at"])
+            html_post = render_look_html(look_post)
+            self.assertIn("원장", html_post)
+            self.assertNotIn("제목줄 미정", html_post)
+
+            # ask after decision: letter and name ("E 9: ×"), no "제목줄 미정"
+            ask_post = json.loads(self._run("ask", imp_id, "나래솔")[1])
+            r3 = next(e for e in ask_post["evidence"] if e["file"] == "01_출석.xlsx" and e["row"] == 3)
+            self.assertIn("B 이름: 나래솔", r3["text"])
+            self.assertIn("D 4: (빈칸)", r3["text"])
+            self.assertIn("E 9: ×", r3["text"])
+            self.assertNotIn("header_status", r3)
+            self.assertNotIn("sheet_top_rows", r3)
+
+            # Changeable: change 03_수강료.xlsx header to none and back to 3
+            self.assertEqual(self._run("header", imp_id, "03_수강료.xlsx", "수강료", "none", "--who", "부원장")[0], 0)
+            t3_none = next(t for t in json.loads(self._run("look", imp_id, "--json")[1])["tables"] if t["rel_path"] == "03_수강료.xlsx")
+            self.assertEqual((t3_none["row_count"], t3_none["header_decided_by"]), (5, "부원장"))
+            self.assertEqual(self._run("header", imp_id, "03_수강료.xlsx", "수강료", "3", "--who", "원장")[0], 0)
+            t3_back = next(t for t in json.loads(self._run("look", imp_id, "--json")[1])["tables"] if t["rel_path"] == "03_수강료.xlsx")
+            self.assertEqual((t3_back["row_count"], [c["name"] for c in t3_back["columns"]]), (2, ["이름", "과목", "금액"]))
+
+    def test_20_cross_sheet_findings_only_decided_and_same_column_name(self):
+        d = self.tmp / "cmp_dec"; d.mkdir()
+        (d / "s1.csv").write_text("이름,금액\n나래솔,180000\n다솜,200000\n", encoding="utf-8")
+        (d / "s2.csv").write_text("이름,금액\n나래솔,210000\n다솜,200000\n", encoding="utf-8")
+        (d / "s3.csv").write_text("이름,수강료\n나래솔,999000\n다솜,200000\n", encoding="utf-8")
+        with self._intake(d) as (imp_id, look):
+            self.assertEqual([f for f in look["findings"] if f["kind"] in ("contradiction", "similar_row")], [])
+            self.assertEqual(self._run("header", imp_id, "s1.csv", "s1", "1")[0], 0)
+            l1 = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertEqual([f for f in l1["findings"] if f["kind"] in ("contradiction", "similar_row")], [])
+            self.assertEqual(self._run("header", imp_id, "s2.csv", "s2", "1")[0], 0)
+            l2 = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertTrue(any(f["kind"] == "contradiction" and f["detail"]["column"] == "금액" for f in l2["findings"]))
+            self.assertTrue(any(f["kind"] == "similar_row" for f in l2["findings"]))
+            self.assertEqual(self._run("header", imp_id, "s3.csv", "s3", "1")[0], 0)
+            l3 = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertFalse(any(f["kind"] == "contradiction" and f["detail"]["column"] == "수강료" for f in l3["findings"]))
+            # Changing s2 to none removes cross-sheet contradiction with s1
+            self.assertEqual(self._run("header", imp_id, "s2.csv", "s2", "none")[0], 0)
+            l4 = json.loads(self._run("look", imp_id, "--json")[1])
+            self.assertEqual([f for f in l4["findings"] if f["kind"] == "contradiction"], [])
+
+    def test_21_sighup_kill9_stats0_and_unknown_id_korean_cli(self):
+        # 1) SIGHUP during intake rolls back and leaves no reader temp files
+        d_hup = self.tmp / "hup21"; d_hup.mkdir()
+        (d_hup / "h.csv").write_text("이름,값\n나래솔,1\n", encoding="utf-8")
+        rdir = self.files_dir / ".reader_tmp"
+        with mock.patch("studio.parse.time.sleep", side_effect=lambda _t: os.kill(os.getpid(), signal.SIGHUP)):
+            with self.assertRaises(SystemExit) as se: self._run("intake", str(d_hup), "--json")
+            self.assertEqual(se.exception.code, 129)
+        self.assertEqual(list(rdir.glob("*.jsonl")) if rdir.exists() else [], [])
+        self._run("purge-orphans", "--yes")
+
+        # 2) SET STATISTICS 0: no user value ever enters pg_stats (even while import is alive!)
+        d_st = self.tmp / "st21"; d_st.mkdir()
+        marker = "통계금지마커_Q8W7E6"
+        (d_st / "sec.csv").write_text("이름,메모\n" + "\n".join(f"{marker},{marker}_{i}" for i in range(40)) + "\n", encoding="utf-8")
+        with self._intake(d_st) as (imp_id, _):
+            with connect(self.db_url) as c:
+                for t in ("file", "sheet", "sheet_col", "cell", "look_file", "look_table", "look_finding"):
+                    c.execute(f"ANALYZE raw.{t}")
+                dump = json.dumps(c.query("SELECT tablename,attname,most_common_vals::text,histogram_bounds::text FROM pg_stats WHERE schemaname='raw'"), ensure_ascii=False)
+            self.assertNotIn(marker, dump)
+
+        # 3) kill -9 during reading -> destroy + purge-orphans --yes leaves zero files with marker below STUDIO_FILES or /tmp
+        d_k9 = self.tmp / "k9_21"; d_k9.mkdir()
+        k9_marker = "강제종료마커_K9Z8Y7"
+        (d_k9 / "k9.csv").write_text("이름,값\n" + "".join(f"{k9_marker}_{i},{i}\n" for i in range(500)), encoding="utf-8")
+        imp_k9 = json.loads(self._run("intake", str(d_k9), "--json")[1])["import_id"]
+        before_tmp = set(Path(tempfile.gettempdir()).iterdir())
+        k9_code = (
+            "import sys, time\n"
+            "from studio import cli, parse\n"
+            "orig = parse._child_parse\n"
+            "def slow(p, e, s, fp):\n"
+            "    orig(p, e, s, fp)\n"
+            "    time.sleep(30)\n"
+            "parse._child_parse = slow\n"
+            f"raise SystemExit(cli.main(['intake', {str(d_k9)!r}, '--json']))\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", k9_code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if rdir.exists() and any(p.stat().st_size > 0 for p in rdir.glob("*.jsonl")):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(rdir.exists() and list(rdir.glob("*.jsonl")), "reader file never appeared")
+            # Live load's reader file must not be listed by orphans
+            self.assertEqual(json.loads(self._run("orphans", "--json")[1])["temp_files"], [])
+            os.kill(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+            time.sleep(0.1)
+        finally:
+            if proc.poll() is None: proc.kill(); proc.wait()
+        self.assertEqual(self._run("destroy", imp_k9)[0], 0)
+        self.assertEqual(self._run("purge-orphans", "--yes")[0], 0)
+        for p in self.files_dir.rglob("*"):
+            if p.is_file(): self.assertNotIn(k9_marker.encode(), p.read_bytes(), p)
+        for p in set(Path(tempfile.gettempdir()).iterdir()) - before_tmp:
+            if p.is_file(): self.assertNotIn(k9_marker.encode(), p.read_bytes(), p)
+
+        # 4) abort, destroy, header with unknown id end with one Korean line and no traceback
+        for argv in (
+            ["abort", "00000000-0000-0000-0000-000000000000"],
+            ["destroy", "00000000-0000-0000-0000-000000000000"],
+            ["header", "00000000-0000-0000-0000-000000000000", "a.csv", "a", "1"],
+            ["abort", "not-a-uuid"],
+            ["destroy", "not-a-uuid"],
+            ["header", "not-a-uuid", "a.csv", "a", "1"],
+        ):
+            r = subprocess.run([sys.executable, "-m", "studio", *argv], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, argv)
+            self.assertNotIn("Traceback", r.stderr, argv)
+            lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, (argv, r.stderr))
+            self.assertRegex(lines[0], r"[가-힣]", (argv, lines))
 if __name__ == "__main__": unittest.main()

@@ -3,15 +3,35 @@ from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from studio.db import PGError, connect
-from studio.look import ask_import, find_orphans, kind_ko, load_look, render_look_html
-from studio.parse import IMAGE_EXTS, fit_seg, mkdir_private, read_file_isolated, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder, write_private_text
+from studio.look import ask_import, find_orphans, finding_summary_ko, is_locked_file, kind_ko, load_look, render_look_html
+from studio.parse import IMAGE_EXTS, fit_seg, mkdir_private, read_file_isolated, release_reader_tmp, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder, write_private_text
 MIGRATION, _LOCK = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201
+_RAW_TABLES = ("import", "file", "sheet", "sheet_col", "cell", "chat_message", "look_file", "look_table", "look_finding", "look_stat")
 _env = lambda k: os.environ.get(k, "").strip() or (_ for _ in ()).throw(SystemExit(f"{k} is required"))
 init_schema = lambda conn: conn.exec_script(MIGRATION.read_text(encoding="utf-8"))
 _kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".csv") else "chat" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
 @contextmanager
 def _tx(role: str):
     with connect(_env("DATABASE_URL")) as conn, conn.tx(): conn.execute(f"SET LOCAL ROLE {role}"); yield conn
+def _pg_not_found(exc: PGError, imp_id: str, label: str = ""):
+    if exc.code == "22P02" or (exc.code == "P0002" and "import_not_found" in exc.message): raise SystemExit(f"가져오기 기록을 찾을 수 없습니다: {imp_id}")
+    if exc.code == "P0002" and "sheet_not_found" in exc.message: raise SystemExit(f"시트를 찾을 수 없습니다: {label or imp_id}")
+    raise exc
+def _vacuum_raw(conn) -> None:
+    for t in _RAW_TABLES:
+        with suppress(PGError): conn.execute(f"VACUUM raw.{t}")
+def _parse_header_spec(spec: str) -> list[int]:
+    if (s := (spec or "").strip()).lower() in ("none", "없음"): return []
+    rows: set[int] = set()
+    for p in (x.strip() for x in s.split(",")) if s else ():
+        if "-" in p:
+            a, b = p.split("-", 1)
+            if not (a.isdigit() and b.isdigit()) or (ia := int(a)) < 1 or (ib := int(b)) < ia or ib - ia > 20: raise SystemExit(f"제목줄 지정이 올바르지 않습니다: {spec}")
+            rows.update(range(ia, ib + 1))
+        elif p.isdigit() and int(p) >= 1: rows.add(int(p))
+        else: raise SystemExit(f"제목줄 지정이 올바르지 않습니다: {spec}")
+    if not rows or len(rows) > 20: raise SystemExit(f"제목줄 지정이 올바르지 않습니다: {spec}")
+    return sorted(rows)
 def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err: str | None):
     kind_g, done, err_r, sheets, done_s, slist, pre_u, cbuf, mbuf, cur_i, cur_sid, cur_sn, last_r = _kind_g(ext), None, None, {}, set(), [], [], [], [], 0, None, "", 0
     flush_c = lambda: (conn.execute("SELECT raw.add_cells($1::uuid,$2::bigint,$3::jsonb)", [imp_id, cur_sid, cbuf]), cbuf.clear()) if (cbuf and cur_sid is not None) else None
@@ -23,7 +43,7 @@ def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err
                 except json.JSONDecodeError: break
                 t = obj.get("t")
                 if t == "sheet_list": slist, pre_u = obj.get("names", []), list(obj.get("unread", []))
-                elif t == "sheet": flush_c(); cur_i = int(obj["idx"]); cur_sid = conn.one("SELECT raw.add_sheet($1::uuid,$2::bigint,$3::int,$4,$5::int,$6::jsonb,false,$7::boolean)", [imp_id, fid, cur_i, obj["name"], obj["hdr"], obj["cols"], bool(obj.get("hidden", False))])[0]; sheets[cur_i] = cur_sid; cur_sn, last_r = obj["name"], 0
+                elif t == "sheet": flush_c(); cur_i = int(obj["idx"]); cur_sid = conn.one("SELECT raw.add_sheet($1::uuid,$2::bigint,$3::int,$4,0,'[]'::jsonb,false,$5::boolean)", [imp_id, fid, cur_i, obj["name"], bool(obj.get("hidden", False))])[0]; sheets[cur_i] = cur_sid; cur_sn, last_r = obj["name"], 0
                 elif t == "row": cur_sid = sheets.get(obj["idx"], cur_sid); last_r = max(last_r, int(obj.get("r", 0))); cbuf.extend(obj["cells"]); (flush_c() if len(cbuf) >= 500 else None)
                 elif t == "sheet_done": flush_c(); done_s.add(int(obj["idx"]))
                 elif t == "sheet_trunc": flush_c(); (conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, sid]) if (sid := sheets.get(obj["idx"])) else None)
@@ -31,7 +51,7 @@ def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err
                 elif t == "done": done = obj
                 elif t == "err": err_r = obj.get("reason")
         flush_c(); flush_m()
-    finally: Path(nd_path).unlink(missing_ok=True)
+    finally: release_reader_tmp(nd_path)
     if done and not kill_err: return done["kind"], done["read_status"], done.get("taken_at"), done.get("place_status", "unchecked" if done["kind"] == "image" else "absent"), done.get("extracted_text"), done.get("meta", {})
     if (inc := cur_sid is not None and cur_i not in done_s): conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, cur_sid])
     un = pre_u + [f"sheet:{nm}(interrupted)" for i, nm in enumerate(slist, 1) if i not in done_s and not (inc and i == cur_i and last_r > 0)]
@@ -48,7 +68,7 @@ def cmd_intake(a) -> int:
         for rel, path, st in items:
             try: sha, size, dst = stream_store_file(path, fdir)
             except OSError as exc: conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 읽기 실패 건너뜀: {rel}", {"file": rel, "error": safe_text(exc.strerror or str(exc))}]); continue
-            n_files += 1; mtime, ext = safe_mtime(st.st_mtime), Path(rel).suffix.lower(); fast, nd_path, kill_err = read_file_isolated(dst, rel)
+            n_files += 1; mtime, ext = safe_mtime(st.st_mtime), Path(rel).suffix.lower(); fast, nd_path, kill_err = read_file_isolated(dst, rel, fdir)
             try:
                 conn.execute("SAVEPOINT f_sp")
                 try:
@@ -61,53 +81,52 @@ def cmd_intake(a) -> int:
                     conn.execute("RELEASE SAVEPOINT f_sp")
                 except PGError as exc:
                     if exc.code[:2] in ("08", "57"): raise
-                    conn.execute("ROLLBACK TO SAVEPOINT f_sp; RELEASE SAVEPOINT f_sp"); kg = _kind_g(ext)
-                    conn.execute("SAVEPOINT f_fb")
+                    conn.execute("ROLLBACK TO SAVEPOINT f_sp; RELEASE SAVEPOINT f_sp"); kg = _kind_g(ext); conn.execute("SAVEPOINT f_fb")
                     try: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,'kept, not read',$6::timestamptz,NULL,$7,NULL,$8::jsonb)", [imp_id, rel, sha, size, kg, mtime, "unchecked" if kg == "image" else "absent", {"reason": safe_text(str(exc))}]); conn.execute("RELEASE SAVEPOINT f_fb")
                     except PGError as exc2:
                         if exc2.code[:2] in ("08", "57"): raise
                         conn.execute("ROLLBACK TO SAVEPOINT f_fb; RELEASE SAVEPOINT f_fb"); n_files -= 1; conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 기록 실패 건너뜀: {rel}", {"file": rel, "error": safe_text(str(exc))}])
-            finally: (Path(nd_path).unlink(missing_ok=True) if nd_path else None)
-        conn.execute("SELECT set_config('studio.analyze_phase',$1,true)", ["tables"])
+            finally: release_reader_tmp(nd_path)
         conn.execute("SELECT raw.analyze_import($1::uuid)", [imp_id])
-        tmo_ms = max(1, int(os.environ.get("STUDIO_ANALYZE_TIMEOUT_MS", "30000")))
-        conn.execute("SAVEPOINT cmp_sp")
-        try:
-            conn.execute("SELECT set_config('studio.analyze_phase',$1,true)", ["compare"])
-            conn.execute("SELECT set_config('statement_timeout',$1,true)", [f"{tmo_ms}ms"])
-            conn.execute("SELECT raw.analyze_import($1::uuid)", [imp_id])
-            conn.execute("SELECT set_config('statement_timeout','0',true)")
-            conn.execute("RELEASE SAVEPOINT cmp_sp")
-        except PGError as exc:
-            if exc.code != "57014": raise
-            conn.execute("ROLLBACK TO SAVEPOINT cmp_sp; RELEASE SAVEPOINT cmp_sp")
-            conn.execute("SELECT set_config('statement_timeout','0',true)")
-            conn.execute("SELECT raw.add_finding($1::uuid,'analysis_incomplete',false,$2,$3::jsonb,1)", [imp_id, "표 비교가 시간 제한으로 완료되지 않았습니다", {"timeout_ms": tmo_ms}])
-            conn.execute("SELECT set_config('studio.analyze_phase',$1,true)", ["finish"])
-            conn.execute("SELECT raw.analyze_import($1::uuid)", [imp_id])
     with _tx("studio_look_reader") as conn: nt, nf = conn.one("SELECT (SELECT count(*) FROM raw.v_look_tables WHERE import_id=$1),(SELECT count(*) FROM raw.v_look_findings WHERE import_id=$1)", [imp_id])
     print(json.dumps({"import_id": imp_id, "state": "open", "files": n_files, "tables": nt, "findings": nf}, ensure_ascii=False) if a.json else f"{imp_id} (open, files={n_files}, findings={nf})"); return 0
+def cmd_header(a) -> int:
+    rows, who, tmo_ms = _parse_header_spec(a.rows), safe_text(a.who) or "unknown", max(1, int(os.environ.get("STUDIO_ANALYZE_TIMEOUT_MS", "30000")))
+    with _tx("studio_intake_writer") as conn:
+        try: rep = conn.one("SELECT raw.set_header($1::uuid,$2,$3,$4::jsonb,$5)", [a.import_id, a.file, a.sheet, rows, who])[0]
+        except PGError as exc: _pg_not_found(exc, a.import_id, f"{a.file} / {a.sheet}")
+        conn.execute("SAVEPOINT cmp_sp")
+        try: conn.execute("SELECT set_config('statement_timeout',$1,true)", [f"{tmo_ms}ms"]); conn.execute("SELECT raw.recompare_import($1::uuid,NULL)", [a.import_id]); conn.execute("SELECT set_config('statement_timeout','0',true)"); conn.execute("RELEASE SAVEPOINT cmp_sp")
+        except PGError as exc:
+            if exc.code != "57014": raise
+            conn.execute("ROLLBACK TO SAVEPOINT cmp_sp; RELEASE SAVEPOINT cmp_sp"); conn.execute("SELECT set_config('statement_timeout','0',true)"); conn.execute("SELECT raw.recompare_import($1::uuid,$2::int)", [a.import_id, tmo_ms])
+    print(json.dumps(rep, ensure_ascii=False)); return 0
 def cmd_look(a) -> int:
-    with _tx("studio_look_reader") as conn: look = load_look(conn, a.import_id, Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None)
+    with _tx("studio_look_reader") as conn:
+        try: look = load_look(conn, a.import_id, Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None)
+        except PGError as exc: _pg_not_found(exc, a.import_id)
     (write_private_text(Path(a.html), render_look_html(look)) if a.html else None)
-    print(json.dumps(look, ensure_ascii=False) if a.json else "\n".join([f"import={look['import']['id']} state={look['import']['state']} files={len(look['files'])} tables={len(look['tables'])} orphans={look['orphans']['count']}", *[f" - [{kind_ko(f['kind'])}]{' (추정)' if f['is_guess'] else ''} {f['summary']}" for f in look["findings"]]])); return 0
+    print(json.dumps(look, ensure_ascii=False) if a.json else "\n".join([f"import={look['import']['id']} state={look['import']['state']} files={len(look['files'])} tables={len(look['tables'])} orphans={look['orphans']['count']}", *[f" - [{kind_ko(f['kind'])}]{' (추정)' if f['is_guess'] else ''} {finding_summary_ko(f)}" for f in look["findings"]]])); return 0
 def cmd_destroy(a) -> int:
     fdir, removed = Path(_env("STUDIO_FILES")), []
     with connect(_env("DATABASE_URL")) as conn:
         conn.execute(f"SELECT pg_advisory_lock({_LOCK})")
         try:
-            with conn.tx(): conn.execute("SET LOCAL ROLE studio_intake_writer"); rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
+            with conn.tx():
+                conn.execute("SET LOCAL ROLE studio_intake_writer")
+                try: rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
+                except PGError as exc: _pg_not_found(exc, a.import_id)
             for sha in rep.get("unreferenced_sha256s", []):
                 if (p := fdir / sha[:2] / sha).exists(): p.unlink(); removed.append(sha)
                 with suppress(OSError): p.parent.rmdir()
         finally:
             with suppress(Exception): conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
+        _vacuum_raw(conn)
     rep["removed_sha256s"], rep["removed_blobs"] = removed, len(removed); print(json.dumps(rep, ensure_ascii=False)); return 0
 def cmd_purge_orphans(a) -> int:
     fdir = Path(_env("STUDIO_FILES"))
     if not a.yes:
-        with _tx("studio_look_reader") as conn:
-            conn.execute(f"SELECT pg_advisory_xact_lock_shared({_LOCK})"); orph = find_orphans(conn, fdir)
+        with _tx("studio_look_reader") as conn: conn.execute(f"SELECT pg_advisory_xact_lock_shared({_LOCK})"); orph = find_orphans(conn, fdir)
         print(json.dumps({"dry_run": True, "count": orph["count"], "sha256s": orph["sha256s"], "temp_files": orph["temp_files"], "removed_sha256s": [], "removed_temp_files": [], "removed_count": 0}, ensure_ascii=False)); return 0
     rem_s, rem_t = [], []
     with connect(_env("DATABASE_URL")) as conn:
@@ -118,19 +137,21 @@ def cmd_purge_orphans(a) -> int:
                 if (p := fdir / sha[:2] / sha).exists(): p.unlink(); rem_s.append(sha)
                 with suppress(OSError): p.parent.rmdir()
             for tmp in orph.get("temp_files", []):
-                if (p := fdir / tmp).exists(): p.unlink(); rem_t.append(tmp)
+                if (p := fdir / tmp).exists() and not is_locked_file(p):
+                    p.unlink(); rem_t.append(tmp)
+                    if p.parent != fdir:
+                        with suppress(OSError): p.parent.rmdir()
         finally:
             with suppress(Exception): conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
+        _vacuum_raw(conn)
     print(json.dumps({"dry_run": False, "removed_sha256s": rem_s, "removed_temp_files": rem_t, "removed_count": len(rem_s) + len(rem_t)}, ensure_ascii=False)); return 0
 def cmd_export(a) -> int:
     fdir, out = Path(_env("STUDIO_FILES")), Path(a.dest).resolve()
     if out.exists() and any(out.iterdir()): raise SystemExit(f"destination not empty: {out}")
     with _tx("studio_raw_reader") as conn:
         try: exists = conn.one("SELECT 1 FROM raw.import WHERE id=$1", [a.import_id])
-        except PGError as exc:
-            if exc.code == "22P02": raise SystemExit(f"import not found: {a.import_id}")
-            raise
-        if not exists: raise SystemExit(f"import not found: {a.import_id}")
+        except PGError as exc: _pg_not_found(exc, a.import_id)
+        if not exists: raise SystemExit(f"가져오기 기록을 찾을 수 없습니다: {a.import_id}")
         rows = conn.query("SELECT rel_path,sha256 FROM raw.file WHERE import_id=$1 ORDER BY rel_path", [a.import_id])
         skips = [r[0] for r in conn.query("SELECT lf.detail->>'file' FROM raw.look_finding lf WHERE lf.import_id=$1 AND lf.detail->>'file' IS NOT NULL AND (lf.kind='safety_skip' OR (lf.kind='not_read' AND NOT EXISTS (SELECT 1 FROM raw.file f WHERE f.import_id=lf.import_id AND f.rel_path=lf.detail->>'file'))) ORDER BY lf.id", [a.import_id]) if r[0]]
     out.mkdir(parents=True, exist_ok=True)
@@ -154,21 +175,23 @@ def _make_serve_server(host: str, port: int, import_id: str, fdir: Path | None) 
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'"); self.end_headers(); self.wfile.write(body)
     return _Srv((host, port), H)
 def cmd_serve(a) -> int:
-    fdir = Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None
-    srv = _make_serve_server(a.host, a.port, a.import_id, fdir)
+    srv = _make_serve_server(a.host, a.port, a.import_id, Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None)
     try: srv.serve_forever()
     finally: srv.server_close()
     return 0
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="studio"); s = p.add_subparsers(dest="cmd", required=True); s.add_parser("init")
     x = s.add_parser("intake"); x.add_argument("folder"); x.add_argument("--purpose", default="unknown"); x.add_argument("--who", default=os.environ.get("USER", "unknown")); x.add_argument("--json", action="store_true")
+    x = s.add_parser("header"); x.add_argument("import_id"); x.add_argument("file"); x.add_argument("sheet"); x.add_argument("rows"); x.add_argument("--who", default=os.environ.get("USER", "unknown")); x.add_argument("--json", action="store_true")
     x = s.add_parser("look"); x.add_argument("import_id"); x.add_argument("--html"); x.add_argument("--json", action="store_true")
     x = s.add_parser("ask"); x.add_argument("import_id"); x.add_argument("question"); x.add_argument("--max-chars", type=int, default=16000)
     for n in ("confirm", "abort", "destroy"): s.add_parser(n).add_argument("import_id")
     x = s.add_parser("export"); x.add_argument("import_id"); x.add_argument("dest"); s.add_parser("orphans").add_argument("--json", action="store_true")
     x = s.add_parser("purge-orphans"); x.add_argument("--yes", action="store_true"); x.add_argument("--json", action="store_true")
     x = s.add_parser("serve"); x.add_argument("import_id"); x.add_argument("--host", default="127.0.0.1"); x.add_argument("--port", type=int, default=8080); a = p.parse_args(argv)
-    prev_term = signal.getsignal(signal.SIGTERM); signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))
+    sigs = [(sig, signal.getsignal(sig)) for sig, code in ((signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 129)) if sig is not None]
+    for sig, code in ((signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 129)):
+        if sig is not None: signal.signal(sig, lambda _s, _f, c=code: (_ for _ in ()).throw(SystemExit(c)))
     try:
         if a.cmd == "init":
             with connect(_env("DATABASE_URL")) as conn: init_schema(conn); print(json.dumps({"schema": "raw", "status": "ok"})); return 0
@@ -177,7 +200,11 @@ def main(argv: list[str] | None = None) -> int:
                 if a.cmd == "orphans": orph = find_orphans(conn, Path(_env("STUDIO_FILES"))); print(json.dumps(orph, ensure_ascii=False) if a.json else "\n".join([f"orphans={orph['count']}", *orph["sha256s"], *orph["temp_files"]]))
                 elif a.cmd == "ask": print(json.dumps(ask_import(conn, a.import_id, a.question, a.max_chars), ensure_ascii=False))
                 elif a.cmd == "confirm": conn.execute("SELECT raw.confirm_import($1::uuid)", [a.import_id]); print(json.dumps({"import_id": a.import_id, "state": "committed"}))
-                else: rep = conn.one("SELECT raw.abort_import($1::uuid)", [a.import_id])[0]; rep["deleted_blobs"] = 0; print(json.dumps(rep, ensure_ascii=False))
+                else:
+                    try: rep = conn.one("SELECT raw.abort_import($1::uuid)", [a.import_id])[0]
+                    except PGError as exc: _pg_not_found(exc, a.import_id)
+                    rep["deleted_blobs"] = 0; print(json.dumps(rep, ensure_ascii=False))
             return 0
-        return {"intake": cmd_intake, "look": cmd_look, "destroy": cmd_destroy, "purge-orphans": cmd_purge_orphans, "export": cmd_export, "serve": cmd_serve}[a.cmd](a)
-    finally: signal.signal(signal.SIGTERM, prev_term)
+        return {"intake": cmd_intake, "header": cmd_header, "look": cmd_look, "destroy": cmd_destroy, "purge-orphans": cmd_purge_orphans, "export": cmd_export, "serve": cmd_serve}[a.cmd](a)
+    finally:
+        for sig, prev in sigs: signal.signal(sig, prev)
