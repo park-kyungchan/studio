@@ -6,7 +6,7 @@ from studio.db import PGError, connect
 from studio.look import _STATE_KO, _load_rows_inner, find_orphans, find_text, finding_summary_ko, kind_ko, list_imports, load_look, render_look_html
 from studio.parse import IMAGE_EXTS, fit_seg, mkdir_private, read_file_isolated, release_reader_tmp, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder, write_private_text
 MIGRATION, _LOCK, _SEP_WORDS = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201, {"comma": ",", "semicolon": ";", "tab": "\t"}
-_RAW_TABLES = ("import", "file", "sheet", "sheet_col", "cell", "look_file", "look_table", "look_finding", "look_stat")
+_RAW_TABLES = ("import", "not_kept", "file", "sheet", "sheet_col", "cell", "look_file", "look_table", "look_finding", "look_stat")
 _env = lambda k: os.environ.get(k, "").strip() or (_ for _ in ()).throw(SystemExit(f"{k} is required"))
 init_schema = lambda conn: conn.exec_script(MIGRATION.read_text(encoding="utf-8"))
 _kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".csv") else "text" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
@@ -99,33 +99,42 @@ def cmd_intake(a) -> int:
     mkdir_private(fdir)
     if total_b * 2 > (free_b := shutil.disk_usage(fdir).free): raise ValueError(f"folder size ({total_b}B) exceeds half of free disk ({free_b}B)")
     src_l, who, purp = safe_text(str(folder.resolve())), safe_text(a.who) or "unknown", safe_text(a.purpose) or "unknown"
-    not_kept = sum(1 for k, _, _, det in notes if k == "safety_skip" or (k == "not_read" and "stored_path" not in det))
+    renamed_meta = {det["stored_path"]: {k: det[k] for k in ("original_path", "original_path_hex") if k in det} for k, _, _, det in notes if k == "renamed" and "stored_path" in det}
+    unkept_items = [(det.get("file", ""), det.get("reason") or det.get("error") or "") for k, _, _, det in notes if k == "safety_skip" or (k == "not_read" and "stored_path" not in det)]
+    not_kept = len(unkept_items)
     with _tx("studio_intake_writer") as conn:
         conn.execute(f"SELECT pg_advisory_xact_lock_shared({_LOCK})"); imp_id = conn.one("SELECT raw.open_import($1,$2,$3)::text", [src_l, who, purp])[0]
+        for uk_rel, uk_rsn in unkept_items: conn.execute("SELECT raw.add_not_kept($1::uuid,$2,$3)", [imp_id, uk_rel, uk_rsn])
         for kind, ig, sm, det in notes: conn.execute("SELECT raw.add_finding($1::uuid,$2,$3,$4,$5::jsonb,1)", [imp_id, kind, ig, sm, det])
         n_files = 0
         for rel, path, st in items:
             try: stored = stream_store_file(path, fdir); sha, size, dst = stored
-            except OSError as exc: not_kept += 1; conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 읽기 실패 건너뜀: {rel}", {"file": rel, "error": safe_text(exc.strerror or str(exc))}]); continue
+            except OSError as exc:
+                not_kept += 1; rsn = safe_text(exc.strerror or str(exc)) or ""
+                conn.execute("SELECT raw.add_not_kept($1::uuid,$2,$3)", [imp_id, rel, rsn])
+                conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 읽기 실패 건너뜀: {rel}", {"file": rel, "error": rsn}]); continue
             if getattr(stored, "replaced", False): conn.execute("SELECT raw.add_finding($1::uuid,'blob_replaced',false,$2,$3::jsonb,1)", [imp_id, f"손상된 원본 파일 교체({rel}): 저장소 사본의 해시가 달라 새 사본으로 바꿈", {"file": rel, "sha256": sha, "reason": "corrupt_blob_replaced"}])
             n_files += 1; mtime, ext = safe_mtime(st.st_mtime), Path(rel).suffix.lower(); fast, nd_path, kill_err = read_file_isolated(dst, rel, fdir, sep=sep_map.get(rel))
+            extra_meta = renamed_meta.get(rel, {})
             try:
                 conn.execute("SAVEPOINT f_sp")
                 try:
-                    if fast is not None: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,NULL,'absent',NULL,$8::jsonb)", [imp_id, rel, sha, size, fast["kind"], fast["read_status"], mtime, fast["meta"]])
+                    if fast is not None: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,NULL,'absent',NULL,$8::jsonb)", [imp_id, rel, sha, size, fast["kind"], fast["read_status"], mtime, {**fast["meta"], **extra_meta}])
                     else:
-                        fid = conn.one("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,'other','kept, not read',$5::timestamptz,NULL,'absent',NULL,'{}'::jsonb)", [imp_id, rel, sha, size, mtime])[0]
+                        fid = conn.one("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,'other','kept, not read',$5::timestamptz,NULL,'absent',NULL,$6::jsonb)", [imp_id, rel, sha, size, mtime, extra_meta])[0]
                         k, rs, tk, pl, et, mt = _ingest_ndjson(conn, imp_id, fid, ext, nd_path, kill_err)
-                        if rs == "kept, not read": conn.execute("ROLLBACK TO SAVEPOINT f_sp"); conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,$8,$9,NULL,$10::jsonb)", [imp_id, rel, sha, size, k, rs, mtime, tk, pl, mt])
-                        else: conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8::jsonb)", [imp_id, fid, k, rs, tk, pl, et, mt])
+                        if rs == "kept, not read": conn.execute("ROLLBACK TO SAVEPOINT f_sp"); conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,$8,$9,NULL,$10::jsonb)", [imp_id, rel, sha, size, k, rs, mtime, tk, pl, {**mt, **extra_meta}])
+                        else: conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8::jsonb)", [imp_id, fid, k, rs, tk, pl, et, {**mt, **extra_meta}])
                     conn.execute("RELEASE SAVEPOINT f_sp")
                 except PGError as exc:
                     if exc.code[:2] in ("08", "57"): raise
                     conn.execute("ROLLBACK TO SAVEPOINT f_sp; RELEASE SAVEPOINT f_sp"); kg = _kind_g(ext); conn.execute("SAVEPOINT f_fb")
-                    try: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,'kept, not read',$6::timestamptz,NULL,$7,NULL,$8::jsonb)", [imp_id, rel, sha, size, kg, mtime, "unchecked" if kg == "image" else "absent", {"reason": safe_text(str(exc))}]); conn.execute("RELEASE SAVEPOINT f_fb")
+                    try: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,'kept, not read',$6::timestamptz,NULL,$7,NULL,$8::jsonb)", [imp_id, rel, sha, size, kg, mtime, "unchecked" if kg == "image" else "absent", {"reason": safe_text(str(exc)), **extra_meta}]); conn.execute("RELEASE SAVEPOINT f_fb")
                     except PGError as exc2:
                         if exc2.code[:2] in ("08", "57"): raise
-                        conn.execute("ROLLBACK TO SAVEPOINT f_fb; RELEASE SAVEPOINT f_fb"); n_files -= 1; not_kept += 1; conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 기록 실패 건너뜀: {rel}", {"file": rel, "error": safe_text(str(exc))}])
+                        conn.execute("ROLLBACK TO SAVEPOINT f_fb; RELEASE SAVEPOINT f_fb"); n_files -= 1; not_kept += 1; rsn = safe_text(str(exc)) or ""
+                        conn.execute("SELECT raw.add_not_kept($1::uuid,$2,$3)", [imp_id, rel, rsn])
+                        conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 기록 실패 건너뜀: {rel}", {"file": rel, "error": rsn}])
             finally: release_reader_tmp(nd_path)
         if not_kept: conn.execute("SELECT raw.set_not_kept($1::uuid,$2::int)", [imp_id, not_kept])
         conn.execute("SELECT raw.analyze_import($1::uuid)", [imp_id])
@@ -174,7 +183,7 @@ def cmd_export(a) -> int:
     with _tx("studio_raw_reader") as conn:
         if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [a.import_id]): raise PGError("P0002", "import_not_found")
         rows = conn.query("SELECT rel_path,sha256 FROM raw.file WHERE import_id=$1 ORDER BY rel_path", [a.import_id])
-        skips = [r[0] for r in conn.query("SELECT lf.detail->>'file' FROM raw.look_finding lf WHERE lf.import_id=$1 AND lf.detail->>'file' IS NOT NULL AND (lf.kind='safety_skip' OR (lf.kind='not_read' AND NOT EXISTS (SELECT 1 FROM raw.file f WHERE f.import_id=lf.import_id AND f.rel_path=lf.detail->>'file'))) ORDER BY lf.id", [a.import_id]) if r[0]]
+        skips = [r[0] for r in conn.query("SELECT rel_path FROM raw.not_kept WHERE import_id=$1 ORDER BY id", [a.import_id]) if r[0]]
     out.mkdir(parents=True, exist_ok=False)
     for rel, sha in rows:
         dst = (out / "/".join(fit_seg(seg, seg.encode("utf-8"), 255) for seg in rel.split("/"))).resolve(); dst.relative_to(out); dst.parent.mkdir(parents=True, exist_ok=True)
@@ -228,7 +237,13 @@ def main(argv: list[str] | None = None) -> int:
                 if a.cmd == "list":
                     items = list_imports(conn)
                     print(json.dumps(items, ensure_ascii=False) if a.json else ("\n".join(f"{it['id']}  {it['imported_at']}  {_STATE_KO.get(it['state'], it['state'])}  {it['file_count']}개  {it['source']}" for it in items) if items else "가져오기 기록이 없습니다"))
-                elif a.cmd == "orphans": conn.execute(f"SELECT pg_advisory_xact_lock_shared({_LOCK})"); orph = find_orphans(conn, Path(_env("STUDIO_FILES"))); print(json.dumps(orph, ensure_ascii=False) if a.json else "\n".join([f"orphans={orph['count']}", *orph["sha256s"], *orph["temp_files"]]))
+                elif a.cmd == "orphans":
+                    got = conn.one(f"SELECT pg_try_advisory_xact_lock({_LOCK})")
+                    if not got or not got[0]:
+                        print("가져오기가 실행 중입니다. 끝난 뒤 다시 실행해 주세요", file=sys.stderr)
+                        return 1
+                    orph = find_orphans(conn, Path(_env("STUDIO_FILES")))
+                    print(json.dumps(orph, ensure_ascii=False) if a.json else "\n".join([f"orphans={orph['count']}", *orph["sha256s"], *orph["temp_files"]]))
                 elif a.cmd == "find":
                     rep = find_text(conn, a.import_id, a.text, a.limit)
                     if rep["shown"] < rep["matched"]: print(f"전체 {rep['matched']}건 중 {rep['shown']}건만 표시", file=sys.stderr)

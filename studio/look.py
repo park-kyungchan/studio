@@ -2,9 +2,9 @@ import fcntl, html, os, re, unicodedata
 from pathlib import Path
 from studio.db import PGError
 from studio.parse import READER_TMP_DIR
-_ORDER = {"contradiction": 0, "analysis_incomplete": 1, "blob_replaced": 2, "not_read": 3, "safety_skip": 4, "duplicate_row": 5, "duplicate_file": 6, "empty": 7, "similar_row": 8}
+_ORDER = {"contradiction": 0, "analysis_incomplete": 1, "blob_replaced": 2, "not_read": 3, "renamed": 4, "safety_skip": 5, "duplicate_row": 6, "duplicate_file": 7, "empty": 8, "similar_row": 9}
 _HEX = set("0123456789abcdef")
-_KIND_KO = {"contradiction": "값 충돌", "blob_replaced": "원본 교체", "analysis_incomplete": "비교 미완료", "not_read": "읽지 않음", "safety_skip": "안전 건너뜀", "duplicate_row": "중복 행", "duplicate_file": "중복 파일", "empty": "빈 곳", "similar_row": "비슷한 행"}
+_KIND_KO = {"contradiction": "값 충돌", "blob_replaced": "원본 교체", "analysis_incomplete": "비교 미완료", "not_read": "읽지 않음", "renamed": "이름 바뀜", "safety_skip": "안전 건너뜀", "duplicate_row": "중복 행", "duplicate_file": "중복 파일", "empty": "빈 곳", "similar_row": "비슷한 행"}
 _FILE_KIND_KO, _STATE_KO = {"spreadsheet": "표", "csv": "CSV", "text": "텍스트", "image": "사진", "pdf": "PDF", "archive": "압축", "other": "기타"}, {"open": "열림", "committed": "확정됨", "aborted": "취소됨"}
 _VAL_KIND_KO = {"text": "문자", "number": "숫자", "phone": "전화번호", "money": "금액", "date": "날짜", "formula": "수식", "mixed": "혼합", "empty": "비어 있음"}
 _REASON_KO = {
@@ -100,22 +100,24 @@ def find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
     if not imp_row: raise PGError("P0002", "import_not_found")
     not_kept = int(imp_row[0] or 0)
     file_nums = {rel: i for i, (rel,) in enumerate(conn.query("SELECT rel_path FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path", [import_id]), 1)}
-    hits = [{"file_num": file_nums.get(rel), "file": rel, "sheet": sh, "row": rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}
+    file_orig = {rel: orig for rel, orig in conn.query("SELECT rel_path,meta->>'original_path' FROM raw.file WHERE import_id=$1::uuid AND meta ? 'original_path' ORDER BY rel_path", [import_id]) if orig}
+    hits = [{**{"file_num": file_nums.get(rel), "file": rel, "sheet": sh, "row": rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}, **({"original_path": file_orig[rel]} if rel in file_orig else {})}
             for rel, sh, rn, hdr_dec, hrows, txt, vals in conn.query(_sheet_rows_sql(False, True), [import_id])
             if any(v and needle in _norm_find(v) for v in (vals or ()))]
     for rel, kind, ext in conn.query("SELECT rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1::uuid AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
-        hits.extend({"file_num": file_nums.get(rel), "file": rel, "sheet": kind, "row": lno, "header": None, "text": ln} for lno, ln in enumerate(ext.splitlines(), 1) if needle in _norm_find(ln))
+        orig_kw = {"original_path": file_orig[rel]} if rel in file_orig else {}
+        hits.extend({**{"file_num": file_nums.get(rel), "file": rel, "sheet": kind, "row": lno, "header": None, "text": ln}, **orig_kw} for lno, ln in enumerate(ext.splitlines(), 1) if needle in _norm_find(ln))
     hits.sort(key=lambda h: (h["file"], h["sheet"], h["row"]))
     not_fully_read = [{"file_num": file_nums.get(rel), "file": rel, "status": _status_ko(rs, rsn)}
                       for rel, rs, rsn in conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid AND read_status<>'read' ORDER BY rel_path", [import_id])]
     shown = hits[:limit]
     return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "not_kept": not_kept, "not_fully_read": not_fully_read, "hits": shown}
 def _resolve_file(conn, import_id: str, file_arg: str):
-    if (exact := conn.query("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text FROM raw.file WHERE import_id=$1::uuid AND rel_path=$2", [import_id, file_arg])): return exact[0]
+    if (exact := conn.query("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text,meta->>'original_path' FROM raw.file WHERE import_id=$1::uuid AND rel_path=$2", [import_id, file_arg])): return exact[0]
     if re.fullmatch(r"#[1-9]\d{0,8}", file_arg):
-        if (by_num := conn.one("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path OFFSET $2 LIMIT 1", [import_id, int(file_arg[1:]) - 1])): return by_num
+        if (by_num := conn.one("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text,meta->>'original_path' FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path OFFSET $2 LIMIT 1", [import_id, int(file_arg[1:]) - 1])): return by_num
         raise PGError("P0002", "file_not_found")
-    matches = conn.query("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text FROM raw.file WHERE import_id=$1::uuid AND normalize(rel_path,NFC)=normalize($2,NFC) ORDER BY rel_path", [import_id, file_arg])
+    matches = conn.query("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text,meta->>'original_path' FROM raw.file WHERE import_id=$1::uuid AND normalize(rel_path,NFC)=normalize($2,NFC) ORDER BY rel_path", [import_id, file_arg])
     if not matches: raise PGError("P0002", "file_not_found")
     if len(matches) > 1:
         pos = {rel: i for i, (rel,) in enumerate(conn.query("SELECT rel_path FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path", [import_id]), 1)}
@@ -133,7 +135,9 @@ def _load_rows_inner(conn, import_id: str, file_arg: str, sheet_arg: str | None 
     if to_row is not None and to_row < 1: raise ValueError("끝 줄은 1 이상이어야 합니다")
     if from_row is not None and to_row is not None and to_row < from_row: raise ValueError("끝 줄이 시작 줄보다 작습니다")
     if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [import_id]): raise PGError("P0002", "import_not_found")
-    fid, rel, kind, rstat, rreason, sep, ext_text = _resolve_file(conn, import_id, file_arg)
+    f_row = _resolve_file(conn, import_id, file_arg)
+    fid, rel, kind, rstat, rreason, sep, ext_text = f_row[:7]
+    orig_path = f_row[7] if len(f_row) > 7 else None
     if sheet_arg is not None:
         sid, sname, hdr_dec, hrows = _resolve_sheet(conn, import_id, fid, sheet_arg); hdr = _header_label(hdr_dec, hrows)
         all_rows = [{"file": r, "sheet": sh, "row": rn, "header": _header_label(hd, hr), "text": tx or ""} for r, sh, rn, hd, hr, tx in conn.query(_sheet_rows_sql(True), [import_id, sid])]
@@ -149,6 +153,7 @@ def _load_rows_inner(conn, import_id: str, file_arg: str, sheet_arg: str | None 
     sel = [r for r in all_rows if (from_row is None or r["row"] >= from_row) and (to_row is None or r["row"] <= to_row)]
     shown = sel[:200] if to_row is None else sel
     rep = {"import_id": import_id, "file": rel, "sheet": sname, "header": hdr, "read_status": _status_ko(rstat, rreason), "total": len(all_rows), "shown": len(shown), "rows": shown}
+    if orig_path: rep["original_path"] = orig_path
     if (sep_l := _sep_ko(sep)): rep["separator"] = sep_l
     return rep, len(shown) < len(sel)
 def load_rows(conn, import_id: str, file_arg: str, sheet_arg: str | None = None, from_row: int | None = None, to_row: int | None = None) -> dict:

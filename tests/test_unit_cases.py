@@ -146,6 +146,8 @@ class _RowStubConn:
         if "FROM raw.file" in sql and "normalize(rel_path,NFC)=normalize($2,NFC)" in sql:
             target = unicodedata.normalize("NFC", params[1])
             return [f for f in self._all_files() if unicodedata.normalize("NFC", f[1]) == target]
+        if "SELECT rel_path,meta->>'original_path' FROM raw.file" in sql:
+            return []
         if "SELECT rel_path FROM raw.file" in sql and "ORDER BY rel_path" in sql:
             return [(f[1],) for f in self._all_files()]
         if "FROM raw.sheet" in sql and "sheet_name=$3" in sql:
@@ -459,6 +461,8 @@ class StudioUnitCaseTests(unittest.TestCase):
             def execute(self, sql, params=None): self.sqls.append(sql)
             def one(self, sql, params=None):
                 self.sqls.append(sql)
+                if "pg_try_advisory_xact_lock" in sql:
+                    return (True,)
                 if "raw.orphan_blobs" in sql:
                     return ([s for s in params[0] if s != keep_sha],)
                 return (None,)
@@ -723,7 +727,10 @@ class StudioUnitCaseTests(unittest.TestCase):
             @contextmanager
             def tx(self): yield self
             def execute(self, sql, params=None): pass
-            def one(self, sql, params=None): return (params[0],)
+            def one(self, sql, params=None):
+                if "pg_try_advisory_xact_lock" in sql:
+                    return (True,)
+                return (params[0],)
         buf_k9 = io.StringIO()
         with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir_k9), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
              mock.patch.object(climod, "connect", return_value=_ListOrphConn()), \

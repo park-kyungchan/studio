@@ -115,7 +115,7 @@ def walk_safe_folder(root: Path):
                 raw_b, orig = os.fsencode(rr_rel), safe_text(rr_rel)
                 det = {"file": sr, "stored_path": sr, "original_path": orig}
                 if orig.encode("utf-8") != raw_b: det["original_path_hex"] = raw_b.hex()
-                notes.append(("not_read", False, f"파일 경로 변경({sr}): 원본 {orig}", det))
+                notes.append(("renamed", False, f"파일 경로 변경({sr}): 원본 {orig}", det))
     return items, notes, total
 _fmt_val = lambda v: None if v is None else ("TRUE" if v else "FALSE") if isinstance(v, bool) else v.strftime("%Y-%m-%d" if (v.hour == v.minute == v.second == 0) else "%Y-%m-%d %H:%M:%S") if isinstance(v, datetime.datetime) else v.isoformat() if isinstance(v, datetime.date) else safe_text(str(v))
 def _check_xlsx_zip(path: Path) -> tuple[str | None, list[str]]:
@@ -262,7 +262,8 @@ def _child_parse(path: Path, ext: str, stem: str, fp, sep: str | None = None):
         if sep is None: sep = _detect_csv_sep(text)
         if sep is None:
             body, _, trunc = _collect_lines(text, mt)
-            meta = {"encoding": enc, "reason": "구분 기호를 사람이 정해야 함: intake --sep", **({"unread_parts": ["text_truncated"]} if trunc else {})}
+            reason = "구분 기호를 사람이 정해야 함: intake --sep; 글자가 길어 일부만 보관함" if trunc else "구분 기호를 사람이 정해야 함: intake --sep"
+            meta = {"encoding": enc, "reason": reason, **({"unread_parts": ["text_truncated"]} if trunc else {})}
             rs = "partial (separator unknown, text cut)" if trunc else "partial (separator unknown)"
             return done("csv", rs, meta, extracted_text=body)
         mk = f"__STUDIO_EOF_{uuid.uuid4().hex}__\n"; mk_c = lambda ri, r: (ri, [{"r": ri, "c": ci, "ref": f"{_col(ci)}{ri}", "v": v, "f": v if v.startswith("=") else None, "isf": v.startswith("="), "ism": False, "mr": None, "ish": False} for ci, v in enumerate(r, 1) if v != ""])
