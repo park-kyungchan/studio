@@ -773,5 +773,253 @@ raise SystemExit(mod.main({args!r}))
         self.assertIn("일부만 보관", sk)
 
 
+class InstallScriptTests(unittest.TestCase):
+    IMAGE = "postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="studio_inst_"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+        self.root = self.tmp / "var_lib_studio"
+        self.opt = self.tmp / "opt_studio"
+        self.bin_path = self.tmp / "studio_bin"
+        self.stub_bin = self.tmp / "stub_bin"
+        self.log_dir = self.tmp / "logs"
+        for d in (self.stub_bin, self.log_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        self.docker_log = self.log_dir / "docker.jsonl"
+        self.docker_state = self.log_dir / "docker_state.json"
+        self.pid_counter = self.log_dir / "pid_idx.txt"
+        self.pip_log = self.log_dir / "pip.jsonl"
+        self.nice_log = self.log_dir / "nice.jsonl"
+
+        self.real_git = shutil.which("git")
+        self.real_python = sys.executable
+
+        # Rewrite only ROOT, OPT, BIN in a test copy of deploy/install.
+        src = _DEPLOY_INSTALL.read_text(encoding="utf-8")
+        for old, new in (
+            ('ROOT="/var/lib/studio"', f'ROOT="{self.root}"'),
+            ('OPT="/opt/studio"', f'OPT="{self.opt}"'),
+            ('BIN="/usr/local/bin/studio"', f'BIN="{self.bin_path}"'),
+        ):
+            self.assertEqual(src.count(old), 1, f"expected single occurrence of {old}")
+            src = src.replace(old, new, 1)
+        self.install_copy = self.tmp / "install"
+        _write_exec(self.install_copy, src)
+
+        # Stub: id
+        _write_exec(self.stub_bin / "id", "#!/usr/bin/env bash\necho 0\n")
+
+        # Stub: pip
+        _write_exec(
+            self.stub_bin / "pip",
+            f"""#!{self.real_python}
+import json, sys
+with open({str(self.pip_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(0)
+""",
+        )
+
+        # Stub: python3 (handles -m venv, delegates everything else to real python3)
+        _write_exec(
+            self.stub_bin / "python3",
+            f"""#!{self.real_python}
+import os, shutil, sys
+args = sys.argv[1:]
+if len(args) >= 3 and args[0] == "-m" and args[1] == "venv":
+    vbin = os.path.join(args[2], "bin")
+    os.makedirs(vbin, exist_ok=True)
+    py_p = os.path.join(vbin, "python")
+    with open(py_p, "w", encoding="utf-8") as f:
+        f.write("#!/usr/bin/env bash\\nexit 0\\n")
+    os.chmod(py_p, 0o755)
+    pip_p = os.path.join(vbin, "pip")
+    shutil.copy2({str(self.stub_bin / "pip")!r}, pip_p)
+    os.chmod(pip_p, 0o755)
+    sys.exit(0)
+os.execv({self.real_python!r}, [{self.real_python!r}, *args])
+""",
+        )
+
+        # Stub: git (archive emits minimal tar, other subcommands delegate to real git)
+        _write_exec(
+            self.stub_bin / "git",
+            f"""#!{self.real_python}
+import io, os, sys, tarfile
+args = sys.argv[1:]
+if "archive" in args:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        data = b""
+        ti = tarfile.TarInfo("requirements.txt")
+        ti.size = len(data)
+        tf.addfile(ti, io.BytesIO(data))
+    sys.stdout.buffer.write(buf.getvalue())
+    sys.stdout.buffer.flush()
+    sys.exit(0)
+os.execv({self.real_git!r}, [{self.real_git!r}, *args])
+""",
+        )
+
+        # Stub: nice and systemd-run (avoids step 6 executing real /opt/studio)
+        _write_exec(
+            self.stub_bin / "nice",
+            f"""#!{self.real_python}
+import json, sys
+with open({str(self.nice_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(0)
+""",
+        )
+        _write_exec(
+            self.stub_bin / "systemd-run",
+            f"""#!{self.real_python}
+import os, sys
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    if args[i] in ("--scope", "-q"):
+        i += 1
+    elif args[i] == "-p":
+        i += 2
+    else:
+        break
+os.execvp(args[i], args[i:])
+""",
+        )
+
+        # Stub: docker
+        _write_exec(
+            self.stub_bin / "docker",
+            f"""#!{self.real_python}
+import json, os, sys
+log_p = {str(self.docker_log)!r}
+state_p = {str(self.docker_state)!r}
+counter_p = {str(self.pid_counter)!r}
+args = sys.argv[1:]
+with open(log_p, "a", encoding="utf-8") as f:
+    f.write(json.dumps(args, ensure_ascii=False) + "\\n")
+st = json.load(open(state_p, encoding="utf-8"))
+if args[:1] == ["inspect"]:
+    if not st.get("exists", True):
+        sys.exit(1)
+    sys.stdout.write(json.dumps([st["inspect"]]))
+    sys.exit(0)
+if args[:1] == ["start"]:
+    st["inspect"]["State"]["Running"] = True
+    json.dump(st, open(state_p, "w", encoding="utf-8"))
+    sys.exit(0)
+if args[:1] == ["run"]:
+    sys.exit(0)
+if args[:1] == ["exec"]:
+    cmd = args[2:]
+    if cmd and cmd[0] == "pg_isready":
+        sys.exit(0 if st.get("pg_ready", True) else 1)
+    if any("postmaster.pid" in a for a in cmd):
+        seq = st.get("pid_sequence", ["1"])
+        idx = int(open(counter_p).read().strip()) if os.path.exists(counter_p) else 0
+        val = seq[min(idx, len(seq) - 1)]
+        with open(counter_p, "w", encoding="utf-8") as f:
+            f.write(str(idx + 1))
+        sys.stdout.write(f"{{val}}\\n")
+        sys.exit(0)
+    sys.exit(1)
+sys.exit(0)
+""",
+        )
+
+    def _inspect_payload(self, *, image=None, mounts=None, running=True):
+        if image is None:
+            image = self.IMAGE
+        if mounts is None:
+            mounts = [
+                {"Type": "bind", "Source": str(self.root / "pg"), "Destination": "/var/lib/postgresql/data"},
+                {"Type": "bind", "Source": str(self.root / "run"), "Destination": "/var/run/postgresql"},
+            ]
+        return {
+            "Config": {"Image": image},
+            "Mounts": mounts,
+            "State": {"Running": running},
+        }
+
+    def _set_docker_state(self, *, inspect, exists=True, pg_ready=True, pid_sequence=None):
+        self.docker_state.write_text(json.dumps({
+            "exists": exists,
+            "inspect": inspect,
+            "pg_ready": pg_ready,
+            "pid_sequence": pid_sequence if pid_sequence is not None else ["1"],
+        }), encoding="utf-8")
+
+    def _read_jsonl(self, p: Path) -> list:
+        if not p.exists():
+            return []
+        return [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+    def _run_install(self):
+        env = {**os.environ, "PATH": f"{self.stub_bin}:{os.environ.get('PATH', '')}"}
+        return subprocess.run(
+            ["bash", str(self.install_copy)],
+            cwd=str(_REPO),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+    def test_install_existing_running_container(self):
+        self._set_docker_state(inspect=self._inspect_payload(running=True))
+        res = self._run_install()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self._read_jsonl(self.docker_log)
+        self.assertFalse(any(c[:1] == ["start"] for c in calls), calls)
+        self.assertFalse(any(c[:1] == ["run"] for c in calls), calls)
+        self.assertTrue(any(c[:1] == ["exec"] and any("postmaster.pid" in a for a in c) for c in calls), calls)
+
+    def test_install_existing_stopped_container_starts_it(self):
+        self._set_docker_state(inspect=self._inspect_payload(running=False))
+        res = self._run_install()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self._read_jsonl(self.docker_log)
+        self.assertIn(["start", "studio-pg"], calls)
+        self.assertFalse(any(c[:1] == ["run"] for c in calls), calls)
+
+    def test_install_refuses_other_image(self):
+        self._set_docker_state(inspect=self._inspect_payload(image="postgres:16", running=True))
+        res = self._run_install()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("이미지", res.stderr)
+        calls = self._read_jsonl(self.docker_log)
+        self.assertFalse(any(c[:1] in (["run"], ["start"]) for c in calls), calls)
+        self.assertFalse(self.opt.exists())
+        self.assertFalse(self.bin_path.exists())
+
+    def test_install_refuses_other_mount(self):
+        wrong_mounts = [
+            {"Type": "bind", "Source": "/other/pg", "Destination": "/var/lib/postgresql/data"},
+            {"Type": "bind", "Source": str(self.root / "run"), "Destination": "/var/run/postgresql"},
+        ]
+        self._set_docker_state(inspect=self._inspect_payload(mounts=wrong_mounts, running=True))
+        res = self._run_install()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("마운트", res.stderr)
+        calls = self._read_jsonl(self.docker_log)
+        self.assertFalse(any(c[:1] in (["run"], ["start"]) for c in calls), calls)
+        self.assertFalse(self.opt.exists())
+        self.assertFalse(self.bin_path.exists())
+
+    def test_install_waits_until_postmaster_pid_is_1(self):
+        self._set_docker_state(inspect=self._inspect_payload(running=True), pg_ready=True, pid_sequence=["-51", "1"])
+        res = self._run_install()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self._read_jsonl(self.docker_log)
+        pid_checks = [c for c in calls if c[:1] == ["exec"] and any("postmaster.pid" in a for a in c)]
+        ready_checks = [c for c in calls if c[:1] == ["exec"] and "pg_isready" in c]
+        self.assertEqual(len(pid_checks), 2, calls)
+        self.assertEqual(len(ready_checks), 2, calls)
+
+
 if __name__ == "__main__":
     unittest.main()

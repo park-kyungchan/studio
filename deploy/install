@@ -43,9 +43,7 @@ done
 
 # 2. Container studio-pg: verify if it already exists, otherwise create it.
 if docker inspect "$CONTAINER" >/dev/null 2>&1; then
-    INSPECT_JSON="$(docker inspect "$CONTAINER")"
-    CHECK_OUT="$(python3 - "$IMAGE" "$ROOT/pg" "$ROOT/run" <<'PY' <<< "$INSPECT_JSON"
-import json, sys
+    CHECK_PROG='import json, sys
 want_img, want_pg, want_run = sys.argv[1], sys.argv[2], sys.argv[3]
 data = json.load(sys.stdin)
 c = data[0] if isinstance(data, list) else data
@@ -65,9 +63,8 @@ if got_mounts != want_mounts:
     print("기존 컨테이너의 마운트 경로가 다릅니다")
     sys.exit(3)
 running = bool((c.get("State") or {}).get("Running", False))
-print("running" if running else "stopped")
-PY
-    )" || {
+print("running" if running else "stopped")'
+    CHECK_OUT="$(docker inspect "$CONTAINER" | python3 -c "$CHECK_PROG" "$IMAGE" "$ROOT/pg" "$ROOT/run")" || {
         echo "$CHECK_OUT" >&2
         exit 1
     }
@@ -93,7 +90,8 @@ fi
 # 3. Wait until PostgreSQL answers over the Unix socket (at most 60 seconds).
 ready=0
 for _ in $(seq 1 60); do
-    if docker exec "$CONTAINER" pg_isready -q -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then
+    if docker exec "$CONTAINER" pg_isready -q -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1 \
+        && [ "$(docker exec "$CONTAINER" head -n 1 /var/lib/postgresql/data/postmaster.pid 2>/dev/null || true)" = "1" ]; then
         ready=1
         break
     fi
