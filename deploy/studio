@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 PHONE_PORT = 8455
@@ -239,6 +240,32 @@ def _cmd_phone(args: list[str]) -> int:
         return _serve_phone(ts_bin, args[0])
 
 
+def _import_refusal(imp_id: str) -> str | None:
+    """Asks the program's list, so that no port opens for an import that is not there."""
+
+    def canon(s: str) -> str:
+        try:
+            return str(uuid.UUID(s))
+        except ValueError:
+            return s
+
+    unread = "가져오기 기록을 확인하지 못해 휴대폰 보기를 시작하지 않습니다"
+    try:
+        r = subprocess.run(
+            _program_cmd(["list", "--json"]), env=_prog_env(), capture_output=True, text=True, errors="replace", timeout=60
+        )
+    except subprocess.TimeoutExpired:
+        return unread
+    if r.returncode != 0:
+        said = " ".join(r.stderr.split())
+        return f"{unread}: {said}" if said else unread
+    try:
+        known = {canon(item["id"]) for item in json.loads(r.stdout)}
+    except (ValueError, TypeError, KeyError):
+        return unread
+    return None if canon(imp_id) in known else f"가져오기 기록을 찾을 수 없습니다: {imp_id}"
+
+
 def _serve_phone(ts_bin: str, imp_id: str) -> int:
     pre = _read_tailscale_serve_status(ts_bin)
     if pre is None:
@@ -250,6 +277,9 @@ def _serve_phone(ts_bin: str, imp_id: str) -> int:
         return 1
     if used:
         _err(f"tailnet 포트 {PHONE_PORT}가 이미 사용 중입니다")
+        return 1
+    if refusal := _import_refusal(imp_id):
+        _err(refusal)
         return 1
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:

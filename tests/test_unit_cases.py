@@ -153,6 +153,9 @@ class _RowStubConn:
         if "FROM raw.file" in sql and "normalize(rel_path,NFC)=normalize($2,NFC)" in sql:
             target = unicodedata.normalize("NFC", params[1])
             return [f for f in self._all_files() if unicodedata.normalize("NFC", f[1]) == target]
+        if "SELECT rel_path,read_status,meta->>'reason' FROM raw.file" in sql:
+            every = [(f[1], f[3], f[4]) for f in self._all_files()]
+            return [r for r in every if r[1] != "read"] if "read_status<>'read'" in sql else every
         if "SELECT rel_path,meta->>'original_path' FROM raw.file" in sql:
             return []
         if "SELECT rel_path FROM raw.file" in sql and "ORDER BY rel_path" in sql:
@@ -1138,6 +1141,21 @@ class StudioUnitCaseTests(unittest.TestCase):
             d2 = json.loads(out2.getvalue())
             self.assertEqual((d2["matched"], d2["shown"], len(d2["hits"])), (600, 600, 600))
             self.assertEqual(err2.getvalue().strip(), "")
+
+            # file names: listed apart from "matched", at most 100, said on stderr when more
+            named = [{"rel_path": f"사진/가나다{i:03d}.jpg", "read_status": "not read"} for i in range(101)]
+            named += [{"rel_path": "100%_a.hwp"}, {"rel_path": "100xxa.hwp"}]
+            conn_600.files = named
+            for q, total, shown, said in (("가 나 다", 101, 100, "이름에 검색어가 있는 파일 101개 중 100개만 표시"), ("100%_", 1, 1, "")):
+                out4, err4 = io.StringIO(), io.StringIO()
+                with mock.patch("sys.stdout", out4), mock.patch("sys.stderr", err4):
+                    self.assertEqual(climod.main(["find", "00000000-0000-0000-0000-000000000001", q]), 0)
+                d4 = json.loads(out4.getvalue())
+                self.assertEqual((d4["matched"], d4["files_matched"], len(d4["files"])), (0, total, shown), q)
+                self.assertEqual([x for x in err4.getvalue().splitlines() if x.startswith("이름에")], [said] if said else [])
+            self.assertEqual(d4["files"][0]["file"], "100%_a.hwp")
+            self.assertEqual(sorted(d4["files"][0]), ["file", "file_num", "read_status"])
+            conn_600.files = None
 
             # rows default 200 on 600 rows
             out3, err3 = io.StringIO(), io.StringIO()
