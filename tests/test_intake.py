@@ -443,4 +443,244 @@ class StudioIntakeTests(unittest.TestCase):
         p_pdf = d / "big.pdf"; p_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
         with mock.patch.dict(os.environ, {"STUDIO_MAX_TEXT_CHARS": "20"}), mock.patch("studio.parse.shutil.which", return_value="/usr/bin/pdftotext"), mock.patch("studio.parse.subprocess.run", return_value=subprocess.CompletedProcess(["pdftotext"], 0, ("A" * 50) + "\x0c\x0c", "")): ev_p = self._parse_ev(p_pdf, ".pdf", "big")[0]
         self.assertNotIn("row 1", ev_p["read_status"]); self.assertIn("text cut", ev_p["read_status"]); self.assertIn("text_truncated", ev_p["meta"].get("unread_parts", []))
+
+    def test_14_cases_1_2_3_4_ask_attendance_guess_and_particles(self):
+        import openpyxl  # type: ignore
+        d = self.tmp / "c1234"; d.mkdir()
+        # Case 1: tuition csv with blank paid cell + xlsx with uncached/empty formula cell
+        (d / "수강료.csv").write_text("이름,과목,청구액,납부액,미납액,연락처\n박다솜,피아노,180000,,180000,010-0000-0101\n", encoding="utf-8")
+        _make_raw_xlsx(d / "수식셀.xlsx", [("표", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>이름</t></is></c><c r="B1" t="inlineStr"><is><t>빈셀</t></is></c><c r="C1" t="inlineStr"><is><t>미계산</t></is></c><c r="D1" t="inlineStr"><is><t>읽기불가</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>한시우</t></is></c><c r="C2"><f>1+2</f></c><c r="D2" t="e"/></row></sheetData></worksheet>')])
+        # Case 2: attendance sheets (plain title, merged title + weekday row, partial merge, headerless)
+        att_rows = [["2026년 12월 출석부"] + [None] * 32, ["번호", "이름"] + [str(i) for i in range(1, 32)]]
+        for i in range(1, 81):
+            r = [str(i), f"출석생{i:02d}"] + [None] * 31
+            if i == 1: r[2], r[5], r[9] = "○", "×", "○"
+            else: r[2] = "○"
+            att_rows.append(r)
+        _make_xlsx(d / "출석1.xlsx", "출석", att_rows)
+        wds = ["화", "수", "목", "금", "토", "일", "월"]
+        att_wd = [att_rows[0], att_rows[1], [None, None] + [wds[(i - 1) % 7] for i in range(1, 32)]] + att_rows[2:]
+        _make_xlsx(d / "출석2_요일병합.xlsx", "출석요일", att_wd, merges=["A1:AG1"])
+        _make_xlsx(d / "출석3_부분병합.xlsx", "출석부분", att_rows, merges=["A1:E1"])
+        (d / "머리글없음.csv").write_text("박다솜,피아노,180000,010-0000-0101\n최라온,미술,200000,010-0000-0102\n", encoding="utf-8")
+        # Case 3: single-header empty sheet
+        (d / "빈단일머리글.csv").write_text("이름,과목\n", encoding="utf-8")
+        # Case 4: 50 students for particle queries + name ending in particle syllable
+        roster = ["이름,과목"] + ["최라온,미술", "김가은,피아노", "김가영,바이올린"] + [f"원생{i:02d},피아노" for i in range(1, 48)]
+        (d / "원생명단.csv").write_text("\n".join(roster) + "\n", encoding="utf-8")
+
+        with self._intake(d) as (imp_id, look):
+            # Case 1 assertions
+            ask1 = json.loads(self._run("ask", imp_id, "박다솜 수강료")[1])
+            t_row = next(e["text"] for e in ask1["evidence"] if e["file"] == "수강료.csv" and e["row"] == 2)
+            for part in ("이름: 박다솜", "과목: 피아노", "청구액: 180000", "납부액: (빈칸)", "미납액: 180000", "연락처: 010-0000-0101"):
+                self.assertIn(part, t_row)
+            self.assertNotIn("180000 | 180000", t_row)
+            ask_f = json.loads(self._run("ask", imp_id, "한시우")[1])
+            f_row = next(e["text"] for e in ask_f["evidence"] if e["file"] == "수식셀.xlsx" and e["row"] == 2)
+            self.assertIn("빈셀: (빈칸)", f_row); self.assertIn("미계산: =1+2", f_row); self.assertNotIn("읽기불가: (빈칸)", f_row)
+
+            # Case 2 assertions
+            by_t = {t["rel_path"]: t for t in look["tables"]}
+            for fn in ("출석1.xlsx", "출석3_부분병합.xlsx"):
+                self.assertEqual(by_t[fn]["row_count"], 80, fn)
+                self.assertEqual([c["name"] for c in by_t[fn]["columns"]], ["번호", "이름"] + [str(i) for i in range(1, 32)], fn)
+            self.assertEqual(by_t["출석2_요일병합.xlsx"]["row_count"], 80)
+            self.assertEqual(by_t["출석2_요일병합.xlsx"]["columns"][0]["name"], "번호")
+            self.assertEqual(by_t["출석2_요일병합.xlsx"]["columns"][1]["name"], "이름")
+            self.assertTrue(by_t["출석2_요일병합.xlsx"]["columns"][2]["name"].startswith("1"))
+            self.assertEqual(by_t["머리글없음.csv"]["header_row_count"], 0)
+            self.assertEqual(by_t["머리글없음.csv"]["row_count"], 2)
+            ask_att = json.loads(self._run("ask", imp_id, "출석생01")[1])
+            r_att1 = next(e["text"] for e in ask_att["evidence"] if e["file"] == "출석1.xlsx")
+            self.assertIn("1: ○", r_att1); self.assertIn("2: (빈칸)", r_att1); self.assertIn("4: ×", r_att1); self.assertIn("8: ○", r_att1)
+            r_att2 = next(e["text"] for e in ask_att["evidence"] if e["file"] == "출석2_요일병합.xlsx")
+            self.assertIn("2 / 수: (빈칸)", r_att2); self.assertIn("4 / 금: ×", r_att2)
+
+            # Case 3 assertions
+            html_out = render_look_html(look)
+            self.assertRegex(html_out, r"수강료\.csv.*?행\s*1\s*(?:\(추정\)|추정)")
+            emp_f = next(f for f in look["findings"] if f["kind"] == "empty" and "빈단일머리글.csv" in f["summary"])
+            self.assertTrue(emp_f["is_guess"])
+
+            # Case 4 assertions
+            base = [(e["file"], e["row"]) for e in json.loads(self._run("ask", imp_id, "최라온")[1])["evidence"] if e["file"] == "원생명단.csv"]
+            self.assertEqual(len(base), 1)
+            for q in ("최라온이", "최라온은", "최라온의", "최라온에게"):
+                got = [(e["file"], e["row"]) for e in json.loads(self._run("ask", imp_id, q)[1])["evidence"] if e["file"] == "원생명단.csv"]
+                self.assertEqual(got, base, q)
+            ge = [e["text"] for e in json.loads(self._run("ask", imp_id, "김가은")[1])["evidence"] if e["file"] == "원생명단.csv"]
+            self.assertTrue(any("김가은" in t for t in ge)); self.assertFalse(any("김가영" in t for t in ge))
+
+    def test_15_cases_5_6_purge_orphans_and_pg_stats_scrub(self):
+        # Case 5: cut intake + abort + live import -> purge-orphans dry-run vs --yes
+        d_live, d_cut, d_ab = self.tmp / "c5_live", self.tmp / "c5_cut", self.tmp / "c5_ab"
+        for x in (d_live, d_cut, d_ab): x.mkdir()
+        (d_live / "keep.csv").write_text("이름,값\n박다솜,100\n최라온,200\n", encoding="utf-8")
+        (d_cut / "cut.csv").write_text("이름,값\n임시절단,1\n", encoding="utf-8")
+        (d_ab / "ab.csv").write_text("이름,값\n취소자료,2\n", encoding="utf-8")
+        live_sha, cut_sha, ab_sha = _sha(d_live / "keep.csv"), _sha(d_cut / "cut.csv"), _sha(d_ab / "ab.csv")
+        imp_live = json.loads(self._run("intake", str(d_live), "--json")[1])["import_id"]
+        try:
+            from studio import parse as pmod
+            real_store = pmod.stream_store_file
+            def term_after_store(src, fdir): res = real_store(src, fdir); os.kill(os.getpid(), signal.SIGTERM); return res
+            with mock.patch("studio.cli.stream_store_file", side_effect=term_after_store):
+                with self.assertRaises(SystemExit) as se: self._run("intake", str(d_cut), "--json")
+                self.assertEqual(se.exception.code, 143)
+            imp_ab = json.loads(self._run("intake", str(d_ab), "--json")[1])["import_id"]
+            self._run("abort", imp_ab)
+            dangling = self.files_dir / ".tmp.77777.abc12345"; dangling.write_bytes(b"tmp")
+            rc_dry, out_dry = self._run("purge-orphans")
+            self.assertEqual(rc_dry, 0); self.assertIn(cut_sha, out_dry); self.assertIn(ab_sha, out_dry); self.assertIn(dangling.name, out_dry)
+            self.assertTrue((self.files_dir / cut_sha[:2] / cut_sha).exists() and (self.files_dir / ab_sha[:2] / ab_sha).exists() and dangling.exists())
+            rc_yes, out_yes = self._run("purge-orphans", "--yes")
+            self.assertEqual(rc_yes, 0); self.assertIn(cut_sha, out_yes); self.assertIn(ab_sha, out_yes); self.assertIn(dangling.name, out_yes)
+            self.assertFalse((self.files_dir / cut_sha[:2] / cut_sha).exists())
+            self.assertFalse((self.files_dir / ab_sha[:2] / ab_sha).exists())
+            self.assertFalse(dangling.exists())
+            self.assertTrue((self.files_dir / live_sha[:2] / live_sha).exists())
+            self.assertEqual(self._run("export", imp_live, str(self.tmp / "c5_exp"))[0], 0)
+
+            # Case 6: destroy scrubs pg_stats both when another import remains and when tables become empty
+            d_sec = self.tmp / "c6_sec"; d_sec.mkdir()
+            marker = "비밀원생_Z9X8Q7"
+            (d_sec / "secret.csv").write_text("이름,메모\n" + "\n".join(f"{marker},{marker}_{i}" for i in range(30)) + "\n", encoding="utf-8")
+            (d_sec / "chat.txt").write_text("\n".join(f"2026년 12월 4일 오후 3:{i:02d}, {marker} : {marker} 내용 {i}" for i in range(10, 30)) + "\n", encoding="utf-8")
+            imp_sec = json.loads(self._run("intake", str(d_sec), "--json")[1])["import_id"]
+            self._run("destroy", imp_sec)
+            with connect(self.db_url) as c:
+                stats_dump = json.dumps(c.query("SELECT tablename,attname,most_common_vals::text,histogram_bounds::text FROM pg_stats WHERE schemaname='raw'"), ensure_ascii=False)
+            self.assertNotIn(marker, stats_dump)
+        finally:
+            self._run("destroy", imp_live)
+        with connect(self.db_url) as c:
+            stats_empty = json.dumps(c.query("SELECT tablename,attname,most_common_vals::text,histogram_bounds::text FROM pg_stats WHERE schemaname='raw'"), ensure_ascii=False)
+        self.assertNotIn("박다솜", stats_empty); self.assertNotIn("최라온", stats_empty)
+
+    def test_16_cases_7_8_serve_live_404_nonblocking_perms_and_lost_db(self):
+        import http.client, socket, stat as statmod, threading
+        from studio import cli as climod
+        old_umask = os.umask(0o000)
+        try:
+            d = self.tmp / "c78"; d.mkdir(); (d / "a.csv").write_text("이름,값\n박다솜,100\n", encoding="utf-8")
+            imp_id = json.loads(self._run("intake", str(d), "--json")[1])["import_id"]
+            try:
+                sha = _sha(d / "a.csv"); blob = self.files_dir / sha[:2] / sha
+                self.assertEqual(statmod.S_IMODE(os.stat(self.files_dir).st_mode), 0o700)
+                self.assertEqual(statmod.S_IMODE(os.stat(blob.parent).st_mode), 0o700)
+                self.assertEqual(statmod.S_IMODE(os.stat(blob).st_mode), 0o600)
+                out_html = self.tmp / "c8_look.html"
+                self._run("look", imp_id, "--html", str(out_html))
+                self.assertEqual(statmod.S_IMODE(os.stat(out_html).st_mode), 0o600)
+
+                srv = climod._make_serve_server("127.0.0.1", 0, imp_id, self.files_dir)
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
+                idle = None
+                try:
+                    idle = socket.create_connection(("127.0.0.1", port), timeout=3)
+                    c1 = http.client.HTTPConnection("127.0.0.1", port, timeout=3); c1.request("GET", "/"); r1 = c1.getresponse(); b1 = r1.read(); c1.close()
+                    self.assertEqual(r1.status, 200); self.assertIn("들어온 자료 확인", b1.decode("utf-8"))
+                    self._run("destroy", imp_id); imp_id = None
+                    c2 = http.client.HTTPConnection("127.0.0.1", port, timeout=3); c2.request("GET", "/"); r2 = c2.getresponse(); b2 = r2.read(); c2.close()
+                    self.assertEqual(r2.status, 404); self.assertEqual(b2, b"")
+                finally:
+                    if idle: idle.close()
+                    srv.shutdown(); srv.server_close()
+
+                srv_none = climod._make_serve_server("127.0.0.1", 0, "00000000-0000-0000-0000-000000000000", self.files_dir)
+                p_none = srv_none.server_address[1]
+                th2 = threading.Thread(target=srv_none.serve_forever, daemon=True); th2.start()
+                try:
+                    c3 = http.client.HTTPConnection("127.0.0.1", p_none, timeout=3); c3.request("GET", "/"); r3 = c3.getresponse(); b3 = r3.read(); c3.close()
+                    self.assertEqual(r3.status, 404); self.assertEqual(b3, b"")
+                finally:
+                    srv_none.shutdown(); srv_none.server_close()
+            finally:
+                if imp_id: self._run("destroy", imp_id)
+        finally:
+            os.umask(old_umask)
+
+    def test_17_cases_9_10_android_chat_autovacuum_timeout_and_cancel(self):
+        # Case 9: Android KakaoTalk export
+        d = self.tmp / "c910"; d.mkdir()
+        (d / "안드로이드카톡.txt").write_text(
+            "2026년 12월 4일 금요일\n2026년 12월 4일 오후 3:11, 박다솜 어머님 : 오늘 피아노 보강 되나요?\n2026년 12월 4일 오후 3:12, 원장 : 네 가능합니다\n",
+            encoding="utf-8",
+        )
+        # Case 10a: autovacuum simulation (concurrent SHARE UPDATE EXCLUSIVE lock on raw.cell)
+        with connect(self.db_url) as lock_c, lock_c.tx():
+            lock_c.execute("LOCK TABLE raw.cell IN SHARE UPDATE EXCLUSIVE MODE")
+            with self._intake(d) as (imp_id, look):
+                self.assertEqual(look["files"][0]["kind"], "chat")
+                self.assertEqual(look["files"][0]["read_status"], "read")
+                ask = json.loads(self._run("ask", imp_id, "보강")[1])
+                self.assertTrue(any(e["sheet"] == "chat" and "박다솜 어머님" in e["text"] for e in ask["evidence"]), ask)
+
+        # Case 10b: comparison timeout keeps import and emits Korean finding
+        d_cmp = self.tmp / "c10_cmp"; d_cmp.mkdir()
+        for i in range(20):
+            (d_cmp / f"t{i:02d}.csv").write_text("이름,값\n" + "\n".join(f"학생{j:03d},{i+j}" for j in range(100)) + "\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"STUDIO_ANALYZE_TIMEOUT_MS": "1"}), self._intake(d_cmp) as (imp_t, look_t):
+            self.assertEqual(look_t["import"]["state"], "open")
+            self.assertEqual(len(look_t["files"]), 20)
+            self.assertGreater(len(look_t["tables"]), 0)
+            self.assertTrue(any("비교" in f["summary"] and ("완료" in f["summary"] or "끝나지" in f["summary"]) for f in look_t["findings"]), look_t["findings"])
+
+        # Case 10c: client exit cancels running server query
+        tag = "studio_cancel_probe_7711"
+        code = (
+            "import os, signal, sys; "
+            "from studio.db import connect; "
+            "signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143))); "
+            f"with connect(os.environ['DATABASE_URL']) as c: c.query('SELECT pg_sleep(30) /* {tag} */')"
+        )
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 5.0
+            seen = False
+            while time.monotonic() < deadline:
+                with connect(self.db_url) as c:
+                    if c.one("SELECT count(*) FROM pg_stat_activity WHERE query LIKE $1 AND pid <> pg_backend_pid()", [f"%{tag}%"])[0] > 0:
+                        seen = True; break
+                time.sleep(0.05)
+            self.assertTrue(seen, "probe query never started")
+            p.terminate()
+            p.wait(timeout=5)
+            with connect(self.db_url) as c:
+                left = c.one("SELECT count(*) FROM pg_stat_activity WHERE state='active' AND query LIKE $1 AND pid <> pg_backend_pid()", [f"%{tag}%"])[0]
+            self.assertEqual(left, 0)
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+
+    def test_18_case_11_korean_reasons_kinds_hidden_sheet_and_export_unknown(self):
+        d = self.tmp / "c11"; d.mkdir()
+        with zipfile.ZipFile(d / "묶음.zip", "w") as z: z.writestr("a.txt", "x")
+        (d / "매크로.xlsm").write_bytes(b"PK\x03\x04fake")
+        (d / "깨짐.csv").write_bytes(b"\xff\xfe\x00\x00bad")
+        (d / "구형.xls").write_bytes(b"\xd0\xcf\x11\xe0legacy")
+        ok_s = '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>이름</t></is></c><c r="B1" t="inlineStr"><is><t>금액</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>박다솜</t></is></c><c r="B2"><v>180000</v></c></row></sheetData></worksheet>'
+        with zipfile.ZipFile(d / "숨김포함.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+            z.writestr("_rels/.rels", _RELS)
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="보임" sheetId="1" r:id="rId1"/><sheet name="비밀시트" sheetId="2" state="hidden" r:id="rId2"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>')
+            z.writestr("xl/worksheets/sheet1.xml", ok_s); z.writestr("xl/worksheets/sheet2.xml", ok_s)
+        with self._intake(d) as (imp_id, look):
+            html_out = render_look_html(look)
+            _, txt_out = self._run("look", imp_id)
+            self.assertIn("압축", html_out); self.assertIn("매크로", html_out)
+            for eng in ("[not_read]", "[empty]", "[contradiction]", "[duplicate_row]", "[similar_row]"):
+                self.assertNotIn(eng, html_out); self.assertNotIn(eng, txt_out)
+            self.assertIn("읽지 않음", html_out); self.assertIn("읽지 않음", txt_out)
+            hid_t = next(t for t in look["tables"] if t["sheet_name"] == "비밀시트")
+            vis_t = next(t for t in look["tables"] if t["sheet_name"] == "보임")
+            self.assertTrue(hid_t["is_hidden"]); self.assertFalse(vis_t["is_hidden"])
+            self.assertRegex(html_out, r"비밀시트.*?숨김")
+        exp_bad = self.tmp / "exp_unknown_id"
+        with self.assertRaises(SystemExit): self._run("export", "00000000-0000-0000-0000-000000000000", str(exp_bad))
+        self.assertFalse(exp_bad.exists())
+        with self.assertRaises(SystemExit): self._run("export", "not-a-uuid", str(exp_bad))
+        self.assertFalse(exp_bad.exists())
 if __name__ == "__main__": unittest.main()

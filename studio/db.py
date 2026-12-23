@@ -1,4 +1,4 @@
-import base64, hashlib, hmac, json, os, socket, struct
+import base64, hashlib, hmac, json, os, socket, struct, time
 from contextlib import contextmanager
 from urllib.parse import parse_qs, unquote, urlparse
 class PGError(Exception):
@@ -9,13 +9,19 @@ def _dec(v: bytes | None, oid: int):
     s = v.decode("utf-8")
     return (s == "t") if oid == 16 else int(s) if oid in (20, 21, 23) else float(s) if oid in (700, 701, 1700) else json.loads(s) if oid in (114, 3802) else s
 _enc = lambda p: struct.pack("!i", -1) if p is None else (struct.pack("!i", len(b)) + b if (b := (b"true" if p else b"false") if isinstance(p, bool) else (json.dumps(p, ensure_ascii=False) if isinstance(p, (dict, list)) else str(p)).encode("utf-8")) is not None else b"")
+_RFQ = (b"Z\x00\x00\x00\x05I", b"Z\x00\x00\x00\x05T", b"Z\x00\x00\x00\x05E")
 class PGConn:
     def __init__(self, dsn: str):
         u, qs = urlparse(dsn), parse_qs(urlparse(dsn).query)
         user, pw, db, port, sd = unquote(u.username or "postgres"), unquote(u.password or ""), unquote((u.path or "/postgres").lstrip("/") or "postgres"), u.port or 5432, qs.get("host", [None])[0]
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if (sd and sd.startswith("/")) else socket.create_connection((u.hostname or "127.0.0.1", port), timeout=15)
-        if sd and sd.startswith("/"): self.sock.connect(os.path.join(sd, f".s.PGSQL.{port}"))
+        self._unix_path = os.path.join(sd, f".s.PGSQL.{port}") if (sd and sd.startswith("/")) else None
+        self._tcp_addr = None if self._unix_path else (u.hostname or "127.0.0.1", port)
+        self._pid, self._key, self._busy = 0, 0, False
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if self._unix_path else socket.create_connection(self._tcp_addr, timeout=15)
+        if self._unix_path: self.sock.connect(self._unix_path)
         self.sock.settimeout(int(os.environ.get("STUDIO_DB_TIMEOUT", "300"))); self._startup(user, pw, db)
+        try: self.execute("SET client_connection_check_interval = '1s'")
+        except (PGError, OSError): pass
     def _recv(self, n: int) -> bytes:
         buf = bytearray()
         while len(buf) < n:
@@ -39,6 +45,7 @@ class PGConn:
                     proof = base64.b64encode(bytes(x ^ y for x, y in zip(ck, hmac.new(hashlib.sha256(ck).digest(), am, "sha256").digest()))).decode()
                     sc["v"] = base64.b64encode(hmac.new(sk, am, "sha256").digest()).decode(); self.sock.sendall(_pack(b"p", f"{cnp},p={proof}".encode()))
                 elif code == 12 and dict(p.split("=", 1) for p in b[4:].decode().split(",")).get("v") != sc.get("v"): raise PGError("28P01", "SCRAM mismatch")
+            elif t == b"K" and len(b) >= 8: self._pid, self._key = struct.unpack("!II", b[:8])
             elif t == b"E": raise self._err(b)
             elif t == b"Z": return
     def _drain(self) -> list[tuple]:
@@ -54,10 +61,37 @@ class PGConn:
                 rows.append(tuple(row))
             elif t == b"E" and err is None: err = self._err(b)
             elif t == b"Z":
+                self._busy = False
                 if err: raise err
                 return rows
-    def exec_script(self, sql: str): self.sock.sendall(_pack(b"Q", sql.encode("utf-8") + b"\x00")); self._drain()
+    def cancel(self):
+        if not (self._pid and self._key): return
+        cs = None
+        try:
+            if self._unix_path: cs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); cs.settimeout(2.0); cs.connect(self._unix_path)
+            else: cs = socket.create_connection(self._tcp_addr, timeout=2.0)
+            cs.sendall(struct.pack("!IIII", 16, 80877102, self._pid, self._key))
+        except OSError: pass
+        finally:
+            if cs is not None:
+                try: cs.close()
+                except OSError: pass
+    def _cancel_and_drain(self):
+        self.cancel()
+        deadline, tail = time.monotonic() + 2.0, b""
+        try:
+            while time.monotonic() < deadline:
+                self.sock.settimeout(max(0.05, min(0.5, deadline - time.monotonic())))
+                ch = self.sock.recv(4096)
+                if not ch: break
+                tail = (tail + ch)[-16:]
+                if any(tail.endswith(m) for m in _RFQ): break
+        except OSError: pass
+        finally: self._busy = False
+    def exec_script(self, sql: str):
+        self._busy = True; self.sock.sendall(_pack(b"Q", sql.encode("utf-8") + b"\x00")); self._drain()
     def query(self, sql: str, params: list | None = None) -> list[tuple]:
+        self._busy = True
         if not params: self.sock.sendall(_pack(b"Q", sql.encode("utf-8") + b"\x00")); return self._drain()
         self.sock.sendall(_pack(b"P", b"\x00" + sql.encode("utf-8") + b"\x00\x00\x00") + _pack(b"B", b"\x00\x00\x00\x00" + struct.pack("!H", len(params)) + b"".join(_enc(x) for x in params) + b"\x00\x00") + _pack(b"D", b"P\x00") + _pack(b"E", b"\x00\x00\x00\x00\x00") + _pack(b"S", b"")); return self._drain()
     execute, one = lambda self, s, p=None: self.query(s, p), lambda self, s, p=None: (r[0] if (r := self.query(s, p)) else None)
@@ -66,12 +100,16 @@ class PGConn:
         self.execute("BEGIN")
         try: yield self; self.execute("COMMIT")
         except BaseException:
-            try: self.execute("ROLLBACK")
-            except Exception: pass
+            if self._busy: self._cancel_and_drain()
+            else:
+                try: self.execute("ROLLBACK")
+                except Exception: pass
             raise
     def close(self):
+        if self._busy: self._cancel_and_drain()
         try: self.sock.sendall(_pack(b"X", b""))
         except Exception: pass
-        self.sock.close()
+        try: self.sock.close()
+        except Exception: pass
     __enter__, __exit__ = lambda self: self, lambda self, *_: self.close()
 connect = PGConn
