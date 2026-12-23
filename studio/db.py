@@ -10,13 +10,28 @@ def _dec(v: bytes | None, oid: int):
     return (s == "t") if oid == 16 else int(s) if oid in (20, 21, 23) else float(s) if oid in (700, 701, 1700) else json.loads(s) if oid in (114, 3802) else s
 _enc = lambda p: struct.pack("!i", -1) if p is None else (struct.pack("!i", len(b)) + b if (b := (b"true" if p else b"false") if isinstance(p, bool) else (json.dumps(p, ensure_ascii=False) if isinstance(p, (dict, list)) else str(p)).encode("utf-8")) is not None else b"")
 _RFQ = (b"Z\x00\x00\x00\x05I", b"Z\x00\x00\x00\x05T", b"Z\x00\x00\x00\x05E")
+_ALLOWED_HOSTS = {"localhost", "127.0.0.1", "::1"}
+def _validate_dsn(dsn: str) -> tuple[str, str, str, int, str | None, str | None]:
+    u = urlparse(dsn)
+    qs = parse_qs(u.query, keep_blank_values=True)
+    extra = [k for k in qs if k != "host"]
+    if extra: raise ValueError(f"DATABASE_URL에는 host 외의 쿼리 매개변수를 쓸 수 없습니다: {', '.join(extra)}")
+    user, pw, db, port = unquote(u.username or "postgres"), unquote(u.password or ""), unquote((u.path or "/postgres").lstrip("/") or "postgres"), u.port or 5432
+    hn = u.hostname
+    if hn is not None and hn.lower() not in _ALLOWED_HOSTS: raise ValueError(f"허용되지 않는 데이터베이스 호스트입니다: {hn}")
+    host_vals = qs.get("host")
+    if host_vals is not None:
+        if len(host_vals) != 1 or not (sd := host_vals[0]): raise ValueError("DATABASE_URL의 host 매개변수가 올바르지 않습니다")
+        if sd.startswith("/"): return user, pw, db, port, os.path.join(sd, f".s.PGSQL.{port}"), None
+        if sd.lower() in _ALLOWED_HOSTS: return user, pw, db, port, None, sd
+        raise ValueError(f"허용되지 않는 데이터베이스 호스트입니다: {sd}")
+    return user, pw, db, port, None, hn or "127.0.0.1"
 class PGConn:
     def __init__(self, dsn: str):
-        u, qs = urlparse(dsn), parse_qs(urlparse(dsn).query)
-        user, pw, db, port, sd = unquote(u.username or "postgres"), unquote(u.password or ""), unquote((u.path or "/postgres").lstrip("/") or "postgres"), u.port or 5432, qs.get("host", [None])[0]
-        self._unix_path = os.path.join(sd, f".s.PGSQL.{port}") if (sd and sd.startswith("/")) else None
-        self._tcp_addr = None if self._unix_path else (u.hostname or "127.0.0.1", port)
-        self._pid, self._key, self._busy = 0, 0, False
+        user, pw, db, port, unix_path, tcp_host = _validate_dsn(dsn)
+        self._unix_path = unix_path
+        self._tcp_addr = None if self._unix_path else (tcp_host, port)
+        self._pid, self._key, self._busy, self.notices = 0, 0, False, []
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if self._unix_path else socket.create_connection(self._tcp_addr, timeout=15)
         if self._unix_path: self.sock.connect(self._unix_path)
         self.sock.settimeout(int(os.environ.get("STUDIO_DB_TIMEOUT", "300"))); self._startup(user, pw, db)
@@ -59,6 +74,7 @@ class PGConn:
                 (n,), pos, row = struct.unpack("!H", b[:2]), 2, []
                 for i in range(n): (ln,) = struct.unpack("!i", b[pos:pos + 4]); pos += 4; row.append(None if ln == -1 else _dec(b[pos:pos + ln], oids[i])); pos += max(0, ln)
                 rows.append(tuple(row))
+            elif t == b"N": self.notices.append({chr(p[0]): p[1:].decode("utf-8", "replace") for p in b.split(b"\x00") if p})
             elif t == b"E" and err is None: err = self._err(b)
             elif t == b"Z":
                 self._busy = False
@@ -89,9 +105,9 @@ class PGConn:
         except OSError: pass
         finally: self._busy = False
     def exec_script(self, sql: str):
-        self._busy = True; self.sock.sendall(_pack(b"Q", sql.encode("utf-8") + b"\x00")); self._drain()
+        self._busy, self.notices = True, []; self.sock.sendall(_pack(b"Q", sql.encode("utf-8") + b"\x00")); self._drain()
     def query(self, sql: str, params: list | None = None) -> list[tuple]:
-        self._busy = True
+        self._busy, self.notices = True, []
         if not params: self.sock.sendall(_pack(b"Q", sql.encode("utf-8") + b"\x00")); return self._drain()
         self.sock.sendall(_pack(b"P", b"\x00" + sql.encode("utf-8") + b"\x00\x00\x00") + _pack(b"B", b"\x00\x00\x00\x00" + struct.pack("!H", len(params)) + b"".join(_enc(x) for x in params) + b"\x00\x00") + _pack(b"D", b"P\x00") + _pack(b"E", b"\x00\x00\x00\x00\x00") + _pack(b"S", b"")); return self._drain()
     execute, one = lambda self, s, p=None: self.query(s, p), lambda self, s, p=None: (r[0] if (r := self.query(s, p)) else None)

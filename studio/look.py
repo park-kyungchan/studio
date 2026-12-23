@@ -2,10 +2,10 @@ import fcntl, html, os, re, unicodedata
 from pathlib import Path
 from studio.db import PGError
 from studio.parse import READER_TMP_DIR
-_ORDER = {"contradiction": 0, "analysis_incomplete": 1, "not_read": 2, "safety_skip": 3, "duplicate_row": 4, "duplicate_file": 5, "empty": 6, "similar_row": 7}
+_ORDER = {"contradiction": 0, "analysis_incomplete": 1, "blob_replaced": 2, "not_read": 3, "safety_skip": 4, "duplicate_row": 5, "duplicate_file": 6, "empty": 7, "similar_row": 8}
 _HEX = set("0123456789abcdef")
-_KIND_KO = {"contradiction": "값 충돌", "analysis_incomplete": "비교 미완료", "not_read": "읽지 않음", "safety_skip": "안전 건너뜀", "duplicate_row": "중복 행", "duplicate_file": "중복 파일", "empty": "빈 곳", "similar_row": "비슷한 행"}
-_FILE_KIND_KO, _STATE_KO = {"spreadsheet": "표", "text": "텍스트", "image": "사진", "pdf": "PDF", "archive": "압축", "other": "기타"}, {"open": "열림", "committed": "확정됨", "aborted": "취소됨"}
+_KIND_KO = {"contradiction": "값 충돌", "blob_replaced": "원본 교체", "analysis_incomplete": "비교 미완료", "not_read": "읽지 않음", "safety_skip": "안전 건너뜀", "duplicate_row": "중복 행", "duplicate_file": "중복 파일", "empty": "빈 곳", "similar_row": "비슷한 행"}
+_FILE_KIND_KO, _STATE_KO = {"spreadsheet": "표", "csv": "CSV", "text": "텍스트", "image": "사진", "pdf": "PDF", "archive": "압축", "other": "기타"}, {"open": "열림", "committed": "확정됨", "aborted": "취소됨"}
 _VAL_KIND_KO = {"text": "문자", "number": "숫자", "phone": "전화번호", "money": "금액", "date": "날짜", "formula": "수식", "mixed": "혼합", "empty": "비어 있음"}
 _REASON_KO = {
     "archive not unpacked": "압축 파일은 풀지 않고 보관만 함", "macro not run": "매크로 파일은 실행하지 않고 보관만 함",
@@ -13,13 +13,12 @@ _REASON_KO = {
     "xlsx uncompressed size exceeded": "압축 해제 크기 상한 초과", "xml entity/doctype rejected": "안전하지 않은 XML 선언 거부",
     "invalid zip": "손상되었거나 올바르지 않은 압축(xlsx) 파일", "openpyxl not installed": "엑셀 읽기 도구(openpyxl) 미설치",
     "cell coordinate out of range": "셀 좌표 범위 초과", "nul byte in text": "텍스트에 NUL 바이트 포함(이진 파일)",
-    "damaged or unsupported text encoding": "손상되었거나 지원하지 않는 문자 인코딩", "ocr timeout": "사진 글자 인식(OCR) 시간 초과",
+    "damaged or unsupported text encoding": "손상되었거나 지원하지 않는 문자 인코딩", "image not read": "사진 글자는 읽지 않고 보관만 함",
     "pdf timeout": "PDF 텍스트 추출 시간 초과", "memory limit": "메모리 상한 초과", "reader interrupted": "읽기 도중 중단됨",
     "legacy xls not supported": "구형 엑셀(.xls) 형식 미지원", "unsupported file format": "지원하지 않는 파일 형식",
     "no worksheets": "워크시트가 없음", "cell or text limit reached": "셀 또는 글자 수 상한 도달",
     "unclosed csv quote": "CSV 따옴표가 닫히지 않음", "unread workbook elements": "읽지 못한 문서 요소 포함",
     "unread parts": "일부 요소를 읽지 못함",
-    "no ocr text": "사진에서 인식된 글자 없음", "tesseract not installed": "사진 글자 인식 도구(tesseract) 미설치",
     "no extractable text in pdf": "PDF에서 추출할 텍스트 없음", "pdftotext not installed": "PDF 텍스트 추출 도구(pdftotext) 미설치",
     "extracted text truncated": "추출한 글자가 길어 일부만 보관함", "some pdf pages have no text": "텍스트가 없는 PDF 페이지 포함",
 }
@@ -54,6 +53,7 @@ kind_ko = lambda k: _KIND_KO.get(k, k)
 def reason_ko(reason: str | None) -> str:
     if not reason or not (r := str(reason).strip()): return ""
     if r in _REASON_KO: return _REASON_KO[r]
+    if any("가" <= ch <= "힣" for ch in r): return r
     if r.startswith("time limit"): return f"읽기 시간 상한 초과 ({t})" if (t := r[10:].strip(" ()")) else "읽기 시간 상한 초과"
     if r.startswith("child exit"): return f"읽기 프로세스 비정상 종료 (코드 {r.split()[-1]})"
     for ks, msg in ((("field larger than field limit",), "CSV 셀 크기 상한 초과"), (("BadZipFile", "InvalidFileException", "XMLSyntaxError", "ParseError", "KeyError"), "손상되었거나 읽을 수 없는 파일 형식"), (("MemoryError",), "메모리 상한 초과"), (("PermissionError",), "파일 접근 권한 없음"), (("UnicodeDecodeError",), "손상되었거나 지원하지 않는 문자 인코딩")):
@@ -96,7 +96,9 @@ def load_look(conn, imp_id: str, fdir: Path | None = None) -> dict:
 def find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
     if limit < 0: raise ValueError("표시 상한은 0 이상이어야 합니다")
     if not (needle := _norm_find(text)): raise ValueError("검색할 글자를 입력해 주세요")
-    if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [import_id]): raise PGError("P0002", "import_not_found")
+    imp_row = conn.one("SELECT not_kept_count FROM raw.import WHERE id=$1::uuid", [import_id])
+    if not imp_row: raise PGError("P0002", "import_not_found")
+    not_kept = int(imp_row[0] or 0)
     file_nums = {rel: i for i, (rel,) in enumerate(conn.query("SELECT rel_path FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path", [import_id]), 1)}
     hits = [{"file_num": file_nums.get(rel), "file": rel, "sheet": sh, "row": rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}
             for rel, sh, rn, hdr_dec, hrows, txt, vals in conn.query(_sheet_rows_sql(False, True), [import_id])
@@ -107,7 +109,7 @@ def find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
     not_fully_read = [{"file_num": file_nums.get(rel), "file": rel, "status": _status_ko(rs, rsn)}
                       for rel, rs, rsn in conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid AND read_status<>'read' ORDER BY rel_path", [import_id])]
     shown = hits[:limit]
-    return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "not_fully_read": not_fully_read, "hits": shown}
+    return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "not_kept": not_kept, "not_fully_read": not_fully_read, "hits": shown}
 def _resolve_file(conn, import_id: str, file_arg: str):
     if (exact := conn.query("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text FROM raw.file WHERE import_id=$1::uuid AND rel_path=$2", [import_id, file_arg])): return exact[0]
     if re.fullmatch(r"#[1-9]\d{0,8}", file_arg):

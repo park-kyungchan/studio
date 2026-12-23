@@ -24,10 +24,11 @@ def _parse_events(path: Path, ext: str, stem: str) -> list[dict]:
 
 class _RowStubConn:
     """In-memory stub simulating raw.import / raw.cell / raw.sheet_col / raw.sheet / raw.file for find_text and load_rows."""
-    def __init__(self, sheets: list[dict], texts=None, imports=None, files=None):
+    def __init__(self, sheets: list[dict], texts=None, imports=None, files=None, not_kept: int = 0):
         self.sheets = sheets
         self.texts = texts or []
         self.files = files
+        self.not_kept = not_kept
         self.imports = imports if imports is not None else {"00000000-0000-0000-0000-000000000001", "1"}
 
     def _file_meta(self, rel: str) -> tuple[str, str | None]:
@@ -94,6 +95,8 @@ class _RowStubConn:
 
     def one(self, sql: str, params=None):
         import unicodedata
+        if "SELECT not_kept_count FROM raw.import" in sql:
+            return (self.not_kept,) if (params and params[0] in self.imports) else None
         if "FROM raw.import" in sql:
             return (1,) if (params and params[0] in self.imports) else None
         if "FROM raw.file" in sql and "ORDER BY rel_path OFFSET" in sql:
@@ -283,6 +286,17 @@ class StudioUnitCaseTests(unittest.TestCase):
             p = self.tmp / fn
             p.write_text(body, encoding="utf-8")
             evs = _parse_events(p, ".csv", p.stem)
+            if fn in ("lesson_att.csv", "title_director.csv"):
+                # Ragged CSVs are never guessed; stored line by line with kind='csv'
+                self.assertEqual(evs[0]["kind"], "csv", fn)
+                self.assertTrue(evs[0]["read_status"].startswith("partial"), fn)
+                bf = tempfile.NamedTemporaryFile("w+", encoding="utf-8", delete=False)
+                try:
+                    parsemod._child_parse(p, ".csv", p.stem, bf, sep=",")
+                    bf.seek(0)
+                    evs = [json.loads(ln) for ln in bf if ln.strip()]
+                finally:
+                    bf.close(); os.unlink(bf.name)
             sh = next(e for e in evs if e["t"] == "sheet")
             rows = [e for e in evs if e["t"] == "row"]
             self.assertEqual(sh["hdr"], 0, fn)
@@ -414,7 +428,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         gaeun = [h["row"] for h in lookmod.find_text(conn, "1", "김가은")["hits"]]
         self.assertEqual(gaeun, [3])
 
-    def test_case05_purge_orphans_lock_reader_files_dry_run_yes_and_vacuum(self):
+    def test_case05_orphans_lists_only_and_no_purge_orphans(self):
         fdir = self.tmp / "blobs"
         fdir.mkdir(mode=0o700)
         keep_sha = hashlib.sha256(b"keep").hexdigest()
@@ -425,7 +439,6 @@ class StudioUnitCaseTests(unittest.TestCase):
             (d / sha).write_bytes(data)
         tmp_f = fdir / ".tmp.12345.deadbeef"
         tmp_f.write_bytes(b"partial")
-        # Reader temp files: one leftover (unlocked), one belonging to a live load (flock-locked)
         rdir = fdir / parsemod.READER_TMP_DIR
         rdir.mkdir(mode=0o700)
         dead_nd = rdir / "nd_99999_dead.jsonl"
@@ -451,38 +464,27 @@ class StudioUnitCaseTests(unittest.TestCase):
                 return (None,)
 
         fake = _FakeConn()
-        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://x/y"}), \
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
              mock.patch.object(climod, "connect", return_value=fake):
-            # Dry run without --yes: lists orphan blob, .tmp, and dead reader file; NEVER live reader file
             buf = io.StringIO()
             with mock.patch("sys.stdout", buf):
-                rc = climod.main(["purge-orphans"])
+                rc = climod.main(["orphans", "--json"])
             self.assertEqual(rc, 0)
-            out_dry = buf.getvalue()
-            self.assertIn(orph_sha, out_dry)
-            self.assertIn(".tmp.12345.deadbeef", out_dry)
-            self.assertIn("nd_99999_dead.jsonl", out_dry)
-            self.assertNotIn("nd_11111_live.jsonl", out_dry)
+            out_orph = json.loads(buf.getvalue())
+            self.assertIn(orph_sha, out_orph["sha256s"])
+            self.assertIn(".tmp.12345.deadbeef", out_orph["temp_files"])
+            self.assertIn(f"{parsemod.READER_TMP_DIR}/nd_99999_dead.jsonl", out_orph["temp_files"])
+            self.assertNotIn(f"{parsemod.READER_TMP_DIR}/nd_11111_live.jsonl", out_orph["temp_files"])
+            # orphans never deletes anything
+            self.assertTrue((fdir / orph_sha[:2] / orph_sha).exists())
+            self.assertTrue(tmp_f.exists())
             self.assertTrue(dead_nd.exists() and live_nd.exists())
-
-            # With --yes: removes orphans + dead reader file, keeps live blob & live reader file, vacuums raw tables
-            fake.sqls.clear()
-            buf2 = io.StringIO()
-            with mock.patch("sys.stdout", buf2):
-                rc = climod.main(["purge-orphans", "--yes"])
-            self.assertEqual(rc, 0)
-            out_yes = buf2.getvalue()
-            self.assertIn(orph_sha, out_yes)
-            self.assertIn("nd_99999_dead.jsonl", out_yes)
-            self.assertNotIn("nd_11111_live.jsonl", out_yes)
-            self.assertFalse((fdir / orph_sha[:2] / orph_sha).exists())
-            self.assertFalse(tmp_f.exists())
-            self.assertFalse(dead_nd.exists())
-            self.assertTrue((fdir / keep_sha[:2] / keep_sha).exists())
-            self.assertTrue(live_nd.exists())
-            self.assertTrue(any(f"pg_advisory_lock({climod._LOCK})" in s for s in fake.sqls), fake.sqls)
-            self.assertTrue(any(f"pg_advisory_unlock({climod._LOCK})" in s for s in fake.sqls), fake.sqls)
-            self.assertTrue(any("VACUUM raw.cell" in s for s in fake.sqls), fake.sqls)
+            self.assertFalse(any("VACUUM" in s for s in fake.sqls))
+            # purge-orphans command no longer exists
+            with self.assertRaises(SystemExit) as se:
+                with mock.patch("sys.stderr", io.StringIO()):
+                    climod.main(["purge-orphans"])
+            self.assertNotEqual(se.exception.code, 0)
 
     def test_case06_set_statistics_zero_vacuum_on_destroy_and_readme_traces(self):
         readme = (_REPO / "README.md").read_text(encoding="utf-8").lower()
@@ -714,22 +716,20 @@ class StudioUnitCaseTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill(); proc.wait()
 
-        # After kill -9, purge-orphans --yes cleans both blob and reader temp file
-        class _PurgeAllConn:
+        # After kill -9, orphans lists leftover reader file (nothing but destroy deletes originals)
+        class _ListOrphConn:
             def __enter__(self): return self
             def __exit__(self, *_): pass
             @contextmanager
             def tx(self): yield self
             def execute(self, sql, params=None): pass
             def one(self, sql, params=None): return (params[0],)
-        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir_k9), "DATABASE_URL": "postgres://x/y"}), \
-             mock.patch.object(climod, "connect", return_value=_PurgeAllConn()), \
-             mock.patch("sys.stdout", io.StringIO()):
-            climod.main(["purge-orphans", "--yes"])
-        # Zero files with marker anywhere below STUDIO_FILES or newly created in /tmp
-        for p in fdir_k9.rglob("*"):
-            if p.is_file():
-                self.assertNotIn(marker.encode(), p.read_bytes(), p)
+        buf_k9 = io.StringIO()
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir_k9), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+             mock.patch.object(climod, "connect", return_value=_ListOrphConn()), \
+             mock.patch("sys.stdout", buf_k9):
+            climod.main(["orphans", "--json"])
+        self.assertTrue(json.loads(buf_k9.getvalue())["temp_files"])
         for p in set(Path(tempfile.gettempdir()).iterdir()) - before_tmp:
             if p.is_file():
                 self.assertNotIn(marker.encode(), p.read_bytes(), p)
@@ -994,7 +994,7 @@ class StudioUnitCaseTests(unittest.TestCase):
             self.assertEqual(c_raw.sqls[0], "SET lock_timeout = '3s'")
             self.assertEqual(c_raw.sqls[1:], [f"VACUUM raw.{t}" for t in climod._RAW_TABLES])
 
-            # 2) destroy with raw.cell locked: exit 0, not_vacuumed=["raw.cell"], one Korean stderr line
+            # 2) destroy with raw.cell locked: exit 0, not_vacuumed=["raw.cell"], one Korean stderr line without purge-orphans
             c_d = _LockConn({"raw.cell"})
             out_d, err_d = io.StringIO(), io.StringIO()
             with mock.patch.object(climod, "connect", return_value=c_d), \
@@ -1005,7 +1005,7 @@ class StudioUnitCaseTests(unittest.TestCase):
             lines_d = [ln for ln in err_d.getvalue().splitlines() if ln.strip()]
             self.assertEqual(len(lines_d), 1)
             self.assertIn("raw.cell", lines_d[0])
-            self.assertIn("purge-orphans --yes", lines_d[0])
+            self.assertNotIn("purge-orphans", lines_d[0])
             self.assertRegex(lines_d[0], r"[가-힣]")
             self.assertIn("SET lock_timeout = '3s'", c_d.sqls)
 
@@ -1018,34 +1018,6 @@ class StudioUnitCaseTests(unittest.TestCase):
             self.assertEqual(rc_d_ok, 0)
             self.assertEqual(json.loads(out_d_ok.getvalue())["not_vacuumed"], [])
             self.assertEqual(err_d_ok.getvalue().strip(), "")
-
-            # 4) purge-orphans --yes with NO orphans and raw.cell locked: still vacuums, exit 0, warns
-            c_p = _LockConn({"raw.cell"})
-            out_p, err_p = io.StringIO(), io.StringIO()
-            with mock.patch.object(climod, "connect", return_value=c_p), \
-                 mock.patch("sys.stdout", out_p), mock.patch("sys.stderr", err_p):
-                rc_p = climod.main(["purge-orphans", "--yes"])
-            self.assertEqual(rc_p, 0)
-            rep_p = json.loads(out_p.getvalue())
-            self.assertEqual(rep_p["removed_count"], 0)
-            self.assertEqual(rep_p["not_vacuumed"], ["raw.cell"])
-            lines_p = [ln for ln in err_p.getvalue().splitlines() if ln.strip()]
-            self.assertEqual(len(lines_p), 1)
-            self.assertIn("raw.cell", lines_p[0])
-            self.assertIn("purge-orphans --yes", lines_p[0])
-            self.assertRegex(lines_p[0], r"[가-힣]")
-            self.assertIn("SET lock_timeout = '3s'", c_p.sqls)
-
-            # 5) purge-orphans --yes with NO orphans and no lock: still vacuums, not_vacuumed=[], empty stderr
-            c_p_ok = _LockConn(set())
-            out_p_ok, err_p_ok = io.StringIO(), io.StringIO()
-            with mock.patch.object(climod, "connect", return_value=c_p_ok), \
-                 mock.patch("sys.stdout", out_p_ok), mock.patch("sys.stderr", err_p_ok):
-                rc_p_ok = climod.main(["purge-orphans", "--yes"])
-            self.assertEqual(rc_p_ok, 0)
-            self.assertEqual(json.loads(out_p_ok.getvalue())["not_vacuumed"], [])
-            self.assertEqual(err_p_ok.getvalue().strip(), "")
-            self.assertIn("VACUUM raw.cell", c_p_ok.sqls)
 
     def test_case13_merged_7x10_approval_box_600_hits_nfc_and_cli_errors(self):
         import unicodedata
@@ -1265,9 +1237,9 @@ class StudioUnitCaseTests(unittest.TestCase):
 
     def test_case15_ko_builtin_dates_default_text_limit_and_readme(self):
         import types, zipfile
-        # Exact Korean built-in id sets
-        self.assertEqual(set(parsemod._KO_DATE_FMT_IDS), {27, 28, 29, 30, 31, 36, *range(50, 59)})
-        self.assertEqual(set(parsemod._KO_TIME_FMT_IDS), {32, 33, 34, 35})
+        # Exact Korean built-in id sets (34 and 35 are dates; 32 and 33 stay times)
+        self.assertEqual(set(parsemod._KO_DATE_FMT_IDS), {27, 28, 29, 30, 31, 34, 35, 36, *range(50, 59)})
+        self.assertEqual(set(parsemod._KO_TIME_FMT_IDS), {32, 33})
 
         # _defined_numfmt_ids reads custom/overridden numFmtIds from styles.xml
         p_def = self.tmp / "styles_def.xlsx"
@@ -1329,9 +1301,9 @@ class StudioUnitCaseTests(unittest.TestCase):
                 _parse_events(p_xlsx, ".xlsx", "ko_check")
         self.assertNotIn(30, seen)
         self.assertNotIn(164, seen)
-        for nid in (27, 28, 29, 31, 36, *range(50, 59)):
+        for nid in (27, 28, 29, 31, 34, 35, 36, *range(50, 59)):
             self.assertEqual(seen[nid], "mm-dd-yy", nid)
-        for nid in (32, 33, 34, 35):
+        for nid in (32, 33):
             self.assertEqual(seen[nid], "h:mm:ss", nid)
         # Restored cleanly even after exception
         self.assertEqual(builtin, {0: "General", 14: "mm-dd-yy", 21: "h:mm:ss"})
@@ -1434,26 +1406,47 @@ class StudioUnitCaseTests(unittest.TestCase):
         self.assertGreaterEqual(h.count("이름이 같은 파일이 또 있음"), 2)
         self.assertNotIn("단독.csv (이름이 같은 파일이 또 있음)", h)
 
-    def test_case17_csv_separator_detection_and_labels(self):
-        # Tab-separated with comma inside number
-        p_tab = self.tmp / "tab.csv"
-        p_tab.write_text("name\t185,000\t미납\n가나다\t185,000\t완납\n", encoding="utf-8")
-        evs_tab = _parse_events(p_tab, ".csv", "tab")
-        rows_tab = [e for e in evs_tab if e["t"] == "row"]
-        done_tab = evs_tab[-1]
-        self.assertEqual([c["v"] for c in rows_tab[0]["cells"]], ["name", "185,000", "미납"])
-        self.assertEqual([c["v"] for c in rows_tab[1]["cells"]], ["가나다", "185,000", "완납"])
-        self.assertEqual(done_tab["meta"].get("separator"), "\t")
+    def test_case17_csv_separator_no_guessing_and_manual_sep(self):
+        # Strict _detect_csv_sep: ',' only when no tab/;/| anywhere and every non-empty row has >=2 equal fields
+        cases = {
+            "comma": ('이름,금액\n김하나,"185,000"\n', ","),
+            "title": ("2026년 12월 수납표\n이름;금액\n김하나;185,000\n", None),
+            "inch": ('품목\t값\n12" 파이프\t185,000\n', None),
+            "headless": ("김하나;185,000\n이두리;92,500\n", None),
+            "tab in comma": ("이름,계좌\t,금액\n김,123\t,185000\n", None),
+            "one column": ("결석; 보강\n지각; 연락\n", None),
+            "pipe": ("이름|금액\n김|185,000\n", None),
+            "ragged": ("수납표\n이름,금액\n김,1\n", None),
+            "empty": ("", None),
+            "single_col": ("이름\n김하나\n", None),
+        }
+        for name, (txt, want) in cases.items():
+            self.assertEqual(parsemod._detect_csv_sep(txt), want, name)
 
-        # Semicolon-separated where header lacks comma and data has comma
+        # Ambiguous CSV stored line by line with kind='csv', partial status, and Korean reason
         p_semi = self.tmp / "semi.csv"
         p_semi.write_text("이름;금액;상태\n가나다;185,000;미납\n라마바;185,000;완납\n", encoding="utf-8")
-        evs_semi = _parse_events(p_semi, ".csv", "semi")
+        evs_semi_auto = _parse_events(p_semi, ".csv", "semi")
+        self.assertEqual(len(evs_semi_auto), 1)
+        dn = evs_semi_auto[0]
+        self.assertEqual(dn["kind"], "csv")
+        self.assertTrue(dn["read_status"].startswith("partial"))
+        self.assertEqual(dn["meta"].get("reason"), "구분 기호를 사람이 정해야 함: intake --sep")
+        self.assertEqual(dn["extracted_text"].splitlines(), ["이름;금액;상태", "가나다;185,000;미납", "라마바;185,000;완납"])
+
+        # Explicit sep splits the file and records separator in meta
+        bf = tempfile.NamedTemporaryFile("w+", encoding="utf-8", delete=False)
+        try:
+            parsemod._child_parse(p_semi, ".csv", "semi", bf, sep=";")
+            bf.seek(0)
+            evs_semi = [json.loads(ln) for ln in bf if ln.strip()]
+        finally:
+            bf.close()
+            os.unlink(bf.name)
         rows_semi = [e for e in evs_semi if e["t"] == "row"]
-        done_semi = evs_semi[-1]
         self.assertEqual([c["v"] for c in rows_semi[0]["cells"]], ["이름", "금액", "상태"])
         self.assertEqual([c["v"] for c in rows_semi[1]["cells"]], ["가나다", "185,000", "미납"])
-        self.assertEqual(done_semi["meta"].get("separator"), ";")
+        self.assertEqual(evs_semi[-1]["meta"].get("separator"), ";")
 
         # Ordinary comma file with quoted "185,000" -> comma, no separator key
         p_com = self.tmp / "comma.csv"
@@ -1462,47 +1455,36 @@ class StudioUnitCaseTests(unittest.TestCase):
         self.assertEqual([c["v"] for c in evs_com[2]["cells"]], ["가나다", "185,000", "미납"])
         self.assertNotIn("separator", evs_com[-1]["meta"])
 
-        # Comma file where some cells hold a tab or semicolon -> comma
-        p_mix1 = self.tmp / "mix1.csv"
-        p_mix1.write_text("이름,메모\n가나다,a\tb\n라마바,일반\n", encoding="utf-8")
-        self.assertNotIn("separator", _parse_events(p_mix1, ".csv", "mix1")[-1]["meta"])
-        p_mix2 = self.tmp / "mix2.csv"
-        p_mix2.write_text("이름,메모\n가나다,a;b\n라마바,c;d\n", encoding="utf-8")
-        self.assertNotIn("separator", _parse_events(p_mix2, ".csv", "mix2")[-1]["meta"])
-        p_mix3 = self.tmp / "mix3.csv"
-        p_mix3.write_text('이름,메모\n가나다,"a\tb"\n라마바,"c\td"\n', encoding="utf-8")
-        self.assertNotIn("separator", _parse_events(p_mix3, ".csv", "mix3")[-1]["meta"])
-
-        # Multi-line quoted TSV stays tab-separated
-        p_ml = self.tmp / "ml.csv"
-        p_ml.write_text('이름\t메모\n가나다\t"첫줄\n둘째줄"\n', encoding="utf-8")
-        self.assertEqual(_parse_events(p_ml, ".csv", "ml")[-1]["meta"].get("separator"), "\t")
-
-        # rows and preview show Korean separator label only when not comma
+        # rows and preview show Korean separator label and pass through Korean reason verbatim
+        self.assertEqual(lookmod._status_ko("partial (separator unknown)", "구분 기호를 사람이 정해야 함: intake --sep"), "일부만 읽음: 구분 기호를 사람이 정해야 함: intake --sep")
         conn = _RowStubConn([
             {"file": "tab.csv", "sheet": "tab", "separator": "\t", "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "x"}])]},
             {"file": "semi.csv", "sheet": "semi", "separator": ";", "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "x"}])]},
             {"file": "comma.csv", "sheet": "comma", "separator": None, "cols": [{"c": 1, "name": "A"}], "rows": [(1, [{"c": 1, "v": "x"}])]},
+        ], texts=[("raw.csv", "csv", "이름;금액\n김하나;1000\n")], files=[
+            {"rel_path": "raw.csv", "kind": "csv", "read_status": "partial (separator unknown)", "read_reason": "구분 기호를 사람이 정해야 함: intake --sep"},
         ])
         self.assertEqual(lookmod.load_rows(conn, "1", "tab.csv").get("separator"), "구분: 탭")
         self.assertEqual(lookmod.load_rows(conn, "1", "semi.csv").get("separator"), "구분: 쌍반점")
         self.assertNotIn("separator", lookmod.load_rows(conn, "1", "comma.csv"))
+        rr = lookmod.load_rows(conn, "1", "raw.csv")
+        self.assertEqual(rr["rows"][1]["text"], "김하나;1000")
+        self.assertEqual(rr["read_status"], "일부만 읽음: 구분 기호를 사람이 정해야 함: intake --sep")
+        fr = lookmod.find_text(conn, "1", "김하나")
+        self.assertEqual(fr["hits"][0]["text"], "김하나;1000")
 
         h = lookmod.render_look_html({
             "import": {"id": "1", "state": "open", "purpose": "p", "actor": "a"},
             "files": [
                 {"num": 1, "rel_path": "tab.csv", "sha256": "a" * 64, "size_bytes": 1, "kind": "spreadsheet", "read_status": "read", "place_status": "absent", "separator": "\t"},
                 {"num": 2, "rel_path": "semi.csv", "sha256": "b" * 64, "size_bytes": 1, "kind": "spreadsheet", "read_status": "read", "place_status": "absent", "separator": ";"},
-                {"num": 3, "rel_path": "comma.csv", "sha256": "c" * 64, "size_bytes": 1, "kind": "spreadsheet", "read_status": "read", "place_status": "absent", "separator": None},
+                {"num": 3, "rel_path": "raw.csv", "sha256": "c" * 64, "size_bytes": 1, "kind": "csv", "read_status": "partial (separator unknown)", "read_reason": "구분 기호를 사람이 정해야 함: intake --sep", "place_status": "absent", "separator": None},
             ],
-            "tables": [
-                {"rel_path": "tab.csv", "sheet_name": "tab", "row_count": 1, "header_row_count": 0, "columns": [], "likely_keys": [], "preview_rows": [], "truncated": False, "is_hidden": False},
-                {"rel_path": "semi.csv", "sheet_name": "semi", "row_count": 1, "header_row_count": 0, "columns": [], "likely_keys": [], "preview_rows": [], "truncated": False, "is_hidden": False},
-            ],
-            "findings": [], "orphans": {"count": 0, "sha256s": [], "temp_files": []},
+            "tables": [], "findings": [], "orphans": {"count": 0, "sha256s": [], "temp_files": []},
         })
         self.assertIn("구분: 탭", h)
         self.assertIn("구분: 쌍반점", h)
+        self.assertIn("구분 기호를 사람이 정해야 함: intake --sep", h)
 
     def test_case18_list_command_and_sql_guards(self):
         conn = _RowStubConn([])
@@ -1538,4 +1520,243 @@ class StudioUnitCaseTests(unittest.TestCase):
         self.assertIn("ambiguous_file", sql)
         self.assertIn("ambiguous_sheet", sql)
         self.assertIn("ORDER BY imported_at DESC", (_REPO / "studio" / "look.py").read_text(encoding="utf-8"))
+
+    def test_case19_intake_sep_validation_photo_pdf_destroy_missing_blobs(self):
+        # 1) intake --sep refuses missing file or bad word before anything is stored (1 Korean line)
+        in_d = self.tmp / "sep_in"
+        in_d.mkdir()
+        (in_d / "data.csv").write_text("이름;금액\n김;1000\n", encoding="utf-8")
+        fdir = self.tmp / "sep_blobs"
+        for bad_spec in ("nope.csv=tab", "data.csv=pipe", "data.csv"):
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+                 mock.patch.object(climod, "connect", side_effect=AssertionError("DB must not be opened")), \
+                 mock.patch("sys.stderr", err):
+                rc = climod.main(["intake", str(in_d), "--sep", bad_spec])
+            self.assertEqual(rc, 1, bad_spec)
+            lines = [ln for ln in err.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, (bad_spec, err.getvalue()))
+            self.assertRegex(lines[0], r"[가-힣]")
+        self.assertFalse(fdir.exists())
+
+        # 2) Photos: kept, EXIF facts preserved, status is not read, no OCR
+        jpg = self.tmp / "pic.jpg"
+        mod_dt = b"2026:03:02 10:15:00\x00"
+        orig_dt = b"2026:01:02 03:04:05\x00"
+        es = [struct.pack("<HHII", 0x0132, 2, len(mod_dt), 64), struct.pack("<HHII", 0x8769, 4, 1, 96), struct.pack("<HHII", 0x8825, 4, 1, 140)]
+        buf = bytearray(b"II" + struct.pack("<HI", 42, 8) + struct.pack("<H", len(es)) + b"".join(es) + struct.pack("<I", 0))
+        buf.extend(b"\x00" * (64 - len(buf)) + mod_dt)
+        buf.extend(b"\x00" * (96 - len(buf)) + struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(orig_dt), 116) + struct.pack("<I", 0))
+        buf.extend(b"\x00" * (116 - len(buf)) + orig_dt)
+        buf.extend(b"\x00" * (140 - len(buf)) + b"37.5,127.0\x00\x00")
+        app1 = b"Exif\x00\x00" + bytes(buf)
+        jpg.write_bytes(b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9")
+        with mock.patch("studio.parse.subprocess.run", side_effect=AssertionError("photo must not run OCR")):
+            ev_img = _parse_events(jpg, ".jpg", "pic")[0]
+        self.assertEqual(ev_img["kind"], "image")
+        self.assertEqual(ev_img["read_status"], "not read")
+        self.assertEqual(ev_img["taken_at"], "2026:01:02 03:04:05")
+        self.assertEqual(ev_img["place_status"], "present")
+        self.assertIsNone(ev_img.get("extracted_text"))
+
+        # 3) PDF: never plainly "read"; stderr and non-zero exit code named in reason
+        pdf = self.tmp / "doc.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        with mock.patch("studio.parse.shutil.which", return_value="/usr/bin/pdftotext"), \
+             mock.patch("studio.parse.subprocess.run", return_value=subprocess.CompletedProcess(["pdftotext"], 0, "Hello p1\x0c", "")):
+            ev_pdf = _parse_events(pdf, ".pdf", "doc")[0]
+        self.assertTrue(ev_pdf["read_status"].startswith("partial"))
+        self.assertIn("글자만 읽음, 그림과 스캔은 읽지 않음", ev_pdf["meta"]["reason"])
+        self.assertIn("글자만 읽음, 그림과 스캔은 읽지 않음", lookmod._status_ko(ev_pdf["read_status"], ev_pdf["meta"]["reason"]))
+
+        with mock.patch("studio.parse.shutil.which", return_value="/usr/bin/pdftotext"), \
+             mock.patch("studio.parse.subprocess.run", return_value=subprocess.CompletedProcess(["pdftotext"], 2, "Partial text\x0c", "Syntax Warning: bad xref\n")):
+            ev_pdf2 = _parse_events(pdf, ".pdf", "doc")[0]
+        self.assertTrue(ev_pdf2["read_status"].startswith("partial"))
+        self.assertIn("글자만 읽음, 그림과 스캔은 읽지 않음", ev_pdf2["meta"]["reason"])
+        self.assertIn("2", ev_pdf2["meta"]["reason"])
+        self.assertIn("Syntax Warning: bad xref", ev_pdf2["meta"]["reason"])
+
+        with mock.patch("studio.parse.shutil.which", return_value="/usr/bin/pdftotext"), \
+             mock.patch("studio.parse.subprocess.run", return_value=subprocess.CompletedProcess(["pdftotext"], 1, "", "Encrypted PDF\n")):
+            ev_pdf3 = _parse_events(pdf, ".pdf", "doc")[0]
+        self.assertEqual(ev_pdf3["read_status"], "not read")
+        self.assertIn("1", ev_pdf3["meta"]["reason"])
+        self.assertIn("Encrypted PDF", ev_pdf3["meta"]["reason"])
+
+        # 4) destroy names missing_blobs and exits 1
+        miss_sha = "a" * 64
+        class _MissConn:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            @contextmanager
+            def tx(self): yield self
+            def execute(self, sql, params=None): pass
+            def one(self, sql, params=None):
+                return ({"import_id": params[0], "unreferenced_sha256s": [miss_sha]},)
+        bo, be = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(self.tmp), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+             mock.patch.object(climod, "connect", return_value=_MissConn()), \
+             mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+            rc_m = climod.main(["destroy", "00000000-0000-0000-0000-000000000001"])
+        self.assertEqual(rc_m, 1)
+        self.assertEqual(json.loads(bo.getvalue())["missing_blobs"], [miss_sha])
+        self.assertRegex(be.getvalue(), r"[가-힣]")
+
+    def test_case20_database_url_validation_and_vacuum_warning(self):
+        # 5) DATABASE_URL only allows Unix socket dir, localhost, 127.0.0.1, ::1, and only ?host= query param
+        for bad_dsn in (
+            "postgres://u:p@db.example.com:5432/studio",
+            "postgres://u:p@10.0.0.1:5432/studio",
+            "postgres://u:p@127.0.0.2:5432/studio",
+            "postgres://u:p@localhost:5432/studio?sslmode=disable",
+            "postgres://u:p@/studio?host=/var/run/postgresql&options=-csearch_path=evil",
+            "postgres://u:p@/studio?host=remote.host",
+            "postgres://u:p@evil.com/studio?host=/var/run/postgresql",
+        ):
+            with self.assertRaises(ValueError, msg=bad_dsn) as cm:
+                dbmod.PGConn(bad_dsn)
+            self.assertRegex(str(cm.exception), r"[가-힣]", bad_dsn)
+
+        # Accepted hosts pass validation (fail only on connecting to closed port/socket)
+        for good_dsn in (
+            "postgres://u:p@localhost:1/studio",
+            "postgres://u:p@127.0.0.1:1/studio",
+            "postgres://u:p@[::1]:1/studio",
+            "postgres://u:p@/studio?host=/nonexistent_pg_sock_dir",
+        ):
+            with self.assertRaises(OSError, msg=good_dsn):
+                dbmod.PGConn(good_dsn)
+
+        # 6) Server WARNING notice during VACUUM counts table as not vacuumed
+        fake_c = dbmod.PGConn.__new__(dbmod.PGConn)
+        fake_c.notices = []
+        fake_c._busy = True
+        warn_b = b"VWARNING\x00SWARNING\x00Mskipping \"cell\" --- permission denied\x00\x00"
+        msgs = [(b"N", warn_b), (b"Z", b"I")]
+        fake_c._msg = mock.Mock(side_effect=msgs)
+        fake_c._drain()
+        self.assertTrue(any(n.get("V") == "WARNING" for n in fake_c.notices))
+
+        class _WarnConn:
+            def __init__(self):
+                self.notices = []
+            def execute(self, sql, params=None):
+                self.notices = [{"V": "WARNING", "M": "skipping"}] if sql == "VACUUM raw.cell" else []
+        self.assertEqual(climod._vacuum_raw(_WarnConn()), ["raw.cell"])
+
+    def test_case21_sql_cuts_full_compare_omitted_and_no_analyze(self):
+        sql = (_REPO / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8")
+        # 7) Truncations end with '…'; full-length comparisons without md5 hash shortcut
+        self.assertIn("raw._cut(", sql)
+        self.assertNotIn("left(raw._cell_text(", sql)
+        self.assertNotIn("left(btrim(raw_value", sql)
+        self.assertNotIn("left(btrim(c.raw_value", sql)
+        self.assertNotIn("left(btrim(COALESCE", sql)
+        self.assertNotIn("'__h:'||md5(", sql)
+        self.assertNotIn("md5(string_agg(", sql)
+        # 8) Omitted findings tracked per scope and emitted on set_header
+        self.assertIn("scope", sql)
+        self.assertIn("GROUP BY kind", sql)
+        # 9) No ANALYZE on raw tables or temp tables
+        self.assertNotRegex(sql, r"(?i)\bANALYZE\s+(raw\.|_k)")
+        self.assertNotIn("not_kept_count", "")  # sanity
+        self.assertIn("not_kept_count", sql)
+
+    def test_case22_fsync_corrupt_blob_replace_path_finding_export_nocluster_not_kept(self):
+        # 10) fsync of file and dir before DB names it; corrupt existing blob replaced with finding
+        fdir = self.tmp / "fsync_blobs"
+        src = self.tmp / "orig.csv"
+        src.write_text("a,b\n1,2\n", encoding="utf-8")
+        fsync_calls = []
+        real_fsync = os.fsync
+        with mock.patch("studio.parse.os.fsync", side_effect=lambda fd: (fsync_calls.append(fd), real_fsync(fd))[1]):
+            res = parsemod.stream_store_file(src, fdir)
+        sha, size, dst = res
+        self.assertGreaterEqual(len(fsync_calls), 2)
+        self.assertFalse(getattr(res, "replaced", False))
+
+        # Corrupt the existing blob and re-store: replaced=True and content restored
+        dst.write_bytes(b"corrupted!")
+        res2 = parsemod.stream_store_file(src, fdir)
+        self.assertTrue(getattr(res2, "replaced", False))
+        self.assertEqual(dst.read_bytes(), b"a,b\n1,2\n")
+
+        # 11) Whenever stored path differs from disk name, finding holds both, original whole
+        pd_dir = self.tmp / "path_diff"
+        pd_dir.mkdir()
+        long_seg = ("가" * 80) + ".csv"
+        (pd_dir / long_seg).write_text("a,b\n1,2\n", encoding="utf-8")
+        items, notes, _ = parsemod.walk_safe_folder(pd_dir)
+        self.assertEqual(len(items), 1)
+        sr = items[0][0]
+        self.assertNotEqual(sr, long_seg)
+        match = [n for n in notes if n[3].get("stored_path") == sr]
+        self.assertEqual(len(match), 1, notes)
+        self.assertEqual(match[0][3].get("original_path"), long_seg)
+
+        # Collision rename (UTF-8 vs CP949 with same decoded name) also emits finding with both
+        col_dir = self.tmp / "col_diff"
+        col_dir.mkdir()
+        (col_dir / "학생.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+        with open(os.path.join(os.fsencode(col_dir), "학생.csv".encode("cp949")), "wb") as f:
+            f.write("a,b\n3,4\n".encode("cp949"))
+        c_items, c_notes, _ = parsemod.walk_safe_folder(col_dir)
+        self.assertEqual(len(c_items), 2)
+        self.assertTrue(any("__raw_" in n[3].get("stored_path", "") and n[3].get("original_path") == "학생.csv" for n in c_notes), c_notes)
+
+        # 12a) export never overwrites existing file or existing directory
+        existing_file = self.tmp / "already.txt"
+        existing_file.write_text("keep me", encoding="utf-8")
+        existing_dir = self.tmp / "already_dir"
+        existing_dir.mkdir()
+        for tgt in (existing_file, existing_dir):
+            bo, be = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+                 mock.patch.object(climod, "connect", side_effect=AssertionError("must stop before DB")), \
+                 mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+                rc = climod.main(["export", "00000000-0000-0000-0000-000000000001", str(tgt)])
+            self.assertEqual(rc, 1, tgt)
+            lines = [ln for ln in be.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, be.getvalue())
+            self.assertRegex(lines[0], r"[가-힣]")
+        self.assertEqual(existing_file.read_text(encoding="utf-8"), "keep me")
+
+        # 12b) intake reports not-kept count on stderr and find names that number
+        nk_dir = self.tmp / "nk_in"
+        nk_dir.mkdir()
+        (nk_dir / "ok.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+        os.symlink(existing_file, nk_dir / "link1.csv")
+        os.mkfifo(nk_dir / "fifo1")
+        nk_calls = []
+        class _NKConn:
+            def execute(self, sql, params=None):
+                nk_calls.append((sql, params))
+            def one(self, sql, params=None):
+                if "open_import" in sql: return ("00000000-0000-0000-0000-000000000055",)
+                if "add_file" in sql: return (1,)
+                return (1, 2)
+        @contextmanager
+        def _nk_tx(_role): yield _NKConn()
+        err_nk = io.StringIO()
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+             mock.patch.object(climod, "_tx", side_effect=_nk_tx), \
+             mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", err_nk):
+            rc_nk = climod.main(["intake", str(nk_dir)])
+        self.assertEqual(rc_nk, 0)
+        self.assertIn("2", err_nk.getvalue())
+        self.assertRegex(err_nk.getvalue(), r"[가-힣]")
+        self.assertTrue(any("set_not_kept" in s and p[1] == 2 for s, p in nk_calls), nk_calls)
+
+        conn_nk = _RowStubConn([], texts=[("ok.csv", "text", "찾는말\n")], not_kept=2)
+        @contextmanager
+        def _f_tx(_role): yield conn_nk
+        fo, fe = io.StringIO(), io.StringIO()
+        with mock.patch.object(climod, "_tx", side_effect=_f_tx), \
+             mock.patch("sys.stdout", fo), mock.patch("sys.stderr", fe):
+            rc_f = climod.main(["find", "1", "찾는말"])
+        self.assertEqual(rc_f, 0)
+        self.assertEqual(json.loads(fo.getvalue())["not_kept"], 2)
+        self.assertIn("2", fe.getvalue())
+        self.assertRegex(fe.getvalue(), r"[가-힣]")
 if __name__ == "__main__": unittest.main()

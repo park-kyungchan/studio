@@ -371,11 +371,8 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertEqual(self._run("export", imp_id, str(nonempty))[0], 1)
         h_huge = render_look_html({"import": {"state": "open", "purpose": "p", "actor": "a"}, "files": [], "findings": [], "orphans": {"count": 0, "sha256s": []}, "tables": [{"rel_path": "w.csv", "sheet_name": "w", "row_count": 1, "header_row_count": 1, "header_rows": [1], "header_decided_by": "t", "header_decided_at": "2026-12-25", "likely_keys": [f"k{i}" for i in range(50)], "columns": [{"col": "A", "name": f"c{i}", "filled": 1.0, "blanks": 0, "kind": "text"} for i in range(40000)], "preview_rows": [], "truncated": False}]})
         self.assertLess(len(h_huge), 20_000); self.assertIn("외 39970개 열", h_huge)
-        def fake_run(cmd, **_kw):
-            if "--list-langs" in cmd: return subprocess.CompletedProcess(cmd, 0, "kor\n", "")
-            raise subprocess.TimeoutExpired(cmd, 20)
-        with mock.patch("studio.parse.shutil.which", return_value="/usr/bin/tesseract"), mock.patch("studio.parse.subprocess.run", side_effect=fake_run): ev = self._parse_ev(d / "edited.jpg", ".jpg", "edited")[0]
-        self.assertEqual((ev["place_status"], ev["taken_at"]), ("present", "2020:01:02 03:04:05"))
+        ev = self._parse_ev(d / "edited.jpg", ".jpg", "edited")[0]
+        self.assertEqual((ev["kind"], ev["read_status"], ev["place_status"], ev["taken_at"]), ("image", "not read", "present", "2020:01:02 03:04:05"))
         empty_nd = tempfile.NamedTemporaryFile("w+", delete=False); empty_nd.close()
         with connect(self.db_url) as c: self.assertEqual(_ingest_ndjson(c, "00000000-0000-0000-0000-000000000000", 1, ".jpg", empty_nd.name, "time limit (60.0s)")[3], "unchecked")
     def test_12_r2_sheet_limit_similar_row_ask_row_dates_pdf_title_and_notes(self):
@@ -416,10 +413,11 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertEqual(ll2["files"][0]["read_status"], "read up to row 2 (B)")
             self.assertTrue(any("sheet:C(limit)" in f["summary"] for f in ll2["findings"] if f["kind"] == "not_read"))
         p_pdf = d / "two_page.pdf"; p_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
-        for out_s, exp_plain in [("Hello p1\n\n\x0c\x0c", False), ("Hello p1\n\n\x0cHello p2\n\n\x0c", True)]:
+        for out_s, has_empty in [("Hello p1\n\n\x0c\x0c", True), ("Hello p1\n\n\x0cHello p2\n\n\x0c", False)]:
             with mock.patch("studio.parse.shutil.which", return_value="/usr/bin/pdftotext"), mock.patch("studio.parse.subprocess.run", return_value=subprocess.CompletedProcess(["pdftotext"], 0, out_s, "")): ev = self._parse_ev(p_pdf, ".pdf", "two_page")[0]
-            if exp_plain: self.assertEqual(ev["read_status"], "read")
-            else: self.assertNotEqual(ev["read_status"], "read"); self.assertIn("pdf_pages_no_text:1(p2)", ev["meta"].get("unread_parts", []))
+            self.assertTrue(ev["read_status"].startswith("partial"))
+            self.assertIn("글자만 읽음, 그림과 스캔은 읽지 않음", ev["meta"].get("reason", ""))
+            if has_empty: self.assertIn("pdf_pages_no_text:1(p2)", ev["meta"].get("unread_parts", []))
         bad_jpg = d / "bad_exif.jpg"; app1 = b"Exif\x00\x00II" + struct.pack("<HI", 42, 9999); bad_jpg.write_bytes(b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9"); self.assertEqual(_inspect_exif(bad_jpg, ".jpg")[1], "unchecked")
         u_txt = d / "long_unm.txt"; u_txt.write_text(("메모줄 " + "가" * 60 + "\n") * 5 + "[A] [오전 9:00] ok\n", encoding="utf-8")
         with mock.patch.dict(os.environ, {"STUDIO_MAX_TEXT_CHARS": "140"}): dn = self._parse_ev(u_txt, ".txt", "long_unm")[-1]
@@ -445,7 +443,7 @@ class StudioIntakeTests(unittest.TestCase):
         deep = d
         for i in range(16): deep = deep / f"p0_{i:02d}_{'x' * 180}"
         deep.mkdir(parents=True); (deep / "deep_leaf.csv").write_text("이름,값\n가,1\n", encoding="utf-8"); t0 = time.monotonic()
-        with mock.patch.dict(os.environ, {"STUDIO_MAX_TEXT_CHARS": "17"}), self._intake(d) as (imp_id, look):
+        with mock.patch.dict(os.environ, {"STUDIO_MAX_TEXT_CHARS": "17"}), self._intake(d, "--sep", "tabs.csv=comma") as (imp_id, look):
             self.assertLess(time.monotonic() - t0, 20.0); by_f = {f["rel_path"]: f for f in look["files"]}; self.assertNotEqual(by_f["missing_sh.xlsx"]["read_status"], "read")
             self.assertTrue(any("missing_sh.xlsx" in f["summary"] and "sheet_missing:B" in f["summary"] and "sheet_missing:C" in f["summary"] for f in look["findings"] if f["kind"] == "not_read"), look["findings"])
             with connect(self.db_url) as c:
@@ -552,8 +550,8 @@ class StudioIntakeTests(unittest.TestCase):
             ge = [e["text"] for e in json.loads(self._run("find", imp_id, "김가은")[1])["hits"] if e["file"] == "원생명단.csv"]
             self.assertTrue(any("김가은" in t for t in ge)); self.assertFalse(any("김가영" in t for t in ge))
 
-    def test_15_cases_5_6_purge_orphans_and_pg_stats_scrub(self):
-        # Case 5: cut intake + abort + live import -> purge-orphans dry-run vs --yes
+    def test_15_cases_5_6_orphans_list_only_and_pg_stats_scrub(self):
+        # Case 5: cut intake + abort + live import -> orphans lists without deleting
         d_live, d_cut, d_ab = self.tmp / "c5_live", self.tmp / "c5_cut", self.tmp / "c5_ab"
         for x in (d_live, d_cut, d_ab): x.mkdir()
         (d_live / "keep.csv").write_text("이름,값\n박다솜,100\n최라온,200\n", encoding="utf-8")
@@ -571,15 +569,14 @@ class StudioIntakeTests(unittest.TestCase):
             imp_ab = json.loads(self._run("intake", str(d_ab), "--json")[1])["import_id"]
             self._run("abort", imp_ab)
             dangling = self.files_dir / ".tmp.77777.abc12345"; dangling.write_bytes(b"tmp")
-            rc_dry, out_dry = self._run("purge-orphans")
-            self.assertEqual(rc_dry, 0); self.assertIn(cut_sha, out_dry); self.assertIn(ab_sha, out_dry); self.assertIn(dangling.name, out_dry)
-            self.assertTrue((self.files_dir / cut_sha[:2] / cut_sha).exists() and (self.files_dir / ab_sha[:2] / ab_sha).exists() and dangling.exists())
-            rc_yes, out_yes = self._run("purge-orphans", "--yes")
-            self.assertEqual(rc_yes, 0); self.assertIn(cut_sha, out_yes); self.assertIn(ab_sha, out_yes); self.assertIn(dangling.name, out_yes)
-            self.assertFalse((self.files_dir / cut_sha[:2] / cut_sha).exists())
-            self.assertFalse((self.files_dir / ab_sha[:2] / ab_sha).exists())
-            self.assertFalse(dangling.exists())
-            self.assertTrue((self.files_dir / live_sha[:2] / live_sha).exists())
+            try:
+                rc_o, out_o = self._run("orphans", "--json")
+                self.assertEqual(rc_o, 0); self.assertIn(cut_sha, out_o); self.assertIn(ab_sha, out_o); self.assertIn(dangling.name, out_o)
+                self.assertTrue((self.files_dir / cut_sha[:2] / cut_sha).exists() and (self.files_dir / ab_sha[:2] / ab_sha).exists() and dangling.exists())
+                self.assertTrue((self.files_dir / live_sha[:2] / live_sha).exists())
+            finally:
+                dangling.unlink(missing_ok=True)
+                for s in (cut_sha, ab_sha): (self.files_dir / s[:2] / s).unlink(missing_ok=True)
             self.assertEqual(self._run("export", imp_live, str(self.tmp / "c5_exp"))[0], 0)
 
             # Case 6: destroy scrubs pg_stats both when another import remains and when tables become empty
@@ -855,7 +852,6 @@ class StudioIntakeTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as se: self._run("intake", str(d_hup), "--json")
             self.assertEqual(se.exception.code, 129)
         self.assertEqual(list(rdir.glob("*.jsonl")) if rdir.exists() else [], [])
-        self._run("purge-orphans", "--yes")
 
         # 2) SET STATISTICS 0: no user value ever enters pg_stats (even while import is alive!)
         d_st = self.tmp / "st21"; d_st.mkdir()
@@ -900,9 +896,7 @@ class StudioIntakeTests(unittest.TestCase):
         finally:
             if proc.poll() is None: proc.kill(); proc.wait()
         self.assertEqual(self._run("destroy", imp_k9)[0], 0)
-        self.assertEqual(self._run("purge-orphans", "--yes")[0], 0)
-        for p in self.files_dir.rglob("*"):
-            if p.is_file(): self.assertNotIn(k9_marker.encode(), p.read_bytes(), p)
+        self.assertIn("temp_files", json.loads(self._run("orphans", "--json")[1]))
         for p in set(Path(tempfile.gettempdir()).iterdir()) - before_tmp:
             if p.is_file(): self.assertNotIn(k9_marker.encode(), p.read_bytes(), p)
 
@@ -950,12 +944,6 @@ class StudioIntakeTests(unittest.TestCase):
                 self.assertEqual(c.one("SELECT count(*) FROM raw.import WHERE id=$1", [imp_id])[0], 0)
                 self.assertEqual(c.one("SELECT count(*) FROM raw.cell WHERE import_id=$1", [imp_id])[0], 0)
             imp_id = None
-            err_p = io.StringIO()
-            with redirect_stderr(err_p):
-                rc_p, out_p = self._run("purge-orphans", "--yes")
-            self.assertEqual(rc_p, 0)
-            self.assertEqual(json.loads(out_p)["not_vacuumed"], [])
-            self.assertEqual(err_p.getvalue().strip(), "")
         finally:
             if imp_id: self._run("destroy", imp_id)
 
@@ -1165,8 +1153,8 @@ class StudioIntakeTests(unittest.TestCase):
         d = self.tmp / "intake_ready25"; d.mkdir()
 
         # 1) Korean built-in Excel date/time formats via raw XML + styles.xml
-        date_ids = [27, 28, 29, 30, 31, 36, *range(50, 59)]
-        time_ids = [32, 33, 34, 35]
+        date_ids = [27, 28, 29, 30, 31, 34, 35, 36, *range(50, 59)]
+        time_ids = [32, 33]
         xf_ids = [0, 14, 21, 164, *date_ids, *time_ids]
         styles_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -1224,7 +1212,7 @@ class StudioIntakeTests(unittest.TestCase):
         # 4) Same-sheet differing values (must NOT produce contradiction by itself)
         (d / "one_sheet.csv").write_text("이름,수강료\n같은애,100\n같은애,200\n", encoding="utf-8")
 
-        with self._intake(d) as (imp_id, look):
+        with self._intake(d, "--sep", "tab.csv=tab", "--sep", "semi.csv=semicolon", "--sep", "comma_mix.csv=comma") as (imp_id, look):
             # 1) Korean built-in dates/times
             with connect(self.db_url) as c:
                 vals = dict(c.query(

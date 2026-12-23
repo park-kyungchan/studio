@@ -3,8 +3,8 @@ from contextlib import suppress
 from pathlib import Path
 ARCHIVE_EXTS, MACRO_EXTS = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar"}, {".xlsm", ".docm", ".pptm", ".xlsb"}
 IMAGE_EXTS, MAX_XLSX_BYTES, READER_TMP_DIR = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic"}, 50 * 1024 * 1024, ".reader_tmp"
-_KO_DATE_FMT_IDS = (27, 28, 29, 30, 31, 36, 50, 51, 52, 53, 54, 55, 56, 57, 58)
-_KO_TIME_FMT_IDS = (32, 33, 34, 35)
+_KO_DATE_FMT_IDS = (27, 28, 29, 30, 31, 34, 35, 36, 50, 51, 52, 53, 54, 55, 56, 57, 58)
+_KO_TIME_FMT_IDS = (32, 33)
 _emit, _col = lambda fp, obj: (fp.write(json.dumps(obj, ensure_ascii=False) + "\n"), fp.flush()), lambda c: "" if c <= 0 else _col((c - 1) // 26) + chr(65 + (c - 1) % 26)
 _formula_str = lambda v: None if v is None else (safe_text((s if s.startswith("=") else "=" + s)) if (s := v if isinstance(v, str) else v.text if (isinstance(getattr(v, "text", None), str) and v.text) else f"=TABLE({getattr(v, 'r1', None) or ''},{getattr(v, 'r2', None) or ''})" if type(v).__name__ == "DataTableFormula" else f"=[{type(v).__name__}]") else None)
 _LOCK_FDS: dict[str, int] = {}
@@ -53,19 +53,41 @@ def safe_mtime(ts: float) -> str | None:
     except (OverflowError, OSError, ValueError): return None
 def sha256_file(path: Path) -> str:
     with path.open("rb") as f: return hashlib.file_digest(f, "sha256").hexdigest()
+class _StoredBlob(tuple):
+    def __new__(cls, sha: str, size: int, dst: Path, replaced: bool = False):
+        self = super().__new__(cls, (sha, size, dst))
+        self.replaced = replaced
+        return self
+def _fsync_dir(path: Path) -> None:
+    dfd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try: os.fsync(dfd)
+    finally: os.close(dfd)
+def _link_or_verify_blob(tmp: Path, dst: Path, sha: str, fdir: Path) -> bool:
+    created_parent = not dst.parent.exists()
+    mkdir_private(dst.parent)
+    if created_parent: _fsync_dir(fdir)
+    if dst.exists():
+        if sha256_file(dst) != sha:
+            os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return True
+        os.chmod(dst, 0o600); return False
+    try:
+        os.link(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return False
+    except FileExistsError:
+        if sha256_file(dst) != sha:
+            os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return True
+        os.chmod(dst, 0o600); return False
+    except OSError:
+        os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return False
 def stream_store_file(src: Path, fdir: Path) -> tuple[str, int, Path]:
     mkdir_private(fdir); tmp = fdir / f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"; h, size = hashlib.sha256(), 0
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.fchmod(fd, 0o600); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with src.open("rb") as rf, os.fdopen(fd, "wb") as wf:
             while (ch := rf.read(65536)): h.update(ch); wf.write(ch); size += len(ch)
-        sha = h.hexdigest(); dst = fdir / sha[:2] / sha; mkdir_private(dst.parent)
-        if not dst.exists():
-            try: os.link(tmp, dst)
-            except FileExistsError: pass
-            except OSError: (os.replace(tmp, dst) if not dst.exists() else None)
-        if dst.exists(): os.chmod(dst, 0o600)
-        return sha, size, dst
+            wf.flush(); os.fsync(wf.fileno())
+        sha = h.hexdigest(); dst = fdir / sha[:2] / sha
+        replaced = _link_or_verify_blob(tmp, dst, sha, fdir)
+        return _StoredBlob(sha, size, dst, replaced=replaced)
     finally: tmp.unlink(missing_ok=True)
 def walk_safe_folder(root: Path):
     if not root.exists(): raise FileNotFoundError(f"folder not found: {root}")
@@ -88,7 +110,12 @@ def walk_safe_folder(root: Path):
             except ValueError: notes.append(("safety_skip", False, f"폴더 밖 경로 거부: {rel_raw}", {"file": rel_raw, "reason": "outside_root"})); continue
             except OSError as exc: notes.append(("not_read", False, f"파일 정보 읽기 실패 건너뜀: {rel_raw}", {"file": rel_raw, "error": safe_text(exc.strerror or str(exc))})); continue
             if not stat.S_ISREG(st.st_mode): notes.append(("safety_skip", False, f"일반 파일 아님 건너뜀: {rel_raw}", {"file": rel_raw, "reason": "non_regular"})); continue
-            total += st.st_size; sr = _safe_rel(rr_rel, used); items.append((sr, res, st)); (notes.append(("not_read", False, f"긴 경로 축약({sr}): 원본 시작 {safe_text(rr_rel)[:200]}", {"file": sr, "original_path_prefix": safe_text(rr_rel)[:300]})) if (sr.startswith("_long_") and not rr_rel.startswith("_long_")) else None)
+            total += st.st_size; sr = _safe_rel(rr_rel, used); items.append((sr, res, st))
+            if sr != rr_rel:
+                raw_b, orig = os.fsencode(rr_rel), safe_text(rr_rel)
+                det = {"file": sr, "stored_path": sr, "original_path": orig}
+                if orig.encode("utf-8") != raw_b: det["original_path_hex"] = raw_b.hex()
+                notes.append(("not_read", False, f"파일 경로 변경({sr}): 원본 {orig}", det))
     return items, notes, total
 _fmt_val = lambda v: None if v is None else ("TRUE" if v else "FALSE") if isinstance(v, bool) else v.strftime("%Y-%m-%d" if (v.hour == v.minute == v.second == 0) else "%Y-%m-%d %H:%M:%S") if isinstance(v, datetime.datetime) else v.isoformat() if isinstance(v, datetime.date) else safe_text(str(v))
 def _check_xlsx_zip(path: Path) -> tuple[str | None, list[str]]:
@@ -155,40 +182,18 @@ def _defined_numfmt_ids(path: Path) -> set[int]:
                 if nf.tag.rsplit("}", 1)[-1] == "numFmt" and (nid := nf.get("numFmtId")) is not None:
                     with suppress(ValueError): out.add(int(nid))
     return out
-def _detect_csv_sep(text: str) -> str:
-    has_nonempty = False; all_tab = all_semi = all_comma = True; in_q = False; lt = ls = lc = False; row_has_text = False
-    for line in text.splitlines():
-        if not in_q:
-            if not line.strip(): continue
-            lt = ls = lc = False; row_has_text = True
-        i, n = 0, len(line)
-        while i < n:
-            ch = line[i]
-            if in_q:
-                if ch == '"':
-                    if i + 1 < n and line[i + 1] == '"': i += 1
-                    else: in_q = False
-            elif ch == '"': in_q = True
-            elif ch == "\t": lt = True
-            elif ch == ";": ls = True
-            elif ch == ",": lc = True
-            i += 1
-        if not in_q and row_has_text:
-            has_nonempty = True
-            if not lt: all_tab = False
-            if not ls: all_semi = False
-            if not lc: all_comma = False
-            row_has_text = False
-    if in_q and row_has_text:
-        has_nonempty = True
-        if not lt: all_tab = False
-        if not ls: all_semi = False
-        if not lc: all_comma = False
-    if not has_nonempty: return ","
-    if all_tab: return "\t"
-    if all_semi and not all_comma: return ";"
-    return ","
-def _child_parse(path: Path, ext: str, stem: str, fp):
+def _collect_lines(text: str, mt: int) -> tuple[str, int, bool]:
+    out_lines, chs, trunc, last_line = [], 0, False, 0
+    for lno, ln in enumerate(text.splitlines(), 1):
+        add_ch = len(ln) + (1 if out_lines else 0)
+        if chs + add_ch > mt: trunc = True; break
+        out_lines.append(ln); chs += add_ch; last_line = lno
+    return "\n".join(out_lines), last_line, trunc
+def _detect_csv_sep(text: str) -> str | None:
+    if "\t" in text or ";" in text or "|" in text: return None
+    widths = {len(row) for row in csv.reader(io.StringIO(text, newline=""), delimiter=",") if any(c.strip() for c in row)}
+    return "," if len(widths) == 1 and next(iter(widths)) >= 2 else None
+def _child_parse(path: Path, ext: str, stem: str, fp, sep: str | None = None):
     st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "sheets": 0, "trunc_sheet": "", "unread": [], "bad_coord": False}
     mt = max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "5000000")))
     done = lambda kind, rs, meta=None, **kw: _emit(fp, {"t": "done", "kind": kind, "read_status": rs, "meta": meta or {}, **kw})
@@ -254,7 +259,12 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
     elif ext == ".csv":
         text, enc, err = _decode_strict(path.read_bytes())
         if err or text is None: return done("spreadsheet", "kept, not read", {"reason": err})
-        sep = _detect_csv_sep(text)
+        if sep is None: sep = _detect_csv_sep(text)
+        if sep is None:
+            body, _, trunc = _collect_lines(text, mt)
+            meta = {"encoding": enc, "reason": "구분 기호를 사람이 정해야 함: intake --sep", **({"unread_parts": ["text_truncated"]} if trunc else {})}
+            rs = "partial (separator unknown, text cut)" if trunc else "partial (separator unknown)"
+            return done("csv", rs, meta, extracted_text=body)
         mk = f"__STUDIO_EOF_{uuid.uuid4().hex}__\n"; mk_c = lambda ri, r: (ri, [{"r": ri, "c": ci, "ref": f"{_col(ci)}{ri}", "v": v, "f": v if v.startswith("=") else None, "isf": v.startswith("="), "ism": False, "mr": None, "ish": False} for ci, v in enumerate(r, 1) if v != ""])
         def _csv_it():
             prev, ri = None, 0
@@ -270,35 +280,48 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
     elif ext == ".txt":
         text, enc, err = _decode_strict(path.read_bytes())
         if err or text is None: return done("text", "kept, not read", {"reason": err})
-        out_lines, chs, trunc, last_line = [], 0, False, 0
-        for lno, ln in enumerate(text.splitlines(), 1):
-            add_ch = len(ln) + (1 if out_lines else 0)
-            if chs + add_ch > mt: trunc = True; break
-            out_lines.append(ln); chs += add_ch; last_line = lno
+        body, last_line, trunc = _collect_lines(text, mt)
         meta = {"encoding": enc, **({"reason": "extracted text truncated", "unread_parts": ["text_truncated"]} if trunc else {})}
         rs = (f"read up to row {last_line}" if last_line else "kept, not read") if trunc else "read"
-        done("text", rs, meta, extracted_text=("\n".join(out_lines) if rs != "kept, not read" else None))
-    elif ext in IMAGE_EXTS or ext == ".pdf":
-        taken, place = _inspect_exif(path, ext) if ext in IMAGE_EXTS else (None, "absent"); txt, trunc, meta, empty_p, has_tool = None, False, {}, [], False
+        done("text", rs, meta, extracted_text=(body if rs != "kept, not read" else None))
+    elif ext in IMAGE_EXTS:
+        taken, place = _inspect_exif(path, ext)
+        done("image", "not read", {"reason": "image not read"}, taken_at=taken, place_status=place)
+    elif ext == ".pdf":
+        txt, trunc, meta, empty_p, has_tool, warn_parts = None, False, {}, [], False, []
         try:
-            if ext in IMAGE_EXTS and shutil.which("tesseract") and (lr := subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=5)).returncode == 0 and any(x.strip() == "kor" for x in (lr.stdout + lr.stderr).splitlines()):
+            if shutil.which("pdftotext"):
                 has_tool = True
-                if (r := subprocess.run(["tesseract", str(path), "stdout", "-l", "kor+eng"], capture_output=True, encoding="utf-8", errors="replace", timeout=20)).returncode == 0 and (raw_t := safe_text(r.stdout.strip())): txt, trunc = (raw_t[:mt], True) if len(raw_t) > mt else (raw_t, False)
-            elif ext == ".pdf" and shutil.which("pdftotext"):
-                has_tool = True
-                if (r := subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], capture_output=True, encoding="utf-8", errors="replace", timeout=15)).returncode == 0:
-                    pages = r.stdout.split("\x0c")[:-1] if r.stdout.endswith("\x0c") else (r.stdout.split("\x0c") if r.stdout else []); empty_p = [i for i, pg in enumerate(pages, 1) if not pg.strip()]
-                    if (raw_t := safe_text(r.stdout.strip())): txt, trunc = ((raw_t[:mt], True) if len(raw_t) > mt else (raw_t, False)); (meta.__setitem__("unread_parts", [f"pdf_pages_no_text:{len(empty_p)}(p{','.join(str(x) for x in empty_p[:10])}{'...' if len(empty_p) > 10 else ''})"]) if empty_p else None)
-        except (subprocess.TimeoutExpired, OSError): meta["reason"] = "ocr timeout" if ext in IMAGE_EXTS else "pdf timeout"
-        (meta.setdefault("unread_parts", []).append("text_truncated") if trunc else None)
-        rs = (f"partial (text cut, {len(empty_p)} unread pages)" if empty_p else "partial (text cut)") if trunc else (f"partial ({len(empty_p)} unread pages)" if (txt and empty_p) else ("read" if txt else "not read"))
-        if rs != "read": meta.setdefault("reason", "extracted text truncated" if trunc else ("some pdf pages have no text" if (txt and empty_p) else (("no ocr text" if has_tool else "tesseract not installed") if ext in IMAGE_EXTS else ("no extractable text in pdf" if has_tool else "pdftotext not installed"))))
-        done("image" if ext in IMAGE_EXTS else "pdf", rs, meta, extracted_text=txt, **({"taken_at": taken, "place_status": place} if ext in IMAGE_EXTS else {}))
+                r = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], capture_output=True, encoding="utf-8", errors="replace", timeout=15)
+                err_t = (safe_text(r.stderr) or "").replace("\r", " ").replace("\n", " ").strip()
+                if r.returncode != 0: warn_parts.append(f"pdftotext 종료 코드 {r.returncode}")
+                if err_t: warn_parts.append(f"pdftotext 경고: {err_t[:200] + ('…' if len(err_t) > 200 else '')}")
+                if r.stdout:
+                    pages = r.stdout.split("\x0c")[:-1] if r.stdout.endswith("\x0c") else r.stdout.split("\x0c")
+                    empty_p = [i for i, pg in enumerate(pages, 1) if not pg.strip()]
+                    if (raw_t := safe_text(r.stdout.strip())):
+                        txt, trunc = ((raw_t[:mt], True) if len(raw_t) > mt else (raw_t, False))
+                        if empty_p: meta["unread_parts"] = [f"pdf_pages_no_text:{len(empty_p)}(p{','.join(str(x) for x in empty_p[:10])}{'…' if len(empty_p) > 10 else ''})"]
+        except (subprocess.TimeoutExpired, OSError):
+            meta["reason"] = "pdf timeout"
+        if trunc: meta.setdefault("unread_parts", []).append("text_truncated")
+        if txt:
+            rs_parts = ["글자만 읽음, 그림과 스캔은 읽지 않음"]
+            if trunc: rs_parts.append("추출한 글자가 길어 일부만 보관함")
+            if empty_p: rs_parts.append(f"텍스트 없는 페이지 {len(empty_p)}쪽")
+            rs_parts.extend(warn_parts)
+            meta["reason"] = "; ".join(rs_parts)
+            rs = (f"partial (text cut, {len(empty_p)} unread pages)" if empty_p else "partial (text cut)") if trunc else (f"partial ({len(empty_p)} unread pages)" if empty_p else "partial (text only)")
+        else:
+            rs = "not read"
+            if "reason" not in meta:
+                meta["reason"] = "; ".join(["PDF에서 추출할 텍스트 없음", *warn_parts]) if warn_parts else ("no extractable text in pdf" if has_tool else "pdftotext not installed")
+        done("pdf", rs, meta, extracted_text=txt)
 def _kill_child(pid: int):
     for fn in (os.killpg, os.kill):
         with suppress(OSError): fn(pid, signal.SIGKILL)
     with suppress(OSError): os.waitpid(pid, 0)
-def read_file_isolated(blob: Path, rel: str, fdir: Path | None = None):
+def read_file_isolated(blob: Path, rel: str, fdir: Path | None = None, sep: str | None = None):
     ext = Path(rel).suffix.lower()
     if ext in ARCHIVE_EXTS or ext in MACRO_EXTS: return {"kind": "archive" if ext in ARCHIVE_EXTS else "other", "read_status": "kept, not read", "meta": {"reason": "archive not unpacked" if ext in ARCHIVE_EXTS else "macro not run"}}, None, None
     if ext not in (".xlsx", ".csv", ".txt", ".pdf") and ext not in IMAGE_EXTS: return {"kind": "other", "read_status": "kept, not read", "meta": {"reason": "legacy xls not supported" if ext == ".xls" else "unsupported file format"}}, None, None
@@ -319,7 +342,7 @@ def read_file_isolated(blob: Path, rel: str, fdir: Path | None = None):
             os.environ["OMP_THREAD_LIMIT"] = "1"; (resource.setrlimit(resource.RLIMIT_AS, (mem, mem)) if hasattr(resource, "RLIMIT_AS") else None)
             with open(nd_path, "w", encoding="utf-8") as fp:
                 os.fchmod(fp.fileno(), 0o600)
-                try: _child_parse(blob, ext, Path(rel).stem, fp)
+                try: _child_parse(blob, ext, Path(rel).stem, fp) if sep is None else _child_parse(blob, ext, Path(rel).stem, fp, sep=sep)
                 except MemoryError: _emit(fp, {"t": "err", "reason": "memory limit"}); code = 137
                 except Exception as exc: _emit(fp, {"t": "err", "reason": safe_text(f"{type(exc).__name__}: {exc}")}); code = 1
         except BaseException: code = 137
