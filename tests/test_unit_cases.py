@@ -682,7 +682,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=fake_tx), \
              mock.patch.object(climod, "load_look", return_value=sample_look), \
              mock.patch("sys.stdout", io.StringIO()):
-            climod.main(["look", "1", "--html", str(out_html)])
+            climod.main(["look", "00000000-0000-0000-0000-000000000001", "--html", str(out_html)])
         self.assertEqual(stat.S_IMODE(os.stat(out_html).st_mode), 0o600)
 
         # SIGHUP during intake cleans up reader temp file like SIGTERM
@@ -1125,7 +1125,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
             out1, err1 = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out1), mock.patch("sys.stderr", err1):
-                rc1 = climod.main(["find", "1", "공통표시"])
+                rc1 = climod.main(["find", "00000000-0000-0000-0000-000000000001", "공통표시"])
             self.assertEqual(rc1, 0)
             d1 = json.loads(out1.getvalue())
             self.assertEqual((d1["matched"], d1["shown"], len(d1["hits"])), (600, 500, 500))
@@ -1133,7 +1133,7 @@ class StudioUnitCaseTests(unittest.TestCase):
 
             out2, err2 = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out2), mock.patch("sys.stderr", err2):
-                rc2 = climod.main(["find", "1", "공통표시", "--limit", "1000"])
+                rc2 = climod.main(["find", "00000000-0000-0000-0000-000000000001", "공통표시", "--limit", "1000"])
             self.assertEqual(rc2, 0)
             d2 = json.loads(out2.getvalue())
             self.assertEqual((d2["matched"], d2["shown"], len(d2["hits"])), (600, 600, 600))
@@ -1142,24 +1142,25 @@ class StudioUnitCaseTests(unittest.TestCase):
             # rows default 200 on 600 rows
             out3, err3 = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out3), mock.patch("sys.stderr", err3):
-                rc3 = climod.main(["rows", "1", "many.csv"])
+                rc3 = climod.main(["rows", "00000000-0000-0000-0000-000000000001", "many.csv"])
             self.assertEqual(rc3, 0)
             d3 = json.loads(out3.getvalue())
             self.assertEqual((d3["total"], d3["shown"], len(d3["rows"])), (600, 200, 200))
             self.assertEqual(err3.getvalue().strip(), "전체 600건 중 200건만 표시")
 
         # 4) Single error handler in main turns PGError, OSError, ValueError into 1 Korean line & exit 1
+        uid = "00000000-0000-0000-0000-000000000001"
         err_cases = [
             (["intake", str(self.tmp / "missing_folder")], FileNotFoundError(2, "No such file or directory", str(self.tmp / "missing_folder"))),
-            (["confirm", "1"], dbmod.PGError("P0002", "import_not_open")),
-            (["abort", "1"], dbmod.PGError("P0002", "import_not_open")),
+            (["confirm", uid], dbmod.PGError("P0002", "import_not_open")),
+            (["abort", uid], dbmod.PGError("P0002", "import_not_open")),
             (["find", "bad-id", "x"], dbmod.PGError("22P02", "invalid input syntax for type uuid")),
             (["find", "00000000-0000-0000-0000-000000000000", "x"], dbmod.PGError("P0002", "import_not_found")),
             (["rows", "bad-id", "a.csv"], dbmod.PGError("22P02", "invalid input syntax for type uuid")),
             (["rows", "00000000-0000-0000-0000-000000000000", "a.csv"], dbmod.PGError("P0002", "import_not_found")),
-            (["rows", "1", "no_such_file.csv"], dbmod.PGError("P0002", "file_not_found")),
-            (["header", "1", "a.csv", "a", "99"], dbmod.PGError("P0002", "row_not_found:99")),
-            (["find", "1", "   "], ValueError("검색할 글자를 입력해 주세요")),
+            (["rows", uid, "no_such_file.csv"], dbmod.PGError("P0002", "file_not_found")),
+            (["header", uid, "a.csv", "a", "99"], dbmod.PGError("P0002", "row_not_found:99")),
+            (["find", uid, "   "], ValueError("검색할 글자를 입력해 주세요")),
         ]
         for argv, exc in err_cases:
             class _ErrConn:
@@ -1236,14 +1237,14 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
-                rc = climod.main(["find", "1", "수강료"])
+                rc = climod.main(["find", "00000000-0000-0000-0000-000000000001", "수강료"])
             self.assertEqual(rc, 0)
             self.assertEqual(err.getvalue().strip(), "다 읽지 못한 파일 2개는 찾지 못했을 수 있습니다: clip.mp4, cut.csv")
 
             # rows on a fully read file -> read_status == "읽음", no unread warning
             out_r, err_r = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out_r), mock.patch("sys.stderr", err_r):
-                rc_r = climod.main(["rows", "1", "tuition.xlsx"])
+                rc_r = climod.main(["rows", "00000000-0000-0000-0000-000000000001", "tuition.xlsx"])
             self.assertEqual(rc_r, 0)
             self.assertEqual(json.loads(out_r.getvalue())["read_status"], "읽음")
             self.assertEqual(err_r.getvalue().strip(), "")
@@ -1251,7 +1252,7 @@ class StudioUnitCaseTests(unittest.TestCase):
             # rows on a kept-not-read file -> Korean read_status + stderr warning
             out_v, err_v = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out_v), mock.patch("sys.stderr", err_v):
-                rc_v = climod.main(["rows", "1", "clip.mp4"])
+                rc_v = climod.main(["rows", "00000000-0000-0000-0000-000000000001", "clip.mp4"])
             self.assertEqual(rc_v, 0)
             self.assertEqual(json.loads(out_v.getvalue())["read_status"], "보관(읽지 않음): 지원하지 않는 파일 형식")
             self.assertEqual(err_v.getvalue().strip(), "다 읽지 못한 파일입니다: clip.mp4 (보관(읽지 않음): 지원하지 않는 파일 형식)")
@@ -1264,23 +1265,24 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=_fake_many):
             out_m, err_m = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", out_m), mock.patch("sys.stderr", err_m):
-                rc_m = climod.main(["find", "1", "없음"])
+                rc_m = climod.main(["find", "00000000-0000-0000-0000-000000000001", "없음"])
             self.assertEqual(rc_m, 0)
             self.assertEqual(err_m.getvalue().strip(), "다 읽지 못한 파일 7개는 찾지 못했을 수 있습니다: u1.mp4, u2.mp4, u3.mp4, u4.mp4, u5.mp4 외 2개")
 
         # rows prints "전체 n건 중 m건만 표시" ONLY when its own 200-row limit cuts the answer
         rows_600 = [(i, [{"c": 1, "v": f"줄_{i:04d}"}]) for i in range(1, 601)]
         conn_600 = _RowStubConn([{"file": "many.csv", "sheet": "many", "decided": False, "cols": [{"c": 1, "name": "A"}], "rows": rows_600}])
+        uid = "00000000-0000-0000-0000-000000000001"
         @contextmanager
         def _fake_600(_role): yield conn_600
         with mock.patch.object(climod, "_tx", side_effect=_fake_600):
             for args, exp_shown, exp_err in [
-                (["rows", "1", "many.csv", "--from", "2", "--to", "4"], 3, ""),
-                (["rows", "1", "many.csv", "--from", "550"], 51, ""),
-                (["rows", "1", "many.csv", "--from", "401"], 200, ""),
-                (["rows", "1", "many.csv", "--from", "400"], 200, "전체 600건 중 200건만 표시"),
-                (["rows", "1", "many.csv", "--from", "1", "--to", "250"], 250, ""),
-                (["rows", "1", "many.csv"], 200, "전체 600건 중 200건만 표시"),
+                (["rows", uid, "many.csv", "--from", "2", "--to", "4"], 3, ""),
+                (["rows", uid, "many.csv", "--from", "550"], 51, ""),
+                (["rows", uid, "many.csv", "--from", "401"], 200, ""),
+                (["rows", uid, "many.csv", "--from", "400"], 200, "전체 600건 중 200건만 표시"),
+                (["rows", uid, "many.csv", "--from", "1", "--to", "250"], 250, ""),
+                (["rows", uid, "many.csv"], 200, "전체 600건 중 200건만 표시"),
             ]:
                 bo, be = io.StringIO(), io.StringIO()
                 with mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
@@ -1414,7 +1416,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         with mock.patch.object(climod, "_tx", side_effect=_fake_tx):
             bo, be = io.StringIO(), io.StringIO()
             with mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
-                rc = climod.main(["rows", "1", mixed_f])
+                rc = climod.main(["rows", "00000000-0000-0000-0000-000000000001", mixed_f])
         self.assertEqual(rc, 1)
         self.assertEqual(bo.getvalue().strip(), "")
         lines = [ln for ln in be.getvalue().splitlines() if ln.strip()]
@@ -1807,7 +1809,7 @@ class StudioUnitCaseTests(unittest.TestCase):
         fo, fe = io.StringIO(), io.StringIO()
         with mock.patch.object(climod, "_tx", side_effect=_f_tx), \
              mock.patch("sys.stdout", fo), mock.patch("sys.stderr", fe):
-            rc_f = climod.main(["find", "1", "찾는말"])
+            rc_f = climod.main(["find", "00000000-0000-0000-0000-000000000001", "찾는말"])
         self.assertEqual(rc_f, 0)
         self.assertEqual(json.loads(fo.getvalue())["not_kept"], 2)
         self.assertIn("2", fe.getvalue())
@@ -2060,11 +2062,12 @@ class StudioUnitCaseTests(unittest.TestCase):
         self.assertRegex(be.getvalue(), r"[가-힣]")
 
     def test_case28_ctrl_c_one_korean_line_exit_130(self):
+        uid = "00000000-0000-0000-0000-000000000001"
         for argv, target in (
             (["list"], "list_imports"),
-            (["find", "1", "x"], "find_text"),
-            (["rows", "1", "a.csv"], "_load_rows_inner"),
-            (["serve", "1"], "cmd_serve"),
+            (["find", uid, "x"], "find_text"),
+            (["rows", uid, "a.csv"], "_load_rows_inner"),
+            (["serve", uid], "cmd_serve"),
         ):
             @contextmanager
             def _ok_tx(_role): yield object()
@@ -2080,4 +2083,90 @@ class StudioUnitCaseTests(unittest.TestCase):
             lines = [ln for ln in be.getvalue().splitlines() if ln.strip()]
             self.assertEqual(len(lines), 1, (argv, be.getvalue()))
             self.assertRegex(lines[0], r"[가-힣]", (argv, lines))
+
+    def test_case29_no_abbrev_drop_index_defaults_uuid_check_and_export_0700(self):
+        # 6: allow_abbrev=False rejects abbreviated options on main and subparsers
+        uid = "00000000-0000-0000-0000-000000000001"
+        for bad_argv in (
+            ["intake", "--p", "why", str(self.tmp)],
+            ["serve", uid, "--ho", "0.0.0.0"],
+            ["find", uid, "x", "--lim", "1"],
+        ):
+            # Nothing may start: an accepted option must fail here, not serve until a timeout signals it.
+            with self.assertRaises(SystemExit, msg=bad_argv) as se:
+                with mock.patch.object(climod, "cmd_serve", return_value=0), mock.patch.object(climod, "cmd_intake", return_value=0), \
+                     mock.patch.object(climod, "_tx", side_effect=AssertionError("parsed")), mock.patch("sys.stderr", io.StringIO()):
+                    climod.main(bad_argv)
+            self.assertEqual(se.exception.code, 2, bad_argv)
+
+        # 10: idx_raw_cell_imp removed from migration and dropped where it exists
+        sql = (_REPO / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8")
+        self.assertNotIn("CREATE INDEX IF NOT EXISTS idx_raw_cell_imp", sql)
+        self.assertIn("DROP INDEX IF EXISTS raw.idx_raw_cell_imp", sql)
+
+        # 11: STUDIO_MAX_CELLS default 500000, reader timeout 120 s, README updated
+        p_csv = self.tmp / "big_25k.csv"
+        p_csv.write_text("a,b,c,d,e\n" + "".join(f"{i},v,w,x,y\n" for i in range(25000)), encoding="utf-8")
+        env_clean = {k: v for k, v in os.environ.items() if k not in ("STUDIO_MAX_CELLS", "STUDIO_CHILD_TIMEOUT")}
+        with mock.patch.dict(os.environ, env_clean, clear=True):
+            evs = _parse_events(p_csv, ".csv", "big_25k")
+        self.assertEqual(evs[-1]["read_status"], "read")
+        readme = (_REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("500000", readme)
+        self.assertIn("120 s", readme)
+        self.assertNotIn("100000", readme)
+        self.assertNotIn("60 s", readme)
+        parse_src = (_REPO / "studio" / "parse.py").read_text(encoding="utf-8")
+        self.assertIn('STUDIO_CHILD_TIMEOUT", "120"', parse_src)
+        self.assertIn('STUDIO_MAX_CELLS", "500000"', parse_src)
+
+        # 12: non-UUID import_id refused before anything goes to the database
+        for bad_cmd in (
+            ["header", "not-a-uuid", "a.csv", "a", "1"],
+            ["look", "not-a-uuid"],
+            ["find", "not-a-uuid", "needle"],
+            ["rows", "not-a-uuid", "a.csv"],
+            ["confirm", "not-a-uuid"],
+            ["abort", "not-a-uuid"],
+            ["destroy", "not-a-uuid"],
+            ["export", "not-a-uuid", str(self.tmp / "never_created")],
+            ["serve", "not-a-uuid"],
+        ):
+            bo, be = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"DATABASE_URL": "postgres://127.0.0.1/y", "STUDIO_FILES": str(self.tmp)}), \
+                 mock.patch.object(climod, "connect", side_effect=AssertionError("DB must not be opened")), \
+                 mock.patch("sys.stdout", bo), mock.patch("sys.stderr", be):
+                rc = climod.main(bad_cmd)
+            self.assertEqual(rc, 1, bad_cmd)
+            self.assertEqual(bo.getvalue(), "", bad_cmd)
+            self.assertNotIn("Traceback", be.getvalue(), bad_cmd)
+            lines = [ln for ln in be.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, (bad_cmd, be.getvalue()))
+            self.assertRegex(lines[0], r"[가-힣]", (bad_cmd, lines))
+
+        # 13: export creates its directories with mode 0700 even under umask 0000
+        old_umask = os.umask(0o000)
+        self.addCleanup(os.umask, old_umask)
+        fdir = self.tmp / "exp0700_blobs"
+        fdir.mkdir(mode=0o700)
+        data = b"secret row\n"
+        sha = hashlib.sha256(data).hexdigest()
+        (fdir / sha[:2]).mkdir(mode=0o700)
+        (fdir / sha[:2] / sha).write_bytes(data)
+        class _Exp0700Conn:
+            def one(self, sql, params=None): return (1,)
+            def query(self, sql, params=None):
+                if "FROM raw.file" in sql: return [("a/b/ok.txt", sha)]
+                return []
+        @contextmanager
+        def _e0700_tx(_role): yield _Exp0700Conn()
+        dest_root = self.tmp / "exp_parent" / "exp_out"
+        with mock.patch.dict(os.environ, {"STUDIO_FILES": str(fdir), "DATABASE_URL": "postgres://127.0.0.1/y"}), \
+             mock.patch.object(climod, "_tx", side_effect=_e0700_tx), \
+             mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+            rc = climod.main(["export", uid, str(dest_root)])
+        self.assertEqual(rc, 0)
+        for d in (dest_root.parent, dest_root, dest_root / "a", dest_root / "a" / "b"):
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700, d)
+        self.assertEqual(stat.S_IMODE(os.stat(dest_root / "a" / "b" / "ok.txt").st_mode), 0o600)
 if __name__ == "__main__": unittest.main()

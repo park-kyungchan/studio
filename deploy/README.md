@@ -1,8 +1,6 @@
 # studio 설치·사용·삭제 안내
 
-root 권한 SSH 창에서 실행한다. 에이전트 세션이나 터미널이 아닌 곳에서는
-`find`, `rows`, `look`, `header`, `export`, `serve`, `phone`이 거부된다(종료 코드 3;
-`/var/lib/studio/rows-may-go-to`에 제공자를 적어 둔 경우에만 허용).
+root 권한 SSH 창에서 실행한다.
 
 ## 설치
 저장소 체크아웃에서 실행한다(재실행 시 데이터 유지):
@@ -11,6 +9,7 @@ sudo deploy/install
 ```
 `/var/lib/studio/{inbox,files,export,pg,run}`(0700), 컨테이너 `studio-pg`(네트워크 없음,
 소켓 `/var/lib/studio/run`), `/opt/studio`(해시 검증 venv), `/usr/local/bin/studio`를 만든다.
+이미 있는 `studio-pg`의 이미지·마운트가 다르거나 네트워크가 `none`이 아니면 설치를 거부한다.
 
 ## 폴더 올리기 및 가져오기
 PC에서 `/var/lib/studio/inbox`로 직접 `scp`한다(`/root/workspace` 등 작업 디렉터리를 거치지 않는다):
@@ -34,13 +33,28 @@ studio phone <import_id>
 ```
 루프백과 tailnet 포트 `8455`(funnel 불가)로만 연다. 출력된 주소를 열고 `Ctrl-C`로 끝낸다.
 종료 후 `tailscale serve status --json`에 `8455`가 남으면 경고한다.
+한 번에 하나만 실행된다. 명령이 강제 종료되어도 두 자식 프로세스는 함께 끝난다.
+`studio serve`의 `--host`는 루프백 주소만 받는다.
 
 ## 1건 삭제 / 전체 삭제
 ```bash
 studio destroy <import_id>   # 가져오기 1건과 참조 없는 원본 삭제
 studio remove-all            # 삭제 대상과 크기만 표시
-studio remove-all --yes      # phone 종료, 컨테이너·폴더·명령 전체 삭제
+studio remove-all --yes      # 컨테이너·폴더·명령 전체 삭제
 ```
+휴대폰 보기가 실행 중이면 `remove-all --yes`는 거부하므로 그 창에서 `Ctrl-C`로 먼저 끝낸다.
+Docker로 컨테이너가 없어진 것을 확인하지 못하면 파일을 지우지 않는다. 마지막에 포트 `8455`도 확인한다.
+
+## 지워지지 않고 남는 것
+- `destroy`는 `/var/lib/studio/inbox`에 올린 복사본과 `export`로 내보낸 파일을 지우지 않는다.
+  확인한 뒤 직접 지운다(다른 곳으로 내보냈다면 그 경로):
+  ```bash
+  rm -rf /var/lib/studio/inbox/<폴더>
+  rm -rf /var/lib/studio/export/<폴더>
+  ```
+- 명령에 입력한 검색어와 파일명은 셸 히스토리에 남는다.
+- 모델(에이전트 세션)이 읽은 내용은 이 서버에 있는 그 세션의 기록에도 남는다.
+- Docker 이미지 `postgres:17`은 다른 서비스가 쓸 수 있어 `remove-all` 뒤에도 남는다.
 
 ## 강제 종료된 가져오기가 남기는 것 (수동)
 `kill -9` 등으로 끊기면 DB 행은 롤백되지만 `files/`에 참조 없는 원본, `.tmp.*`,

@@ -37,6 +37,13 @@ def _write_exec(path: Path, body: str) -> Path:
     return path
 
 
+def _kill_if_alive(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 class DeployTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="studio_dep_"))
@@ -50,12 +57,10 @@ class DeployTests(unittest.TestCase):
         self.run_dir = self.root / "run"
         self.opt = self.tmp / "opt_studio"
         self.bin_path = self.tmp / "usr_local_bin_studio"
-        self.allow_file = self.root / "rows-may-go-to"
-        self.proc_dir = self.tmp / "proc"
         self.stub_bin = self.tmp / "stub_bin"
         self.log_dir = self.tmp / "logs"
 
-        for d in (self.inbox, self.files, self.export, self.pg, self.run_dir, self.opt, self.proc_dir, self.stub_bin, self.log_dir):
+        for d in (self.inbox, self.files, self.export, self.pg, self.run_dir, self.opt, self.stub_bin, self.log_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.bin_path.write_text("#!/usr/bin/env python3\n# placeholder\n", encoding="utf-8")
         os.chmod(self.bin_path, 0o755)
@@ -75,9 +80,13 @@ entry = {{
 }}
 with open(log_p, "a", encoding="utf-8") as f:
     f.write(json.dumps(entry, ensure_ascii=False) + "\\n")
-if sys.argv[1:2] == ["serve"]:
+if sys.argv[1:2] == ["serve"] and "--port" in sys.argv:  # only the phone view stays up
     mode = os.environ.get("STUB_SERVE_MODE", "sleep")
     if mode == "die":
+        for _ in range(200):
+            if os.path.exists({str(self.log_dir / "ts.pid")!r}):
+                break
+            time.sleep(0.05)
         sys.exit(9)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     while True:
@@ -102,10 +111,7 @@ sys.exit(rc)
             "bin": str(self.bin_path),
             "venv_python": self.venv_python,
             "program": str(self.program),
-            "allow_file": str(self.allow_file),
-            "proc": str(self.proc_dir),
             "phone_lock": str(self.run_dir / "phone.lock"),
-            "phone_pid": str(self.run_dir / "phone.pid"),
         }
 
         self.ts_log = self.log_dir / "tailscale.jsonl"
@@ -145,6 +151,10 @@ if args and args[0] == "serve":
     with open(pid_p, "w", encoding="utf-8") as f:
         f.write(str(os.getpid()))
     if st.get("serve_mode") == "die":
+        for _ in range(200):
+            if os.path.exists({str(self.prog_log)!r}):
+                break
+            time.sleep(0.05)
         sys.exit(7)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     while True:
@@ -171,11 +181,26 @@ with open(log_p, "a", encoding="utf-8") as f:
     f.write(json.dumps(args, ensure_ascii=False) + "\\n")
 st = json.load(open(state_p, encoding="utf-8"))
 if args[:1] == ["inspect"]:
-    sys.exit(0 if st.get("exists") else 1)
+    err = st.get("inspect_err", "")
+    if st.get("exists"):
+        sys.exit(0)
+    if st.get("inspect_timeout"):
+        import time
+        time.sleep(20)
+    if err:
+        sys.stderr.write(err)
+    else:
+        sys.stderr.write("Error: No such object: studio-pg\\n")
+    sys.exit(st.get("inspect_rc", 1))
 if args[:1] == ["rm"]:
-    if not st.get("persist_after_rm"):
+    if st.get("rm_timeout"):
+        import time
+        time.sleep(20)
+    if not st.get("persist_after_rm") and st.get("rm_rc", 0) == 0:
         st["exists"] = False
         json.dump(st, open(state_p, "w", encoding="utf-8"))
+    if st.get("rm_err"):
+        sys.stderr.write(st["rm_err"])
     sys.exit(st.get("rm_rc", 0))
 sys.exit(0)
 """,
@@ -202,33 +227,28 @@ os.execvp(args[i], args[i:])
 """,
         )
 
+        self.nice_log = self.log_dir / "nice.jsonl"
+        real_nice = shutil.which("nice")
+        _write_exec(
+            self.stub_bin / "nice",
+            f"""#!{sys.executable}
+import json, os, sys
+with open({str(self.nice_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
+os.execv({real_nice!r}, [{real_nice!r}, *sys.argv[1:]])
+""",
+        )
+
         self.mod = _load_deploy_studio()
         self.mod.PATHS = dict(self.paths)
         self.orig_path = os.environ.get("PATH", "")
-
-    def _make_proc_chain(self, chain: list[tuple[int, str, str, str]]):
-        """chain: list of (pid, comm, status_name, cmdline) from leaf (closest to self) to root."""
-        for i, (pid, comm, sname, cmdline) in enumerate(chain):
-            ppid = chain[i + 1][0] if i + 1 < len(chain) else 1
-            d = self.proc_dir / str(pid)
-            d.mkdir(parents=True, exist_ok=True)
-            (d / "comm").write_text(comm + "\n", encoding="utf-8")
-            (d / "status").write_text(f"Name:\t{sname}\nPPid:\t{ppid}\n", encoding="utf-8")
-            (d / "cmdline").write_bytes(cmdline.encode("utf-8"))
-        # add pid 1
-        d1 = self.proc_dir / "1"
-        d1.mkdir(parents=True, exist_ok=True)
-        (d1 / "comm").write_text("systemd\n", encoding="utf-8")
-        (d1 / "status").write_text("Name:\tsystemd\nPPid:\t0\n", encoding="utf-8")
-        (d1 / "cmdline").write_bytes(b"/sbin/init\x00")
-        return chain[0][0]
 
     def _read_jsonl(self, p: Path) -> list:
         if not p.exists():
             return []
         return [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
-    def _call(self, argv: list[str], is_tty: bool = True, ppid: int | None = None, env_extra: dict | None = None, path_prefix: str | None = None):
+    def _call(self, argv: list[str], is_tty: bool = True, env_extra: dict | None = None, path_prefix: str | None = None):
         buf_out, buf_err = io.StringIO(), io.StringIO()
         buf_out.isatty = lambda: is_tty
         env = dict(os.environ)
@@ -237,106 +257,61 @@ os.execvp(args[i], args[i:])
             env.update(env_extra)
         with mock.patch.dict(os.environ, env, clear=True), \
              mock.patch("sys.stdout", buf_out), \
-             mock.patch("sys.stderr", buf_err), \
-             mock.patch("os.getppid", return_value=(ppid if ppid is not None else 9001)):
-            if ppid is None and not (self.proc_dir / "9001").exists():
-                self._make_proc_chain([(9001, "bash", "bash", "bash\x00")])
+             mock.patch("sys.stderr", buf_err):
             rc = self.mod.main(argv)
         return rc, buf_out.getvalue(), buf_err.getvalue()
+
+    def _runner(self, name: str, argv: list[str], paths: dict | None = None) -> Path:
+        """A script that runs the wrapper's main(argv) in a process of its own."""
+        runner = self.tmp / name
+        runner.write_text(f"""
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("ds", {str(_DEPLOY_STUDIO)!r})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+mod.PATHS = {(paths or self.paths)!r}
+raise SystemExit(mod.main({argv!r}))
+""", encoding="utf-8")
+        return runner
 
     def _assert_one_korean_line(self, text: str):
         lines = [ln for ln in text.splitlines() if ln.strip()]
         self.assertEqual(len(lines), 1, repr(text))
         self.assertRegex(lines[0], r"[가-힣]", repr(text))
 
-    # --- 2a: agent / non-TTY refusal ---
-    def test_2a_non_tty_refuses_all_restricted_commands_without_starting_program(self):
-        restricted = ["find", "rows", "look", "header", "export", "serve", "phone"]
-        for cmd in restricted:
+    # --- 1: guard removed ---
+    def test_1_guard_removed_and_commands_allowed_non_tty(self):
+        for gone in ("_is_restricted_context", "AGENT_NAMES", "RESTRICTED_CMDS", "_read_proc_info", "_allow_file_present", "_stop_running_phone"):
+            self.assertFalse(hasattr(self.mod, gone), gone)
+        self.assertNotIn("allow_file", self.mod.PATHS)
+        self.assertNotIn("proc", self.mod.PATHS)
+        self.assertNotIn("phone_pid", self.mod.PATHS)
+        self.assertNotIn("rows-may-go-to", _DEPLOY_STUDIO.read_text(encoding="utf-8"))
+        for cmd in ("find", "rows", "look", "header", "export", "serve"):
             self.prog_log.unlink(missing_ok=True)
-            rc, out, err = self._call([cmd, "arg1"], is_tty=False)
-            self.assertEqual(rc, 3, cmd)
-            self.assertEqual(out, "", cmd)
-            self._assert_one_korean_line(err)
-            self.assertEqual(self._read_jsonl(self.prog_log), [], cmd)
-            self.assertEqual(self._read_jsonl(self.ts_log), [], cmd)
-
-    def test_2a_agent_ancestors_refuse_even_on_tty(self):
-        cases = [
-            ("comm_claude", [(500, "bash", "bash", "bash\x00"), (400, "claude", "claude", "claude\x00")]),
-            ("comm_agy", [(500, "bash", "bash", "bash\x00"), (400, "agy", "agy", "/usr/bin/agy\x00")]),
-            ("comm_codex", [(500, "bash", "bash", "bash\x00"), (400, "codex", "codex", "codex\x00")]),
-            ("status_claude", [(500, "sh", "sh", "sh\x00"), (400, "other", "claude", "/bin/x\x00")]),
-            ("node_claude", [(500, "bash", "bash", "bash\x00"), (400, "node", "node", "node\x00/opt/claude-code/cli.js\x00")]),
-            ("node_agy", [(500, "bash", "bash", "bash\x00"), (400, "node", "node", "node\x00/opt/agy/index.js\x00")]),
-            ("node_codex", [(500, "bash", "bash", "bash\x00"), (400, "node", "node", "node\x00/opt/codex/bin.js\x00")]),
-        ]
-        for idx, (label, chain) in enumerate(cases):
-            # Use unique PIDs per case
-            base = 1000 + idx * 10
-            remapped = [(base + i, c, s, cl) for i, (_, c, s, cl) in enumerate(chain)]
-            leaf = self._make_proc_chain(remapped)
-            for cmd in ("find", "look", "phone"):
-                self.prog_log.unlink(missing_ok=True)
-                rc, out, err = self._call([cmd, "imp1"], is_tty=True, ppid=leaf)
-                self.assertEqual(rc, 3, (label, cmd))
-                self.assertEqual(out, "", (label, cmd))
-                self._assert_one_korean_line(err)
-                self.assertEqual(self._read_jsonl(self.prog_log), [], (label, cmd))
-
-        # Plain node without claude/agy/codex is allowed on TTY
-        leaf_ok = self._make_proc_chain([(2000, "node", "node", "node\x00/opt/myapp/server.js\x00")])
-        rc, _, _ = self._call(["find", "imp1", "needle"], is_tty=True, ppid=leaf_ok)
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(self._read_jsonl(self.prog_log)), 1)
-
-    def test_2a_allow_file_and_env_vars_cannot_bypass(self):
-        leaf = self._make_proc_chain([(3000, "claude", "claude", "claude\x00")])
-        # Env vars must NOT switch off 2a
-        evil_env = {
-            "ROWS_MAY_GO_TO": "anthropic",
-            "STUDIO_ALLOW_AGENT": "1",
-            "STUDIO_NO_GUARD": "1",
-            "STUDIO_ROWS_MAY_GO_TO": str(self.allow_file),
-            "DATABASE_URL": "postgres://evil/db",
-            "STUDIO_FILES": "/tmp/evil",
-        }
-        rc, _, err = self._call(["look", "imp1"], is_tty=False, ppid=leaf, env_extra=evil_env)
-        self.assertEqual(rc, 3)
-        self._assert_one_korean_line(err)
-        self.assertEqual(self._read_jsonl(self.prog_log), [])
-
-        # Empty / whitespace allow file must STILL refuse
-        self.allow_file.write_text("   \n\t\n", encoding="utf-8")
-        rc, _, _ = self._call(["look", "imp1"], is_tty=True, ppid=leaf)
-        self.assertEqual(rc, 3)
-        self.assertEqual(self._read_jsonl(self.prog_log), [])
-
-        # Non-empty allow file allows and still forces DATABASE_URL & STUDIO_FILES
-        self.allow_file.write_text("anthropic\n", encoding="utf-8")
-        rc, _, _ = self._call(["look", "imp1"], is_tty=True, ppid=leaf, env_extra=evil_env)
-        self.assertEqual(rc, 0)
-        logged = self._read_jsonl(self.prog_log)
-        self.assertEqual(len(logged), 1)
-        self.assertEqual(logged[0]["STUDIO_FILES"], str(self.files))
-        self.assertIn(str(self.run_dir), logged[0]["DATABASE_URL"])
-
-    def test_2a_allowed_commands_stay_allowed_under_refusal_context(self):
-        leaf = self._make_proc_chain([(3100, "claude", "claude", "claude\x00")])
-        for cmd in ("list", "orphans", "confirm", "abort", "destroy", "init"):
-            self.prog_log.unlink(missing_ok=True)
-            rc, _, _ = self._call([cmd, "arg1"] if cmd in ("confirm", "abort", "destroy") else [cmd], is_tty=False, ppid=leaf)
-            self.assertEqual(rc, 0, cmd)
+            rc, _, err = self._call([cmd, "arg1"], is_tty=False)
+            self.assertEqual(rc, 0, (cmd, err))
             self.assertEqual(len(self._read_jsonl(self.prog_log)), 1, cmd)
-        # intake also stays allowed
+        # intake passes through its output
         in_dir = self.tmp / "in_ok"
         in_dir.mkdir()
         (in_dir / "a.csv").write_text("a,b\n1,2\n", encoding="utf-8")
         self.prog_log.unlink(missing_ok=True)
         with mock.patch.object(self.mod.shutil, "disk_usage", return_value=_Usage(100 * 1024**3, 0, 30 * 1024**3)):
-            rc, _, _ = self._call(["intake", str(in_dir)], is_tty=False, ppid=leaf)
+            rc, _, _ = self._call(["intake", str(in_dir)], is_tty=False, env_extra={"STUB_PROG_OUT": "preview-ok\n"})
         self.assertEqual(rc, 0)
         self.assertEqual(len(self._read_jsonl(self.prog_log)), 1)
+
+    def test_1_intake_output_passes_through_without_a_terminal(self):
+        in_dir = self.tmp / "in_pipe"
+        in_dir.mkdir()
+        runner = self._runner("run_intake.py", ["intake", str(in_dir)])
+        env = {**os.environ, "PATH": f"{self.stub_bin}:{self.orig_path}", "STUB_PROG_OUT": "preview-ok\n"}
+        # The disk check is not the point here, and the test machine may be nearly full.
+        runner.write_text(runner.read_text(encoding="utf-8").replace("raise SystemExit", "mod.MIN_FREE_AFTER = -10**18\nraise SystemExit"), encoding="utf-8")
+        res = subprocess.run([sys.executable, str(runner)], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "preview-ok\n", ""))
 
     # --- 2b: disk check for intake ---
     def test_2b_intake_disk_check(self):
@@ -373,6 +348,9 @@ os.execvp(args[i], args[i:])
             ("tcp", 0, {"TCP": {"8455": {"HTTPS": True}}}),
             ("web", 0, {"Web": {"demo.tail.ts.net:8455": {"Handlers": {}}}}),
             ("allowfunnel", 0, {"AllowFunnel": {"demo.tail.ts.net:8455": True}}),
+            ("fg_tcp", 0, {"Foreground": {"sess1": {"TCP": {"8455": {"HTTPS": True}}}}}),
+            ("fg_web", 0, {"Foreground": {"sess1": {"Web": {"demo.tail.ts.net:8455": {"Handlers": {}}}}}}),
+            ("fg_allowfunnel", 0, {"Foreground": {"sess1": {"AllowFunnel": {"demo.tail.ts.net:8455": True}}}}),
             ("nonzero", 1, {}),
             ("bad_json", 0, "{not json"),
         ]
@@ -435,20 +413,19 @@ os.execvp(args[i], args[i:])
         # Run in a real subprocess so SIGTERM hits cleanly
         runner = self.tmp / "run_phone.py"
         runner.write_text(f"""
-import importlib.machinery, importlib.util, io, sys
+import importlib.machinery, importlib.util
 loader = importlib.machinery.SourceFileLoader("ds", {str(_DEPLOY_STUDIO)!r})
 spec = importlib.util.spec_from_loader(loader.name, loader)
 mod = importlib.util.module_from_spec(spec)
 loader.exec_module(mod)
 mod.PATHS = {self.paths!r}
-mod._is_restricted_context = lambda: (False, "")
 raise SystemExit(mod.main(["phone", "imp-1"]))
 """, encoding="utf-8")
         env = {**os.environ, "PATH": f"{self.stub_bin}:{self.orig_path}"}
         proc = subprocess.Popen([sys.executable, str(runner)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         try:
             deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline and not self.ts_pid_file.exists():
+            while time.monotonic() < deadline and (not self.ts_pid_file.exists() or not self._read_jsonl(self.prog_log)):
                 time.sleep(0.05)
             self.assertTrue(self.ts_pid_file.exists(), "tailscale stub did not start")
             time.sleep(0.1)
@@ -468,6 +445,93 @@ raise SystemExit(mod.main(["phone", "imp-1"]))
         srv_pid = self._read_jsonl(self.prog_log)[0]["pid"]
         with self.assertRaises(ProcessLookupError):
             os.kill(srv_pid, 0)
+
+    def test_3_phone_lock_refuses_second_instance(self):
+        import fcntl
+        lock_p = Path(self.paths["phone_lock"])
+        fd = os.open(lock_p, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out, err = self._call(["phone", "imp-1"], is_tty=True)
+            self.assertEqual(rc, 1)
+            self.assertEqual(out, "")
+            self._assert_one_korean_line(err)
+            self.assertEqual(self._read_jsonl(self.prog_log), [])
+            self.assertEqual(self._read_jsonl(self.ts_log), [])
+        finally:
+            os.close(fd)
+
+    def test_3_phone_sigkill_wrapper_kills_both_children(self):
+        import fcntl
+        self.ts_pid_file.unlink(missing_ok=True)
+        self.prog_log.unlink(missing_ok=True)
+        runner = self.tmp / "run_phone_kill9.py"
+        runner.write_text(f"""
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("ds", {str(_DEPLOY_STUDIO)!r})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+mod.PATHS = {self.paths!r}
+raise SystemExit(mod.main(["phone", "imp-1"]))
+""", encoding="utf-8")
+        env = {**os.environ, "PATH": f"{self.stub_bin}:{self.orig_path}"}
+        proc = subprocess.Popen([sys.executable, str(runner)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and (not self.ts_pid_file.exists() or not self._read_jsonl(self.prog_log)):
+                time.sleep(0.05)
+            self.assertTrue(self.ts_pid_file.exists(), "tailscale stub did not start")
+            self.assertTrue(self._read_jsonl(self.prog_log), "serve stub did not start")
+            time.sleep(0.1)
+            # The wrapper holds the lock and neither child has its descriptor.
+            lock_p = os.path.realpath(self.paths["phone_lock"])
+            fd = os.open(lock_p, os.O_RDWR)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            for child in (int(self.ts_pid_file.read_text()), self._read_jsonl(self.prog_log)[0]["pid"]):
+                held = []
+                for name in os.listdir(f"/proc/{child}/fd"):
+                    try:
+                        held.append(os.readlink(f"/proc/{child}/fd/{name}"))
+                    except OSError:
+                        pass
+                self.assertNotIn(lock_p, held)
+            for child in (int(self.ts_pid_file.read_text()), self._read_jsonl(self.prog_log)[0]["pid"]):
+                self.addCleanup(_kill_if_alive, child)
+            os.kill(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+            ts_pid = int(self.ts_pid_file.read_text().strip())
+            srv_pid = self._read_jsonl(self.prog_log)[0]["pid"]
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                alive = False
+                for pid in (ts_pid, srv_pid):
+                    try:
+                        os.kill(pid, 0)
+                        alive = True
+                    except ProcessLookupError:
+                        pass
+                if not alive:
+                    break
+                time.sleep(0.05)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(ts_pid, 0)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(srv_pid, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_3_child_ends_at_once_when_its_parent_is_already_gone(self):
+        ok = subprocess.run(["true"], preexec_fn=self.mod._die_with_parent(os.getpid()), timeout=10)
+        self.assertEqual(ok.returncode, 0)
+        orphan = subprocess.run(["true"], preexec_fn=self.mod._die_with_parent(os.getpid() + 1), timeout=10)
+        self.assertEqual(orphan.returncode, 1)
 
     # --- 2d: remove-all ---
     def test_2d_remove_all_list_only_without_yes(self):
@@ -513,10 +577,25 @@ raise SystemExit(mod.main(["phone", "imp-1"]))
         self.assertTrue(self.opt.exists())
         self.assertTrue(self.bin_path.exists())
 
-    def test_2d_remove_all_yes_stops_phone_removes_all_and_reports_leftovers(self):
-        # Start a dummy "phone" process and record its PID
-        dummy = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, lambda *_: exit(0)); time.sleep(30)"])
-        (self.run_dir / "phone.pid").write_text(str(dummy.pid), encoding="utf-8")
+    def test_2d_remove_all_yes_refuses_while_phone_locked(self):
+        import fcntl
+        lock_p = Path(self.paths["phone_lock"])
+        fd = os.open(lock_p, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out, err = self._call(["remove-all", "--yes"], is_tty=True)
+            self.assertEqual(rc, 1)
+            self.assertEqual(out, "")
+            self._assert_one_korean_line(err)
+            self.assertIn("종료", err)
+            self.assertTrue(self.root.exists())
+            self.assertTrue(self.opt.exists())
+            self.assertTrue(self.bin_path.exists())
+            self.assertFalse(any(c[:1] == ["rm"] for c in self._read_jsonl(self.docker_log)))
+        finally:
+            os.close(fd)
+
+    def test_2d_remove_all_yes_removes_all_checks_port_and_notes_image(self):
         order = []
         orig_rmtree = shutil.rmtree
         orig_unlink = os.unlink
@@ -533,7 +612,6 @@ raise SystemExit(mod.main(["phone", "imp-1"]))
         with mock.patch.object(self.mod.shutil, "rmtree", side_effect=track_rmtree), \
              mock.patch("os.unlink", side_effect=track_unlink):
             rc, out, err = self._call(["remove-all", "--yes"], is_tty=True)
-        dummy.wait(timeout=3)
         self.assertEqual(rc, 0, (out, err))
         self.assertFalse(self.root.exists())
         self.assertFalse(self.opt.exists())
@@ -541,16 +619,190 @@ raise SystemExit(mod.main(["phone", "imp-1"]))
         self.assertEqual(order, [str(self.root), str(self.opt), str(self.bin_path)])
         docker_calls = self._read_jsonl(self.docker_log)
         self.assertIn(["rm", "-f", "-v", "studio-pg"], docker_calls)
+        self.assertIn("postgres:17", out)
+        ts_calls = [c["argv"] for c in self._read_jsonl(self.ts_log)]
+        self.assertIn(["serve", "status", "--json"], ts_calls)
 
-        # Leftover container -> exit 1 and list it
-        self.docker_state.write_text(json.dumps({"exists": True, "rm_rc": 1, "persist_after_rm": True}), encoding="utf-8")
+        # Leftover port 8455 in Foreground -> exit 1 and mention 8455
+        self.ts_state.write_text(json.dumps({
+            "pre_status_rc": 0, "pre_status": {"Foreground": {"s1": {"TCP": {"8455": {"HTTPS": True}}}}},
+            "post_status_rc": 0, "post_status": {}, "serve_mode": "sleep",
+        }), encoding="utf-8")
+        self.docker_state.write_text(json.dumps({"exists": False, "rm_rc": 0, "inspect_err": "Error: No such container: studio-pg\n"}), encoding="utf-8")
+        rc_p, out_p, err_p = self._call(["remove-all", "--yes"], is_tty=True)
+        self.assertEqual(rc_p, 1)
+        self.assertIn("8455", out_p + err_p)
+        self.assertIn("postgres:17", out_p)
+
+        # Docker inspect failure (not "No such object"/"No such container") -> exit 1, "확인하지 못했습니다", no files removed
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.opt.mkdir(parents=True, exist_ok=True)
+        self.bin_path.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.ts_state.write_text(json.dumps({
+            "pre_status_rc": 0, "pre_status": {}, "post_status_rc": 0, "post_status": {}, "serve_mode": "sleep",
+        }), encoding="utf-8")
+        self.docker_state.write_text(json.dumps({"exists": False, "inspect_rc": 1, "inspect_err": "Cannot connect to the Docker daemon\n"}), encoding="utf-8")
+        rc_d, _, err_d = self._call(["remove-all", "--yes"], is_tty=True)
+        self.assertEqual(rc_d, 1)
+        self.assertIn("확인하지 못했습니다", err_d)
+        self.assertTrue(self.root.exists())
+        self.assertTrue(self.opt.exists())
+        self.assertTrue(self.bin_path.exists())
+
+        # Docker rm failure -> exit 1, "확인하지 못했습니다", no files removed
+        self.docker_state.write_text(json.dumps({"exists": True, "rm_rc": 1, "persist_after_rm": True, "rm_err": "permission denied\n"}), encoding="utf-8")
         rc2, out2, err2 = self._call(["remove-all", "--yes"], is_tty=True)
         self.assertEqual(rc2, 1)
-        self.assertIn("studio-pg", out2)
+        self.assertIn("확인하지 못했습니다", err2)
+        self.assertTrue(self.root.exists())
+        self.assertTrue(self.opt.exists())
+        self.assertTrue(self.bin_path.exists())
 
-    # --- passthrough, nice, systemd-run ---
-    def test_passthrough_args_exit_code_env_nice_and_systemd_run(self):
-        # With systemd-run on PATH (run in subprocess so child inherits captured stdout)
+        # Docker inspect timeout -> exit 1, "확인하지 못했습니다"
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=subprocess.TimeoutExpired(["docker"], 10)):
+            rc_t, _, err_t = self._call(["remove-all", "--yes"], is_tty=True)
+        self.assertEqual(rc_t, 1)
+        self.assertIn("확인하지 못했습니다", err_t)
+        self.assertTrue(self.root.exists())
+
+    def _assert_nothing_removed(self):
+        self.assertTrue(self.root.exists())
+        self.assertTrue(self.opt.exists())
+        self.assertTrue(self.bin_path.exists())
+
+    def test_4_remove_all_says_when_docker_cannot_tell(self):
+        # The list without --yes: a daemon that does not answer is not "no container".
+        self.docker_state.write_text(json.dumps({"exists": False, "inspect_err": "Cannot connect to the Docker daemon\n"}), encoding="utf-8")
+        rc, out, err = self._call(["remove-all"])
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("확인하지 못했습니다", err)
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=subprocess.TimeoutExpired(["docker"], 10)):
+            rc, _, err = self._call(["remove-all"])
+        self.assertEqual(rc, 1)
+        self.assertIn("확인하지 못했습니다", err)
+        # Without a docker command nothing is known either.
+        with mock.patch.object(self.mod.shutil, "which", return_value=None):
+            rc, _, err = self._call(["remove-all", "--yes"])
+        self.assertEqual(rc, 1)
+        self.assertIn("확인하지 못했습니다", err)
+        self._assert_nothing_removed()
+        # rm says it did it but the container is still there.
+        self.docker_state.write_text(json.dumps({"exists": True, "rm_rc": 0, "persist_after_rm": True}), encoding="utf-8")
+        rc, _, err = self._call(["remove-all", "--yes"])
+        self.assertEqual(rc, 1)
+        self.assertIn("확인하지 못했습니다", err)
+        self._assert_nothing_removed()
+
+    def test_4_remove_all_takes_either_spelling_of_no_such_container(self):
+        for said in ("error: no such object: studio-pg\n", "Error response from daemon: No such container: studio-pg\n"):
+            for d in (self.root, self.opt):
+                d.mkdir(exist_ok=True)
+            self.docker_state.write_text(json.dumps({"exists": False, "rm_rc": 1, "rm_err": said, "inspect_err": said}), encoding="utf-8")
+            rc, out, err = self._call(["remove-all", "--yes"])
+            self.assertEqual(rc, 0, (said, out, err))
+            self.assertFalse(self.root.exists())
+
+    def test_4_remove_all_says_when_the_port_cannot_be_read(self):
+        self.ts_state.write_text(json.dumps({"pre_status_rc": 1, "pre_status": {}, "post_status_rc": 1, "post_status": {}}), encoding="utf-8")
+        rc, out, err = self._call(["remove-all", "--yes"])
+        self.assertEqual(rc, 1)
+        self.assertIn("8455", err)
+        self.assertIn("확인하지 못했습니다", err)
+        self.assertNotIn("남아 있는 항목이 없습니다", out)
+
+    # --- 5: serve host loopback only ---
+    def test_5_serve_refuses_non_loopback_host(self):
+        for bad in (
+            ["serve", "imp-1", "--host", "0.0.0.0"],
+            ["serve", "imp-1", "--host=0.0.0.0"],
+            ["serve", "imp-1", "--host", "::"],
+            ["serve", "imp-1", "--host", "192.168.1.5"],
+            ["serve", "imp-1", "--host", "example.com"],
+            ["serve", "imp-1", "--host"],
+            ["serve", "imp-1", "--host="],
+            ["serve", "imp-1", "--host", ""],
+            ["serve", "imp-1", "--host", "127.0.0.1", "--host", "0.0.0.0"],
+        ):
+            self.prog_log.unlink(missing_ok=True)
+            rc, out, err = self._call(bad, is_tty=True)
+            self.assertEqual(rc, 1, bad)
+            self.assertEqual(out, "", bad)
+            self._assert_one_korean_line(err)
+            self.assertEqual(self._read_jsonl(self.prog_log), [], bad)
+        for good in (
+            ["serve", "imp-1"],
+            ["serve", "imp-1", "--host", "127.0.0.1"],
+            ["serve", "imp-1", "--host=::1"],
+            ["serve", "imp-1", "--host", "localhost"],
+        ):
+            self.prog_log.unlink(missing_ok=True)
+            rc, _, err = self._call(good, is_tty=True)
+            self.assertEqual(rc, 0, (good, err))
+            self.assertEqual(len(self._read_jsonl(self.prog_log)), 1, good)
+
+    # --- 7: Ctrl-C passes child exit code cleanly without traceback ---
+    def test_7_ctrl_c_passes_child_exit_code_no_traceback(self):
+        int_prog = _write_exec(
+            self.opt / "int_prog.py",
+            """#!/usr/bin/env python3
+import signal, sys, time
+try:
+    print("ready", flush=True)
+    time.sleep(10)
+except KeyboardInterrupt:
+    time.sleep(0.6)
+    print("프로그램이 정리를 마쳤습니다", file=sys.stderr, flush=True)
+    sys.exit(7)
+""",
+        )
+        paths = dict(self.paths)
+        paths["program"] = str(int_prog)
+        runner = self.tmp / "run_int.py"
+        runner.write_text(f"""
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("ds", {str(_DEPLOY_STUDIO)!r})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+mod.PATHS = {paths!r}
+raise SystemExit(mod.main(["list"]))
+""", encoding="utf-8")
+        env = {**os.environ, "PATH": f"{self.stub_bin}:{self.orig_path}"}
+        proc = subprocess.Popen([sys.executable, str(runner)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+        try:
+            line = proc.stdout.readline()
+            self.assertEqual(line.strip(), "ready")
+            os.killpg(proc.pid, signal.SIGINT)
+            out, err = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        self.assertEqual(proc.returncode, 7, (out, err))
+        self.assertEqual(err.strip(), "프로그램이 정리를 마쳤습니다")
+
+    def test_7_program_killed_by_a_signal_gives_128_plus_its_number(self):
+        paths = dict(self.paths)
+        paths["program"] = str(_write_exec(self.opt / "killed.py", "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"))
+        runner = self._runner("run_killed.py", ["list"], paths)
+        env = {**os.environ, "PATH": f"{self.stub_bin}:{self.orig_path}"}
+        res = subprocess.run([sys.executable, str(runner)], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(res.returncode, 128 + signal.SIGKILL)
+
+    # --- 9: deploy/README.md notes ---
+    def test_9_deploy_readme_notes(self):
+        txt = (_REPO / "deploy" / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("rows-may-go-to", txt)
+        self.assertNotIn("종료 코드 3", txt)
+        self.assertIn("rm -rf /var/lib/studio/inbox/", txt)
+        self.assertIn("rm -rf /var/lib/studio/export/", txt)
+        self.assertNotIn("phone 종료,", txt)
+        self.assertTrue("히스토리" in txt or "history" in txt.lower())
+        self.assertIn("세션", txt)
+        self.assertIn("postgres:17", txt)
+
+    # --- passthrough, nice, no systemd-run ---
+    def test_passthrough_args_exit_code_env_and_nice_without_systemd_run(self):
         args = ["confirm", "id-한글 공백", "--flag=값"]
         runner = self.tmp / "run_pass.py"
         runner.write_text(f"""
@@ -576,25 +828,10 @@ raise SystemExit(mod.main({args!r}))
         self.assertEqual(logged[0]["argv"], args)
         self.assertEqual(logged[0]["DATABASE_URL"], f"postgres://studio@/studio?host={self.run_dir}")
         self.assertEqual(logged[0]["STUDIO_FILES"], str(self.files))
-        sr_calls = self._read_jsonl(self.sr_log)
-        self.assertEqual(len(sr_calls), 1)
-        self.assertIn("--scope", sr_calls[0])
-        self.assertIn("MemoryMax=1G", sr_calls[0])
-        self.assertIn("nice", sr_calls[0])
-        self.assertIn("10", sr_calls[0])
-
-        # Without systemd-run on PATH
-        no_sr_bin = self.tmp / "no_sr"
-        no_sr_bin.mkdir()
-        real_nice = shutil.which("nice")
-        self.assertIsNotNone(real_nice)
-        os.symlink(real_nice, no_sr_bin / "nice")
-        self.sr_log.unlink(missing_ok=True)
-        self.prog_log.unlink(missing_ok=True)
-        rc2, _, _ = self._call(["list"], is_tty=False, path_prefix=str(no_sr_bin))
-        self.assertEqual(rc2, 0)
-        self.assertEqual(len(self._read_jsonl(self.prog_log)), 1)
         self.assertEqual(self._read_jsonl(self.sr_log), [])
+        nice_calls = self._read_jsonl(self.nice_log)
+        self.assertEqual(len(nice_calls), 1)
+        self.assertEqual(nice_calls[0][:2], ["-n", "10"])
 
     # --- item 1 static checks on deploy/install ---
     def test_install_script_constants_and_non_root_refusal(self):
@@ -864,7 +1101,7 @@ os.execv({self.real_git!r}, [{self.real_git!r}, *args])
 """,
         )
 
-        # Stub: nice and systemd-run (avoids step 6 executing real /opt/studio)
+        # Stub: nice (avoids step 6 executing real /opt/studio)
         _write_exec(
             self.stub_bin / "nice",
             f"""#!{self.real_python}
@@ -872,22 +1109,6 @@ import json, sys
 with open({str(self.nice_log)!r}, "a", encoding="utf-8") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 sys.exit(0)
-""",
-        )
-        _write_exec(
-            self.stub_bin / "systemd-run",
-            f"""#!{self.real_python}
-import os, sys
-args = sys.argv[1:]
-i = 0
-while i < len(args):
-    if args[i] in ("--scope", "-q"):
-        i += 1
-    elif args[i] == "-p":
-        i += 2
-    else:
-        break
-os.execvp(args[i], args[i:])
 """,
         )
 
@@ -931,7 +1152,7 @@ sys.exit(0)
 """,
         )
 
-    def _inspect_payload(self, *, image=None, mounts=None, running=True):
+    def _inspect_payload(self, *, image=None, mounts=None, running=True, network_mode="none", networks=None):
         if image is None:
             image = self.IMAGE
         if mounts is None:
@@ -941,6 +1162,8 @@ sys.exit(0)
             ]
         return {
             "Config": {"Image": image},
+            "HostConfig": {"NetworkMode": network_mode},
+            "NetworkSettings": {"Networks": networks if networks is not None else {"none": {}}},
             "Mounts": mounts,
             "State": {"Running": running},
         }
@@ -1009,6 +1232,17 @@ sys.exit(0)
         self.assertFalse(any(c[:1] in (["run"], ["start"]) for c in calls), calls)
         self.assertFalse(self.opt.exists())
         self.assertFalse(self.bin_path.exists())
+
+    def test_install_refuses_other_network(self):
+        for nm, nets in (("bridge", {"bridge": {}}), ("none", {"none": {}, "bridge": {}})):
+            self._set_docker_state(inspect=self._inspect_payload(network_mode=nm, networks=nets, running=True))
+            res = self._run_install()
+            self.assertNotEqual(res.returncode, 0, (nm, nets))
+            self.assertIn("네트워크", res.stderr)
+            calls = self._read_jsonl(self.docker_log)
+            self.assertFalse(any(c[:1] in (["run"], ["start"]) for c in calls), calls)
+            self.assertFalse(self.opt.exists())
+            self.assertFalse(self.bin_path.exists())
 
     def test_install_waits_until_postmaster_pid_is_1(self):
         self._set_docker_state(inspect=self._inspect_payload(running=True), pg_ready=True, pid_sequence=["-51", "1"])

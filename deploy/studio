@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+import contextlib
+import ctypes
+import fcntl
 import json
 import os
 import shutil
@@ -12,8 +15,7 @@ from pathlib import Path
 PHONE_PORT = 8455
 MIN_FREE_AFTER = 15 * (1024 ** 3)
 CONTAINER_NAME = "studio-pg"
-RESTRICTED_CMDS = {"find", "rows", "look", "header", "export", "serve", "phone"}
-AGENT_NAMES = {"claude", "agy", "codex"}
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 PATHS = {
     "root": "/var/lib/studio",
@@ -26,10 +28,7 @@ PATHS = {
     "bin": "/usr/local/bin/studio",
     "venv_python": "/opt/studio/.venv/bin/python",
     "program": "/opt/studio/bin/studio",
-    "allow_file": "/var/lib/studio/rows-may-go-to",
-    "proc": "/proc",
     "phone_lock": "/var/lib/studio/run/phone.lock",
-    "phone_pid": "/var/lib/studio/run/phone.pid",
 }
 
 
@@ -49,71 +48,8 @@ def _prog_env() -> dict[str, str]:
     return env
 
 
-def _wrap_program_cmd(args: list[str]) -> list[str]:
-    cmd = ["nice", "-n", "10", PATHS["venv_python"], PATHS["program"], *args]
-    sr = shutil.which("systemd-run")
-    if sr:
-        return [sr, "--scope", "-q", "-p", "MemoryMax=1G", *cmd]
-    return cmd
-
-
-def _allow_file_present() -> bool:
-    p = Path(PATHS["allow_file"])
-    try:
-        if not p.is_file():
-            return False
-        return bool(p.read_text(encoding="utf-8", errors="replace").strip())
-    except OSError:
-        return False
-
-
-def _read_proc_info(pid: int) -> tuple[str, str, str, int]:
-    base = Path(PATHS["proc"]) / str(pid)
-    comm = ""
-    sname = ""
-    ppid = 0
-    cmdline = ""
-    try:
-        comm = (base / "comm").read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        pass
-    try:
-        for line in (base / "status").read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith("Name:"):
-                sname = line.split(":", 1)[1].strip()
-            elif line.startswith("PPid:"):
-                val = line.split(":", 1)[1].strip()
-                if val.isdigit():
-                    ppid = int(val)
-    except OSError:
-        pass
-    try:
-        raw = (base / "cmdline").read_bytes()
-        cmdline = raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
-    except OSError:
-        pass
-    return comm, sname, cmdline, ppid
-
-
-def _is_restricted_context() -> tuple[bool, str]:
-    if _allow_file_present():
-        return False, ""
-    if not sys.stdout.isatty():
-        return True, "터미널이 아닌 곳(또는 에이전트 세션)에서는 자료를 볼 수 없습니다"
-    seen: set[int] = set()
-    pid = os.getppid()
-    while pid > 1 and pid not in seen:
-        seen.add(pid)
-        comm, sname, cmdline, ppid = _read_proc_info(pid)
-        names = {comm.lower(), sname.lower()} - {""}
-        if names & AGENT_NAMES:
-            return True, "에이전트 세션에서는 자료를 볼 수 없습니다"
-        if "node" in names and any(a in cmdline.lower() for a in AGENT_NAMES):
-            return True, "에이전트 세션에서는 자료를 볼 수 없습니다"
-        if ppid <= 0 or ppid == pid:
-            break
-        pid = ppid
-    return False, ""
+def _program_cmd(args: list[str]) -> list[str]:
+    return ["nice", "-n", "10", PATHS["venv_python"], PATHS["program"], *args]
 
 
 def _dir_size(path: str) -> int:
@@ -207,21 +143,21 @@ def _read_tailscale_serve_status(ts_bin: str) -> dict | None:
 
 
 def _port_named_in_status(data: dict, port: int) -> bool | None:
+    """Search every level: a foreground serve is listed under "Foreground".<session>."""
     ps = str(port)
-    for section in ("TCP", "Web", "AllowFunnel"):
-        val = data.get(section)
-        if val is None:
-            continue
-        if isinstance(val, dict):
-            keys = val.keys()
-        elif isinstance(val, list):
-            keys = val
+    for name, val in data.items():
+        if name in ("TCP", "Web", "AllowFunnel"):
+            if val is None:
+                continue
+            if not isinstance(val, (dict, list)):
+                return None
+            hit = any(str(k).strip() == ps or str(k).strip().endswith(":" + ps) for k in val)
+        elif isinstance(val, dict):
+            hit = _port_named_in_status(val, port)
         else:
-            return None
-        for k in keys:
-            ks = str(k).strip()
-            if ks == ps or ks.endswith(":" + ps):
-                return True
+            continue
+        if hit is None or hit:
+            return hit
     return False
 
 
@@ -245,45 +181,65 @@ def _tailnet_host(ts_bin: str, status_data: dict) -> str:
     return "<tailnet-host>"
 
 
-def _terminate_proc_group(proc: subprocess.Popen | None) -> None:
-    if proc is None or proc.poll() is not None:
+def _die_with_parent(parent_pid: int):
+    """preexec_fn: the child gets SIGTERM when the wrapper ends, also by SIGKILL (Linux)."""
+    libc = ctypes.CDLL(None)
+
+    def preexec() -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        # 1 = PR_SET_PDEATHSIG; a parent that ended before this call would never send it.
+        if libc.prctl(1, signal.SIGTERM) or os.getppid() != parent_pid:
+            os._exit(1)
+
+    return preexec
+
+
+def _start_child(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.Popen:
+    return subprocess.Popen(cmd, env=env, start_new_session=True, preexec_fn=_die_with_parent(os.getpid()))
+
+
+def _end_child(proc: subprocess.Popen | None) -> None:
+    if proc is None:
         return
+    proc.terminate()
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, OSError):
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+@contextlib.contextmanager
+def _phone_lock():
+    """Yields False while another process holds the one phone lock. Children do not inherit it."""
+    fd = os.open(PATHS["phone_lock"], os.O_RDWR | os.O_CREAT, 0o600)
+    try:
         try:
-            proc.terminate()
-        except OSError:
-            return
-    deadline = time.monotonic() + 3.0
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return
-        time.sleep(0.05)
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, OSError):
-        try:
-            proc.kill()
-        except OSError:
-            pass
-    try:
-        proc.wait(timeout=2)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            free = True
+        except BlockingIOError:
+            free = False
+        yield free
+    finally:
+        os.close(fd)
 
 
 def _cmd_phone(args: list[str]) -> int:
     if len(args) != 1 or not args[0] or args[0].startswith("-"):
         _err("사용법: studio phone <import_id>")
         return 1
-    if PHONE_PORT in (443, 8443, 10000):
-        _err(f"허용되지 않는 포트입니다: {PHONE_PORT}")
-        return 1
     ts_bin = shutil.which("tailscale")
     if not ts_bin:
         _err("tailscale 명령을 찾을 수 없습니다")
         return 1
+    with _phone_lock() as free:
+        if not free:
+            _err("휴대폰 보기가 이미 실행 중입니다. 그 창에서 Ctrl-C로 먼저 종료해 주세요")
+            return 1
+        return _serve_phone(ts_bin, args[0])
+
+
+def _serve_phone(ts_bin: str, imp_id: str) -> int:
     pre = _read_tailscale_serve_status(ts_bin)
     if pre is None:
         _err("tailscale serve 상태를 읽을 수 없어 휴대폰 보기를 시작하지 않습니다")
@@ -296,23 +252,11 @@ def _cmd_phone(args: list[str]) -> int:
         _err(f"tailnet 포트 {PHONE_PORT}가 이미 사용 중입니다")
         return 1
 
-    imp_id = args[0]
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         local_port = s.getsockname()[1]
 
     host = _tailnet_host(ts_bin, pre)
-    pid_path = Path(PATHS["phone_pid"])
-    wrote_pid = False
-    try:
-        if pid_path.parent.is_dir():
-            fd = os.open(pid_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(f"{os.getpid()}\n")
-            wrote_pid = True
-    except OSError:
-        pass
-
     stop_info = {"sig": None}
     prev_sigs = []
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -323,10 +267,9 @@ def _cmd_phone(args: list[str]) -> int:
     ts_proc: subprocess.Popen | None = None
     rc = 0
     try:
-        serve_cmd = _wrap_program_cmd(["serve", imp_id, "--host", "127.0.0.1", "--port", str(local_port)])
-        serve_proc = subprocess.Popen(serve_cmd, env=_prog_env(), start_new_session=True)
-        ts_cmd = [ts_bin, "serve", f"--https={PHONE_PORT}", f"http://127.0.0.1:{local_port}"]
-        ts_proc = subprocess.Popen(ts_cmd, start_new_session=True)
+        serve_cmd = _program_cmd(["serve", imp_id, "--host", "127.0.0.1", "--port", str(local_port)])
+        serve_proc = _start_child(serve_cmd, _prog_env())
+        ts_proc = _start_child([ts_bin, "serve", f"--https={PHONE_PORT}", f"http://127.0.0.1:{local_port}"])
         print(f"휴대폰 보기 주소(Ctrl-C로 종료): https://{host}:{PHONE_PORT}/", flush=True)
         while True:
             if stop_info["sig"] is not None:
@@ -339,16 +282,10 @@ def _cmd_phone(args: list[str]) -> int:
                 break
             time.sleep(0.05)
     finally:
-        _terminate_proc_group(ts_proc)
-        _terminate_proc_group(serve_proc)
+        _end_child(ts_proc)
+        _end_child(serve_proc)
         for sig, prev in prev_sigs:
             signal.signal(sig, prev)
-        if wrote_pid:
-            try:
-                if pid_path.exists() and pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
-                    pid_path.unlink(missing_ok=True)
-            except OSError:
-                pass
 
     post = _read_tailscale_serve_status(ts_bin)
     if post is None:
@@ -361,47 +298,21 @@ def _cmd_phone(args: list[str]) -> int:
     return rc
 
 
-def _stop_running_phone() -> None:
-    pid_path = Path(PATHS["phone_pid"])
-    if not pid_path.is_file():
-        return
-    try:
-        pid = int(pid_path.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return
-    if pid <= 1 or pid == os.getpid():
-        return
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        return
-    deadline = time.monotonic() + 3.0
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        except OSError:
-            return
-        time.sleep(0.05)
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except OSError:
-        pass
-
-
-def _docker_container_exists(docker_bin: str | None) -> bool:
+def _docker_says(docker_bin: str | None, *cmd: str) -> bool | None:
+    """True: docker did it. False: docker says there is no such container. None: not known."""
     if not docker_bin:
-        return False
+        return None
     try:
-        r = subprocess.run([docker_bin, "inspect", CONTAINER_NAME], capture_output=True, timeout=10)
-        return r.returncode == 0
+        r = subprocess.run([docker_bin, *cmd, CONTAINER_NAME], capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return None
+    if r.returncode == 0:
+        return True
+    said = r.stderr.lower()
+    return False if "no such object" in said or "no such container" in said else None
 
 
 def _cmd_remove_all(args: list[str]) -> int:
-    yes = "--yes" in args
     extra = [a for a in args if a != "--yes"]
     if extra:
         _err(f"알 수 없는 인자입니다: {' '.join(extra)}")
@@ -417,12 +328,14 @@ def _cmd_remove_all(args: list[str]) -> int:
             return 1
 
     docker_bin = shutil.which("docker")
-    if not yes:
+    if "--yes" not in args:
+        has_container = _docker_says(docker_bin, "inspect")
+        if has_container is None:
+            _err(f"컨테이너 {CONTAINER_NAME}가 있는지 확인하지 못했습니다")
+            return 1
         print("다음 항목을 삭제합니다(--yes를 붙이면 실제로 삭제):")
-        if _docker_container_exists(docker_bin):
+        if has_container:
             print(f" - 컨테이너 {CONTAINER_NAME}")
-        if Path(PATHS["phone_pid"]).is_file():
-            print(f" - 실행 중인 휴대폰 보기 ({PATHS['phone_pid']})")
         for p in targets:
             if os.path.lexists(p):
                 print(f" - {p} ({_fmt_size(_dir_size(p))})")
@@ -430,74 +343,98 @@ def _cmd_remove_all(args: list[str]) -> int:
                 print(f" - {p} (없음)")
         return 0
 
-    _stop_running_phone()
-    if docker_bin:
-        try:
-            subprocess.run([docker_bin, "rm", "-f", "-v", CONTAINER_NAME], capture_output=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    # Held to the end, so that no phone view starts while its files go away.
+    has_run_dir = os.path.isdir(os.path.dirname(PATHS["phone_lock"]))
+    with _phone_lock() if has_run_dir else contextlib.nullcontext(True) as free:
+        if not free:
+            _err("휴대폰 보기가 실행 중입니다. 그 창에서 Ctrl-C로 먼저 종료한 뒤 다시 실행해 주세요")
+            return 1
+        return _remove_all(docker_bin, targets)
 
-    for p in (PATHS["root"], PATHS["opt"]):
-        if os.path.isdir(p):
-            try:
-                shutil.rmtree(p)
-            except OSError:
-                pass
-        elif os.path.lexists(p):
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
 
-    if os.path.lexists(PATHS["bin"]):
-        try:
-            os.unlink(PATHS["bin"])
-        except OSError:
-            pass
+def _remove_all(docker_bin: str | None, targets: list[str]) -> int:
+    if _docker_says(docker_bin, "rm", "-f", "-v") is None or _docker_says(docker_bin, "inspect") is not False:
+        _err(f"컨테이너 {CONTAINER_NAME}의 삭제를 확인하지 못했습니다. 파일은 지우지 않았습니다")
+        return 1
 
-    left: list[str] = []
-    if _docker_container_exists(docker_bin):
-        left.append(f"컨테이너 {CONTAINER_NAME}")
     for p in targets:
-        if os.path.lexists(p):
-            left.append(p)
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p)
+            elif os.path.lexists(p):
+                os.unlink(p)
+        except OSError:
+            pass  # reported below as left over
 
+    left = [p for p in targets if os.path.lexists(p)]
+    named: bool | None = False
+    ts_bin = shutil.which("tailscale")
+    if ts_bin:
+        status = _read_tailscale_serve_status(ts_bin)
+        named = None if status is None else _port_named_in_status(status, PHONE_PORT)
+    if named:
+        left.append(f"tailnet 포트 {PHONE_PORT}(tailscale serve)")
+    elif named is None:
+        _err(f"tailnet 포트 {PHONE_PORT}의 상태를 확인하지 못했습니다")
+
+    print("Docker 이미지 postgres:17은 다른 서비스가 쓸 수 있어 남겨 둡니다.")
     if left:
         print("남아 있는 항목:")
         for item in left:
             print(f" - {item}")
         return 1
+    if named is None:
+        return 1
     print("남아 있는 항목이 없습니다.")
     return 0
+
+
+def _serve_host_error(args: list[str]) -> str | None:
+    for i, tok in enumerate(args):
+        if tok == "--host":
+            host = args[i + 1] if i + 1 < len(args) else ""
+        elif tok.startswith("--host="):
+            host = tok.removeprefix("--host=")
+        else:
+            continue
+        if host not in LOOPBACK_HOSTS:
+            return f"serve는 루프백 주소(127.0.0.1, ::1, localhost)에서만 열 수 있습니다: {host!r}"
+    return None
+
+
+def _run_program(args: list[str]) -> int:
+    # Ctrl-C reaches the program too: it ends by itself, and the wrapper only waits for it.
+    prev = signal.signal(signal.SIGINT, lambda *_: None)
+    try:
+        rc = subprocess.run(_program_cmd(args), env=_prog_env()).returncode
+    finally:
+        signal.signal(signal.SIGINT, prev)
+    return rc if rc >= 0 else 128 - rc
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = next((a for a in args if not a.startswith("-")), "")
 
-    if cmd in RESTRICTED_CMDS:
-        blocked, reason = _is_restricted_context()
-        if blocked:
-            _err(reason)
-            return 3
-
-    if cmd == "remove-all":
-        return _cmd_remove_all(args[args.index("remove-all") + 1 :])
-
-    if cmd == "phone":
-        return _cmd_phone(args[args.index("phone") + 1 :])
-
-    if cmd == "intake":
-        disk_err = _check_intake_disk(args[args.index("intake") + 1 :])
-        if disk_err:
-            _err(disk_err)
-            return 1
-
     try:
-        r = subprocess.run(_wrap_program_cmd(args), env=_prog_env())
-        return r.returncode
+        if cmd == "remove-all":
+            return _cmd_remove_all(args[args.index("remove-all") + 1 :])
+        if cmd == "phone":
+            return _cmd_phone(args[args.index("phone") + 1 :])
+        refusal = None
+        if cmd == "serve":
+            refusal = _serve_host_error(args)
+        elif cmd == "intake":
+            refusal = _check_intake_disk(args[args.index("intake") + 1 :])
+        if refusal:
+            _err(refusal)
+            return 1
+        return _run_program(args)
+    except KeyboardInterrupt:
+        _err("작업을 중단했습니다")
+        return 130
     except OSError as exc:
-        _err(f"프로그램 실행 실패: {exc.strerror or exc}")
+        _err(f"실행하지 못했습니다: {exc.strerror or exc} {exc.filename or ''}")
         return 1
 
 

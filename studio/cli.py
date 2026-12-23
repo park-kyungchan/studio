@@ -1,4 +1,4 @@
-import argparse, json, os, shutil, signal, sys, uuid
+import argparse, functools, json, os, shutil, signal, sys, uuid
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -243,7 +243,8 @@ def cmd_serve(a) -> int:
     finally: srv.server_close()
     return 0
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="studio"); s = p.add_subparsers(dest="cmd", required=True); s.add_parser("init")
+    strict = functools.partial(argparse.ArgumentParser, allow_abbrev=False)  # the wrapper reads the options as typed
+    p = strict(prog="studio"); s = p.add_subparsers(dest="cmd", required=True, parser_class=strict); s.add_parser("init")
     x = s.add_parser("intake"); x.add_argument("folder"); x.add_argument("--purpose", default="unknown"); x.add_argument("--who", default=os.environ.get("USER", "unknown")); x.add_argument("--sep", action="append", default=[]); x.add_argument("--json", action="store_true")
     x = s.add_parser("header"); x.add_argument("import_id"); x.add_argument("file"); x.add_argument("sheet"); x.add_argument("rows"); x.add_argument("--who", default=os.environ.get("USER", "unknown")); x.add_argument("--json", action="store_true")
     x = s.add_parser("look"); x.add_argument("import_id"); x.add_argument("--html"); x.add_argument("--json", action="store_true")
@@ -255,7 +256,11 @@ def main(argv: list[str] | None = None) -> int:
     sigs = [(sig, signal.getsignal(sig)) for sig, code in ((signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 129)) if sig is not None]
     for sig, code in ((signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 129)):
         if sig is not None: signal.signal(sig, lambda _s, _f, c=code: (_ for _ in ()).throw(SystemExit(c)))
+    mask = os.umask(0o077)  # every folder and file made here is the owner's alone
     try:
+        if "import_id" in a:  # anything else typed there would reach the database's log
+            try: a.import_id = str(uuid.UUID(a.import_id))
+            except ValueError: raise ValueError(f"가져오기 기록을 찾을 수 없습니다: {a.import_id}") from None
         if a.cmd == "init":
             with connect(_env("DATABASE_URL")) as conn: init_schema(conn); print(json.dumps({"schema": "raw", "status": "ok"})); return 0
         if a.cmd in ("list", "orphans", "find", "rows", "confirm", "abort"):
@@ -294,4 +299,5 @@ def main(argv: list[str] | None = None) -> int:
         print(_error_ko(exc, getattr(a, "import_id", ""), label), file=sys.stderr)
         return 1
     finally:
+        os.umask(mask)
         for sig, prev in sigs: signal.signal(sig, prev)

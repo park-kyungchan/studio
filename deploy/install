@@ -62,6 +62,10 @@ got_mounts = {
 if got_mounts != want_mounts:
     print("기존 컨테이너의 마운트 경로가 다릅니다")
     sys.exit(3)
+networks = set((c.get("NetworkSettings") or {}).get("Networks") or {})
+if (c.get("HostConfig") or {}).get("NetworkMode") != "none" or networks - {"none"}:
+    print("기존 컨테이너의 네트워크가 none이 아닙니다")
+    sys.exit(4)
 running = bool((c.get("State") or {}).get("Running", False))
 print("running" if running else "stopped")'
     CHECK_OUT="$(docker inspect "$CONTAINER" | python3 -c "$CHECK_PROG" "$IMAGE" "$ROOT/pg" "$ROOT/run")" || {

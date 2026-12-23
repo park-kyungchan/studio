@@ -225,7 +225,7 @@ def _detect_csv_sep(text: str) -> str | None:
         return None if amount else ","
     return None
 def _child_parse(path: Path, ext: str, stem: str, fp, sep: str | None = None):
-    st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "sheets": 0, "trunc_sheet": "", "unread": [], "bad_coord": False}
+    st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "500000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "sheets": 0, "trunc_sheet": "", "unread": [], "bad_coord": False}
     mt = max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "5000000")))
     done = lambda kind, rs, meta=None, **kw: _emit(fp, {"t": "done", "kind": kind, "read_status": rs, "meta": meta or {}, **kw})
     if ext == ".xlsx":
@@ -375,7 +375,7 @@ def read_file_isolated(blob: Path, rel: str, fdir: Path | None = None, sep: str 
     rdir = base_dir / READER_TMP_DIR; mkdir_private(rdir)
     tf = tempfile.NamedTemporaryFile(dir=rdir, prefix=f"nd_{os.getpid()}_", suffix=".jsonl", delete=False)
     nd_path = tf.name; lock_fd = os.dup(tf.fileno()); os.fchmod(lock_fd, 0o600); tf.close(); fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    mem, tmo, ppid = int(os.environ.get("STUDIO_CHILD_MEM_BYTES", str(600 * 1024 * 1024))), float(os.environ.get("STUDIO_CHILD_TIMEOUT", "60")), os.getpid(); sys.stdout.flush(); sys.stderr.flush()
+    mem, tmo, ppid = int(os.environ.get("STUDIO_CHILD_MEM_BYTES", str(600 * 1024 * 1024))), float(os.environ.get("STUDIO_CHILD_TIMEOUT", "120")), os.getpid(); sys.stdout.flush(); sys.stderr.flush()
     try: pid = os.fork()
     except BaseException: Path(nd_path).unlink(missing_ok=True); os.close(lock_fd); raise
     if pid == 0:
