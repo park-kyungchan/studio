@@ -3,10 +3,6 @@ from contextlib import suppress
 from pathlib import Path
 ARCHIVE_EXTS, MACRO_EXTS = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar"}, {".xlsm", ".docm", ".pptm", ".xlsb"}
 IMAGE_EXTS, MAX_XLSX_BYTES, READER_TMP_DIR = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic"}, 50 * 1024 * 1024, ".reader_tmp"
-_K_DASH, _K_PLAIN = re.compile(r"^-{3,}\s*(\d{4}년\s*\d{1,2}월\s*\d{1,2}일(?:\s+[월화수목금토일]요일)?)\s*-{3,}$"), re.compile(r"^(\d{4}년\s*\d{1,2}월\s*\d{1,2}일\s+[월화수목금토일]요일)$")
-_K_PC = re.compile(r"^\[([^\]]+)\]\s*\[((?:오전|오후|AM|PM)\s*\d{1,2}:\d{2})\]\s*(.*)$")
-_K_MOB = re.compile(r"^((?:\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.|\d{4}년\s*\d{1,2}월\s*\d{1,2}일)\s*(?:(?:오전|오후|AM|PM)\s*)?\d{1,2}:\d{2}),\s*([^:]+?)\s*:\s*(.*)$")
-_K_SYS = re.compile(r"^(.+님이\s+(?:들어왔|나갔|채팅방을\s+나갔|.+초대했|.+내보냈)습니다\.?|채팅방\s*관리자가\s+.+|.+\s+(?:joined|left)\.?)$")
 _emit, _col = lambda fp, obj: (fp.write(json.dumps(obj, ensure_ascii=False) + "\n"), fp.flush()), lambda c: "" if c <= 0 else _col((c - 1) // 26) + chr(65 + (c - 1) % 26)
 _formula_str = lambda v: None if v is None else (safe_text((s if s.startswith("=") else "=" + s)) if (s := v if isinstance(v, str) else v.text if (isinstance(getattr(v, "text", None), str) and v.text) else f"=TABLE({getattr(v, 'r1', None) or ''},{getattr(v, 'r2', None) or ''})" if type(v).__name__ == "DataTableFormula" else f"=[{type(v).__name__}]") else None)
 _LOCK_FDS: dict[str, int] = {}
@@ -147,7 +143,7 @@ def _stream_rows(fp, idx: int, name: str, row_iter, st: dict, hidden: bool = Fal
     _emit(fp, {"t": "sheet_done", "idx": idx})
 def _child_parse(path: Path, ext: str, stem: str, fp):
     st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "sheets": 0, "trunc_sheet": "", "unread": [], "bad_coord": False}
-    mm, mt = max(1, int(os.environ.get("STUDIO_MAX_MESSAGES", "50000"))), max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "100000")))
+    mt = max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "100000")))
     done = lambda kind, rs, meta=None, **kw: _emit(fp, {"t": "done", "kind": kind, "read_status": rs, "meta": meta or {}, **kw})
     if ext == ".xlsx":
         err, zu = _check_xlsx_zip(path)
@@ -216,26 +212,15 @@ def _child_parse(path: Path, ext: str, stem: str, fp):
         done("spreadsheet", rs, meta)
     elif ext == ".txt":
         text, enc, err = _decode_strict(path.read_bytes())
-        if err or text is None: return done("other", "kept, not read", {"reason": err})
-        lines = text.splitlines(); has_dash = any(_K_DASH.match(ln.strip()) for ln in lines); cd, cur, seq, chs, trunc, unm = "", None, 0, 0, False, []
-        flush = lambda: (_emit(fp, {"t": "msg", **cur}) if cur else None)
-        for lno, ln in enumerate(lines, 1):
-            if not (s := ln.strip()): continue
-            dm = _K_DASH.match(s) or (None if has_dash else _K_PLAIN.match(s))
-            if dm and "카카오톡" not in ln: flush(); cur = None; cd = dm.group(1).strip()
-            elif (m := _K_PC.match(ln)) or (m2 := _K_MOB.match(ln)):
-                flush(); cur = None; tm, snd, body = (f"{cd} {m.group(2)}".strip(), m.group(1).strip(), m.group(3)) if m else (m2.group(1).strip(), m2.group(2).strip(), m2.group(3))
-                if seq >= mm or chs + (cl := len(tm) + len(snd) + len(body)) > st["mch"]: trunc = True; break
-                seq += 1; chs += cl; cur = {"seq": seq, "tm": tm, "s": snd, "b": body}
-            elif _K_SYS.match(s): flush(); cur = None; unm.append((lno, ln))
-            elif cur:
-                if chs + len(ln) + 1 > st["mch"]: trunc = True; break
-                chs += len(ln) + 1; cur["b"] += "\n" + ln
-            else: unm.append((lno, ln))
-        flush()
-        if not seq: return done("other", "kept, not read", {"encoding": enc, "reason": "not a recognized chat format"})
-        if unm: utxt = "\n".join(f"L{n}: {t}" for n, t in unm); utr = len(utxt) > mt; cut_u = (utxt[:mt].rsplit("\n", 1)[0] if "\n" in utxt[:mt] else "") if (utr and not re.match(r"^L\d+:", utxt[:mt].rsplit("\n", 1)[-1])) else utxt[:mt]; return done("chat", f"read up to row {seq}" if trunc else f"partial ({len(unm)} unmatched lines{', text cut' if utr else ''})", {"encoding": enc, "reason": "message or text limit reached" if trunc else "unmatched chat lines", "unmatched_lines": len(unm), "unread_parts": [f"unmatched_lines:{len(unm)}(L{','.join(str(n) for n, _ in unm[:10])}{'...' if len(unm) > 10 else ''}{',truncated' if utr else ''})"], **({"unmatched_truncated": True} if utr else {})}, extracted_text=cut_u)
-        done("chat", f"read up to row {seq}" if trunc else "read", {"encoding": enc, **({"reason": "message or text limit reached"} if trunc else {})})
+        if err or text is None: return done("text", "kept, not read", {"reason": err})
+        out_lines, chs, trunc, last_line = [], 0, False, 0
+        for lno, ln in enumerate(text.splitlines(), 1):
+            add_ch = len(ln) + (1 if out_lines else 0)
+            if chs + add_ch > mt: trunc = True; break
+            out_lines.append(ln); chs += add_ch; last_line = lno
+        meta = {"encoding": enc, **({"reason": "extracted text truncated", "unread_parts": ["text_truncated"]} if trunc else {})}
+        rs = (f"read up to row {last_line}" if last_line else "kept, not read") if trunc else "read"
+        done("text", rs, meta, extracted_text=("\n".join(out_lines) if rs != "kept, not read" else None))
     elif ext in IMAGE_EXTS or ext == ".pdf":
         taken, place = _inspect_exif(path, ext) if ext in IMAGE_EXTS else (None, "absent"); txt, trunc, meta, empty_p, has_tool = None, False, {}, [], False
         try:

@@ -1,10 +1,11 @@
-import fcntl, html, json, os, re
+import fcntl, html, os, re, unicodedata
 from pathlib import Path
+from studio.db import PGError
 from studio.parse import READER_TMP_DIR
 _ORDER = {"contradiction": 0, "analysis_incomplete": 1, "not_read": 2, "safety_skip": 3, "duplicate_row": 4, "duplicate_file": 5, "empty": 6, "similar_row": 7}
 _HEX = set("0123456789abcdef")
 _KIND_KO = {"contradiction": "값 충돌", "analysis_incomplete": "비교 미완료", "not_read": "읽지 않음", "safety_skip": "안전 건너뜀", "duplicate_row": "중복 행", "duplicate_file": "중복 파일", "empty": "빈 곳", "similar_row": "비슷한 행"}
-_FILE_KIND_KO, _STATE_KO = {"spreadsheet": "표", "chat": "대화", "image": "사진", "pdf": "PDF", "archive": "압축", "other": "기타"}, {"open": "열림", "committed": "확정됨", "aborted": "취소됨"}
+_FILE_KIND_KO, _STATE_KO = {"spreadsheet": "표", "text": "텍스트", "image": "사진", "pdf": "PDF", "archive": "압축", "other": "기타"}, {"open": "열림", "committed": "확정됨", "aborted": "취소됨"}
 _VAL_KIND_KO = {"text": "문자", "number": "숫자", "phone": "전화번호", "money": "금액", "date": "날짜", "formula": "수식", "mixed": "혼합", "empty": "비어 있음"}
 _REASON_KO = {
     "archive not unpacked": "압축 파일은 풀지 않고 보관만 함", "macro not run": "매크로 파일은 실행하지 않고 보관만 함",
@@ -17,8 +18,7 @@ _REASON_KO = {
     "legacy xls not supported": "구형 엑셀(.xls) 형식 미지원", "unsupported file format": "지원하지 않는 파일 형식",
     "no worksheets": "워크시트가 없음", "cell or text limit reached": "셀 또는 글자 수 상한 도달",
     "unclosed csv quote": "CSV 따옴표가 닫히지 않음", "unread workbook elements": "읽지 못한 문서 요소 포함",
-    "unread parts": "일부 요소를 읽지 못함", "not a recognized chat format": "인식 가능한 대화 형식이 아님",
-    "message or text limit reached": "대화 수 또는 글자 수 상한 도달", "unmatched chat lines": "대화 형식이 아닌 줄 포함",
+    "unread parts": "일부 요소를 읽지 못함",
     "no ocr text": "사진에서 인식된 글자 없음", "tesseract not installed": "사진 글자 인식 도구(tesseract) 미설치",
     "no extractable text in pdf": "PDF에서 추출할 텍스트 없음", "pdftotext not installed": "PDF 텍스트 추출 도구(pdftotext) 미설치",
     "extracted text truncated": "추출한 글자가 길어 일부만 보관함", "some pdf pages have no text": "텍스트가 없는 PDF 페이지 포함",
@@ -29,21 +29,25 @@ _UNREAD_RE = (
     (re.compile(r"^sheet_missing:(.+)$"), lambda m: f"누락된 시트({m.group(1)})"), (re.compile(r"^title_truncated:(.+)$"), lambda m: f"긴 시트 이름 축약({m.group(1)})"),
     (re.compile(r"^images:media\((\d+)\)$"), lambda m: f"그림 {m.group(1)}개"), (re.compile(r"^comments\((\d+)\)$"), lambda m: f"메모 {m.group(1)}개"),
     (re.compile(r"^comments:(.+)$"), lambda m: f"메모({m.group(1)})"), (re.compile(r"^drawings\((\d+)\)$"), lambda m: f"도형/그림 {m.group(1)}개"),
-    (re.compile(r"^embedded\((\d+)\)$"), lambda m: f"포함 개체 {m.group(1)}개"), (re.compile(r"^unmatched_lines:(\d+)"), lambda m: f"대화 형식 아닌 줄 {m.group(1)}줄"),
+    (re.compile(r"^embedded\((\d+)\)$"), lambda m: f"포함 개체 {m.group(1)}개"),
     (re.compile(r"^pdf_pages_no_text:(\d+)"), lambda m: f"글자 없는 PDF 쪽 {m.group(1)}쪽"),
     (re.compile(r"^(charts|pivots):(.+)\((\d+)\)$"), lambda m: f"{'차트' if m.group(1) == 'charts' else '피벗 표'}({m.group(2)}, {m.group(3)}개)"),
     (re.compile(r"^sheet:(.+)\((limit|interrupted)\)$"), lambda m: f"시트({m.group(1)}, {'읽기 상한으로 건너뜀' if m.group(2) == 'limit' else '읽기 중단됨'})"),
 )
-_JOSA = ("에서는", "에게는", "한테는", "까지는", "부터는", "으로는", "에서도", "에게도", "한테도", "까지도", "부터도", "으로도", "에게서", "한테서", "께서는", "으로서", "으로써", "이라도", "에게", "한테", "에서", "까지", "부터", "으로", "께서", "이랑", "하고", "보다", "처럼", "만큼", "마다", "밖에", "조차", "마저", "이나", "라도", "은", "는", "이", "가", "을", "를", "의", "에", "도", "만", "로", "와", "과", "랑", "께", "야", "아")
-_JOSA_PAT = "|".join(_JOSA + ("님",))
-_ASK_CELLS_SQL = (
-    "WITH rows AS (SELECT s.id AS sheet_id,f.rel_path,s.sheet_name,c.row_num,(s.header_decided_at IS NOT NULL) AS hdr_dec,"
-    "(s.header_decided_at IS NOT NULL AND jsonb_array_length(COALESCE(s.header_rows,'[]'::jsonb))>0) AS has_hdr,bool_and(c.is_header) AS is_hdr "
-    "FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1 GROUP BY s.id,f.rel_path,s.sheet_name,c.row_num,s.header_decided_at,s.header_rows) "
-    "SELECT r.rel_path,r.sheet_name,r.row_num,r.hdr_dec,(SELECT string_agg(CASE WHEN r.has_hdr AND NOT r.is_hdr AND sc.is_named AND sc.col_name<>raw._col_letter(sc.col_num) "
-    "THEN raw._col_letter(sc.col_num)||' '||sc.col_name ELSE raw._col_letter(sc.col_num) END||': '||raw._cell_text(c.raw_value,c.formula,c.is_formula,c.is_merged,c.merge_range,c.id IS NOT NULL),' | ' ORDER BY sc.col_num) "
-    "FROM raw.sheet_col sc LEFT JOIN raw.cell c ON c.sheet_id=r.sheet_id AND c.row_num=r.row_num AND c.col_num=sc.col_num WHERE sc.sheet_id=r.sheet_id) FROM rows r ORDER BY r.rel_path,r.sheet_name,r.row_num"
-)
+def _sheet_rows_sql(by_sheet: bool) -> str:
+    flt = " AND s.id=$2::bigint" if by_sheet else ""
+    return (
+        "WITH mv AS (SELECT DISTINCT ON (c.sheet_id,c.merge_range) c.sheet_id,c.merge_range,c.raw_value AS v FROM raw.cell c WHERE c.import_id=$1::uuid AND c.is_merged AND c.merge_range IS NOT NULL AND c.raw_value~'\\S' ORDER BY c.sheet_id,c.merge_range,c.row_num,c.col_num), "
+        "rows AS (SELECT s.id AS sheet_id,f.rel_path,s.sheet_name,c.row_num,(s.header_decided_at IS NOT NULL) AS hdr_dec,s.header_rows,"
+        "(s.header_decided_at IS NOT NULL AND jsonb_array_length(COALESCE(s.header_rows,'[]'::jsonb))>0) AS has_hdr,bool_and(c.is_header) AS is_hdr "
+        f"FROM raw.cell c JOIN raw.sheet s ON s.id=c.sheet_id JOIN raw.file f ON f.id=s.file_id WHERE c.import_id=$1::uuid{flt} GROUP BY s.id,f.rel_path,s.sheet_name,c.row_num,s.header_decided_at,s.header_rows) "
+        "SELECT r.rel_path,r.sheet_name,r.row_num,r.hdr_dec,r.header_rows,(SELECT string_agg(CASE WHEN r.has_hdr AND NOT r.is_hdr AND sc.is_named AND sc.col_name<>raw._col_letter(sc.col_num) "
+        "THEN raw._col_letter(sc.col_num)||' '||sc.col_name ELSE raw._col_letter(sc.col_num) END||': '||raw._cell_text(c.raw_value,c.formula,c.is_formula,c.is_merged,c.merge_range,c.id IS NOT NULL,mv.v),' | ' ORDER BY sc.col_num) "
+        "FROM raw.sheet_col sc LEFT JOIN raw.cell c ON c.sheet_id=r.sheet_id AND c.row_num=r.row_num AND c.col_num=sc.col_num LEFT JOIN mv ON mv.sheet_id=r.sheet_id AND c.is_merged AND mv.merge_range=c.merge_range WHERE sc.sheet_id=r.sheet_id) FROM rows r ORDER BY r.rel_path,r.sheet_name,r.row_num"
+    )
+_norm_find = lambda s: "".join(unicodedata.normalize("NFC", s).lower().split())
+_hdr_rows_ko = lambda hr: "제목줄 없음" if not hr else f"제목줄 {hr[0]}행" if len(hr) == 1 else f"제목줄 {hr[0]}-{hr[-1]}행" if hr == list(range(hr[0], hr[-1] + 1)) else f"제목줄 {','.join(str(x) for x in hr)}행"
+_header_label = lambda hdr_dec, hr: _hdr_rows_ko(hr or []) if hdr_dec else "제목줄 미정"
 
 kind_ko = lambda k: _KIND_KO.get(k, k)
 def reason_ko(reason: str | None) -> str:
@@ -72,23 +76,6 @@ def is_locked_file(p: Path) -> bool:
     try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(fd, fcntl.LOCK_UN); return False
     except BlockingIOError: return True
     finally: os.close(fd)
-def _query_terms(question: str) -> list[tuple[str, list[tuple[str, re.Pattern | None]]]]:
-    out = []
-    for tk in (t.lower() for t in re.findall(r"[0-9A-Za-z가-힣]{2,}", question)):
-        stems: list[tuple[str, re.Pattern | None]] = []
-        if re.search(r"[가-힣]$", tk):
-            seen: set[str] = set()
-            for j in _JOSA:
-                if tk.endswith(j) and len(st := tk[:-len(j)]) >= 2 and st not in seen:
-                    seen.add(st); stems.append((st, None if len(st) >= 3 else re.compile(rf"(?<![가-힣]){re.escape(st)}(?:$|[^가-힣]|(?:{_JOSA_PAT})(?:$|[^가-힣]))")))
-        out.append((tk, stems))
-    return out
-def _score_match(terms: list, text_l: str, rel_l: str = "") -> int:
-    sc = 0
-    for tk, stems in terms:
-        sc += 3 if tk in text_l else (2 if any((st in text_l if pat is None else bool(pat.search(text_l))) for st, pat in stems) else 0)
-        if rel_l and (tk in rel_l or any(pat is None and st in rel_l for st, pat in stems)): sc += 1
-    return sc
 def find_orphans(conn, fdir: Path | None) -> dict:
     shas = sorted(p.name for s in fdir.iterdir() if s.is_dir() and len(s.name) == 2 and set(s.name) <= _HEX for p in s.iterdir() if p.is_file() and len(p.name) == 64 and set(p.name) <= _HEX) if (fdir and fdir.is_dir()) else []
     tmps = sorted(p.name for p in fdir.iterdir() if p.is_file() and p.name.startswith(".tmp.") and not is_locked_file(p)) if (fdir and fdir.is_dir()) else []
@@ -97,41 +84,45 @@ def find_orphans(conn, fdir: Path | None) -> dict:
     return {"count": len(orph) + len(tmps), "sha256s": orph, "temp_files": tmps}
 def load_look(conn, imp_id: str, fdir: Path | None = None) -> dict:
     imp = conn.one("SELECT id::text,source,imported_at::text,actor,purpose,state,file_count FROM raw.v_look_imports WHERE id=$1", [imp_id])
-    if not imp: raise SystemExit(f"가져오기 기록을 찾을 수 없습니다: {imp_id}")
+    if not imp: raise PGError("P0002", "import_not_found")
     files = [dict(zip(["rel_path", "sha256", "size_bytes", "kind", "read_status", "file_mtime", "taken_at", "place_status", "read_reason"], r)) for r in conn.query("SELECT rel_path,sha256,size_bytes,kind,read_status,file_mtime::text,taken_at,place_status,read_reason FROM raw.v_look_files WHERE import_id=$1 ORDER BY rel_path", [imp_id])]
     tables = [dict(zip(["rel_path", "sheet_name", "row_count", "header_row_count", "columns", "likely_keys", "truncated", "is_hidden", "header_rows", "header_decided_by", "header_decided_at", "preview_rows"], r)) for r in conn.query("SELECT rel_path,sheet_name,row_count,header_row_count,columns,likely_keys,truncated,is_hidden,header_rows,header_decided_by,header_decided_at::text,preview_rows FROM raw.v_look_tables WHERE import_id=$1 ORDER BY rel_path,sheet_name", [imp_id])]
     finds = sorted((dict(zip(["kind", "is_guess", "summary", "detail"], r)) for r in conn.query("SELECT kind,is_guess,summary,detail FROM raw.v_look_findings WHERE import_id=$1 ORDER BY id", [imp_id])), key=lambda f: _ORDER.get(f["kind"], 99))
     return {"import": dict(zip(["id", "source", "imported_at", "actor", "purpose", "state", "file_count"], imp)), "files": files, "tables": tables, "findings": finds, "orphans": find_orphans(conn, fdir)}
-def ask_import(conn, import_id: str, question: str, max_chars: int = 16000) -> dict:
-    terms, cands, top6, clip = _query_terms(question), [], {}, lambda s, lim: ((s[:lim] + "…(잘림)", True) if len(s) > lim else (s, False))
-    for rel, sh, rn, hdr_dec, txt in conn.query(_ASK_CELLS_SQL, [import_id]):
-        full = txt or ""; t, cut = clip(full, 2000)
-        if not hdr_dec and len(arr := top6.setdefault((rel, sh), [])) < 6: arr.append({"row": rn, "text": clip(full, 400)[0]})
-        cands.append((_score_match(terms, full.lower(), rel.lower()), {"file": rel, "sheet": sh, "row": rn, "text": t}, cut, not hdr_dec))
-    for rel, seq, tm, snd, body in conn.query("SELECT f.rel_path,m.seq,m.sent_at_text,m.sender,m.body FROM raw.chat_message m JOIN raw.file f ON f.id=m.file_id WHERE m.import_id=$1 ORDER BY f.rel_path,m.seq", [import_id]):
-        full = f"[{tm}] {snd}: {body}"; t, cut = clip(full, 2000); cands.append((_score_match(terms, full.lower()), {"file": rel, "sheet": "chat", "row": seq, "text": t}, cut, False))
-    for rel, kind, ext in conn.query("SELECT rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1 AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
-        for lno, ln in enumerate(ext.splitlines(), 1):
-            if not (s := ln.strip()) or (kind == "chat" and not (m := re.match(r"^L(\d+):\s*(.*)$", s))): continue
-            sh, rn, tx = ("unmatched", int(m.group(1)), m.group(2) or s) if kind == "chat" else (kind, lno, s); t, cut = clip(tx, 1000); cands.append((_score_match(terms, tx.lower(), rel.lower()), {"file": rel, "sheet": sh, "row": rn, "text": t}, cut, False))
-    cands.sort(key=lambda x: (-x[0], x[1]["file"], x[1]["row"]))
-    rf = conn.query("SELECT kind,is_guess,summary FROM raw.v_look_findings WHERE import_id=$1 ORDER BY id LIMIT 16", [import_id])
-    res, budget, seen_top = {"import_id": import_id, "question": question, "mode": "raw_unmodeled", "model_called": False, "evidence": [], "findings": [], "truncated": len(rf) > 15}, max(256, max_chars), set()
-    for sc, item, cut, undec in cands:
-        if sc == 0 and len(cands) > 40: continue
-        ev, key = dict(item), (item["file"], item["sheet"])
-        if undec:
-            ev["header_status"] = "제목줄 미정"
-            if key not in seen_top: ev["sheet_top_rows"] = top6.get(key, [])
-        res["evidence"].append(ev)
-        if len(json.dumps(res, ensure_ascii=False)) > budget: res["evidence"].pop(); res["truncated"] = True; break
-        if undec: seen_top.add(key)
-        res["truncated"] = res["truncated"] or cut
-    for kind, ig, sm in rf[:15]:
-        res["findings"].append({"kind": kind, "is_guess": ig, "summary": sm})
-        if len(json.dumps(res, ensure_ascii=False)) > budget: res["findings"].pop(); res["truncated"] = True; break
-    res["truncated"] = res["truncated"] or len(res["evidence"]) < len(cands); return res
-_hdr_rows_ko = lambda hr: "제목줄 없음" if not hr else f"제목줄 {hr[0]}행" if len(hr) == 1 else f"제목줄 {hr[0]}-{hr[-1]}행" if hr == list(range(hr[0], hr[-1] + 1)) else f"제목줄 {','.join(str(x) for x in hr)}행"
+def find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
+    if limit < 0: raise ValueError("표시 상한은 0 이상이어야 합니다")
+    if not (needle := _norm_find(text)): raise ValueError("검색할 글자를 입력해 주세요")
+    if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [import_id]): raise PGError("P0002", "import_not_found")
+    hits = [{"file": rel, "sheet": sh, "row": rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}
+            for rel, sh, rn, hdr_dec, hrows, txt in conn.query(_sheet_rows_sql(False), [import_id]) if needle in _norm_find(txt or "")]
+    for rel, kind, ext in conn.query("SELECT rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1::uuid AND extracted_text IS NOT NULL ORDER BY rel_path", [import_id]):
+        hits.extend({"file": rel, "sheet": kind, "row": lno, "header": None, "text": ln} for lno, ln in enumerate(ext.splitlines(), 1) if needle in _norm_find(ln))
+    hits.sort(key=lambda h: (h["file"], h["sheet"], h["row"]))
+    shown = hits[:limit]
+    return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "hits": shown}
+def load_rows(conn, import_id: str, file_arg: str, sheet_arg: str | None = None, from_row: int | None = None, to_row: int | None = None) -> dict:
+    if from_row is not None and from_row < 1: raise ValueError("시작 줄은 1 이상이어야 합니다")
+    if to_row is not None and to_row < 1: raise ValueError("끝 줄은 1 이상이어야 합니다")
+    if from_row is not None and to_row is not None and to_row < from_row: raise ValueError("끝 줄이 시작 줄보다 작습니다")
+    if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [import_id]): raise PGError("P0002", "import_not_found")
+    if not (frow := conn.one("SELECT id,rel_path,kind,extracted_text FROM raw.file WHERE import_id=$1::uuid AND normalize(rel_path,NFC)=normalize($2,NFC) LIMIT 1", [import_id, file_arg])): raise PGError("P0002", "file_not_found")
+    fid, rel, kind, ext_text = frow
+    if sheet_arg is not None:
+        if not (srow := conn.one("SELECT id,sheet_name,(header_decided_at IS NOT NULL),header_rows FROM raw.sheet WHERE import_id=$1::uuid AND file_id=$2::bigint AND normalize(sheet_name,NFC)=normalize($3,NFC) LIMIT 1", [import_id, fid, sheet_arg])): raise PGError("P0002", "sheet_not_found")
+        sid, sname, hdr_dec, hrows = srow; hdr = _header_label(hdr_dec, hrows)
+        all_rows = [{"file": r, "sheet": sh, "row": rn, "header": _header_label(hd, hr), "text": tx or ""} for r, sh, rn, hd, hr, tx in conn.query(_sheet_rows_sql(True), [import_id, sid])]
+    else:
+        sheets = conn.query("SELECT id,sheet_name,(header_decided_at IS NOT NULL),header_rows FROM raw.sheet WHERE import_id=$1::uuid AND file_id=$2::bigint ORDER BY sheet_index", [import_id, fid])
+        if len(sheets) == 1:
+            sid, sname, hdr_dec, hrows = sheets[0]; hdr = _header_label(hdr_dec, hrows)
+            all_rows = [{"file": r, "sheet": sh, "row": rn, "header": _header_label(hd, hr), "text": tx or ""} for r, sh, rn, hd, hr, tx in conn.query(_sheet_rows_sql(True), [import_id, sid])]
+        elif len(sheets) > 1: raise ValueError(f"시트 이름을 지정해 주세요: {', '.join(s[1] for s in sheets)}")
+        else:
+            sname, hdr = kind, None
+            all_rows = [{"file": rel, "sheet": kind, "row": lno, "header": None, "text": ln} for lno, ln in enumerate(ext_text.splitlines(), 1)] if ext_text is not None else []
+    sel = [r for r in all_rows if (from_row is None or r["row"] >= from_row) and (to_row is None or r["row"] <= to_row)]
+    shown = sel[:200] if to_row is None else sel
+    return {"import_id": import_id, "file": rel, "sheet": sname, "header": hdr, "total": len(all_rows), "shown": len(shown), "rows": shown}
 def render_look_html(look: dict) -> str:
     e, imp, orph = lambda x, lim=400: html.escape((s[:lim] + "…") if len(s := str("" if x is None else x)) > lim else s, quote=True), look["import"], look.get("orphans", {"count": 0, "sha256s": [], "temp_files": []})
     pl = lambda s: "있음" if s == "present" else ("미확인" if s == "unchecked" else "-")

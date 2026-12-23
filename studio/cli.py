@@ -3,20 +3,32 @@ from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from studio.db import PGError, connect
-from studio.look import ask_import, find_orphans, finding_summary_ko, is_locked_file, kind_ko, load_look, render_look_html
+from studio.look import find_orphans, find_text, finding_summary_ko, is_locked_file, kind_ko, load_look, load_rows, render_look_html
 from studio.parse import IMAGE_EXTS, fit_seg, mkdir_private, read_file_isolated, release_reader_tmp, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder, write_private_text
 MIGRATION, _LOCK = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201
-_RAW_TABLES = ("import", "file", "sheet", "sheet_col", "cell", "chat_message", "look_file", "look_table", "look_finding", "look_stat")
+_RAW_TABLES = ("import", "file", "sheet", "sheet_col", "cell", "look_file", "look_table", "look_finding", "look_stat")
 _env = lambda k: os.environ.get(k, "").strip() or (_ for _ in ()).throw(SystemExit(f"{k} is required"))
 init_schema = lambda conn: conn.exec_script(MIGRATION.read_text(encoding="utf-8"))
-_kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".csv") else "chat" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
+_kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".csv") else "text" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
 @contextmanager
 def _tx(role: str):
     with connect(_env("DATABASE_URL")) as conn, conn.tx(): conn.execute(f"SET LOCAL ROLE {role}"); yield conn
-def _pg_not_found(exc: PGError, imp_id: str, label: str = ""):
-    if exc.code == "22P02" or (exc.code == "P0002" and "import_not_found" in exc.message): raise SystemExit(f"가져오기 기록을 찾을 수 없습니다: {imp_id}")
-    if exc.code == "P0002" and "sheet_not_found" in exc.message: raise SystemExit(f"시트를 찾을 수 없습니다: {label or imp_id}")
-    raise exc
+def _error_ko(exc: Exception, imp_id: str = "", label: str = "") -> str:
+    clean = lambda s: s.replace("\r", " ").replace("\n", " ").strip()
+    if isinstance(exc, PGError):
+        if exc.code == "22P02" or (exc.code == "P0002" and "import_not_found" in exc.message): return clean(f"가져오기 기록을 찾을 수 없습니다: {imp_id}")
+        if exc.code == "P0002" and "import_not_open" in exc.message: return clean(f"이미 확정되었거나 취소된 가져오기 기록입니다: {imp_id}")
+        if exc.code == "P0002" and "sheet_not_found" in exc.message: return clean(f"시트를 찾을 수 없습니다: {label or imp_id}")
+        if exc.code == "P0002" and "file_not_found" in exc.message: return clean(f"파일을 찾을 수 없습니다: {label or imp_id}")
+        if exc.code == "P0002" and "row_not_found:" in exc.message: return clean(f"시트에 없는 줄입니다: {exc.message.split('row_not_found:', 1)[1]}")
+        if exc.code[:2] == "08": return "데이터베이스 연결이 끊겼습니다"
+        return clean(f"데이터베이스 오류({exc.code}): {exc.message.splitlines()[0] if exc.message else ''}")
+    if isinstance(exc, FileNotFoundError): return clean(f"파일이나 폴더를 찾을 수 없습니다: {exc.filename or label or exc}")
+    if isinstance(exc, NotADirectoryError): return clean(f"폴더가 아닙니다: {exc.filename or label or exc}")
+    if isinstance(exc, PermissionError): return clean(f"접근 권한이 없습니다: {exc.filename or label or exc}")
+    if isinstance(exc, OSError): return clean(f"파일 처리 오류: {exc.strerror or (str(exc).splitlines()[0] if str(exc) else '')}")
+    msg = clean(str(exc).splitlines()[0] if str(exc) else type(exc).__name__)
+    return msg if any("가" <= ch <= "힣" for ch in msg) else ("폴더 크기가 남은 디스크의 절반을 넘습니다" if "exceeds half of free disk" in msg else f"잘못된 값입니다: {msg}")
 def _vacuum_raw(conn) -> list[str]:
     conn.execute("SET lock_timeout = '3s'")
     skipped: list[str] = []
@@ -37,9 +49,8 @@ def _parse_header_spec(spec: str) -> list[int]:
     if not rows or len(rows) > 20: raise SystemExit(f"제목줄 지정이 올바르지 않습니다: {spec}")
     return sorted(rows)
 def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err: str | None):
-    kind_g, done, err_r, sheets, done_s, slist, pre_u, cbuf, mbuf, cur_i, cur_sid, cur_sn, last_r = _kind_g(ext), None, None, {}, set(), [], [], [], [], 0, None, "", 0
+    kind_g, done, err_r, sheets, done_s, slist, pre_u, cbuf, cur_i, cur_sid, cur_sn, last_r = _kind_g(ext), None, None, {}, set(), [], [], [], 0, None, "", 0
     flush_c = lambda: (conn.execute("SELECT raw.add_cells($1::uuid,$2::bigint,$3::jsonb)", [imp_id, cur_sid, cbuf]), cbuf.clear()) if (cbuf and cur_sid is not None) else None
-    flush_m = lambda: (conn.execute("SELECT raw.add_messages($1::uuid,$2::bigint,$3::jsonb)", [imp_id, fid, mbuf]), mbuf.clear()) if mbuf else None
     try:
         with open(nd_path, "r", encoding="utf-8", errors="replace") as fp:
             for line in fp:
@@ -51,10 +62,9 @@ def _ingest_ndjson(conn, imp_id: str, fid: int, ext: str, nd_path: str, kill_err
                 elif t == "row": cur_sid = sheets.get(obj["idx"], cur_sid); last_r = max(last_r, int(obj.get("r", 0))); cbuf.extend(obj["cells"]); (flush_c() if len(cbuf) >= 500 else None)
                 elif t == "sheet_done": flush_c(); done_s.add(int(obj["idx"]))
                 elif t == "sheet_trunc": flush_c(); (conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, sid]) if (sid := sheets.get(obj["idx"])) else None)
-                elif t == "msg": last_r = max(last_r, int(obj.get("seq", 0))); mbuf.append({"seq": obj["seq"], "t": obj["tm"], "s": obj["s"], "b": obj["b"]}); (flush_m() if len(mbuf) >= 500 else None)
                 elif t == "done": done = obj
                 elif t == "err": err_r = obj.get("reason")
-        flush_c(); flush_m()
+        flush_c()
     finally: release_reader_tmp(nd_path)
     if done and not kill_err: return done["kind"], done["read_status"], done.get("taken_at"), done.get("place_status", "unchecked" if done["kind"] == "image" else "absent"), done.get("extracted_text"), done.get("meta", {})
     if (inc := cur_sid is not None and cur_i not in done_s): conn.execute("SELECT raw.mark_sheet_truncated($1::uuid,$2::bigint)", [imp_id, cur_sid])
@@ -97,8 +107,7 @@ def cmd_intake(a) -> int:
 def cmd_header(a) -> int:
     rows, who, tmo_ms = _parse_header_spec(a.rows), safe_text(a.who) or "unknown", max(1, int(os.environ.get("STUDIO_ANALYZE_TIMEOUT_MS", "30000")))
     with _tx("studio_intake_writer") as conn:
-        try: rep = conn.one("SELECT raw.set_header($1::uuid,$2,$3,$4::jsonb,$5)", [a.import_id, a.file, a.sheet, rows, who])[0]
-        except PGError as exc: _pg_not_found(exc, a.import_id, f"{a.file} / {a.sheet}")
+        rep = conn.one("SELECT raw.set_header($1::uuid,$2,$3,$4::jsonb,$5)", [a.import_id, a.file, a.sheet, rows, who])[0]
         conn.execute("SAVEPOINT cmp_sp")
         try: conn.execute("SELECT set_config('statement_timeout',$1,true)", [f"{tmo_ms}ms"]); conn.execute("SELECT raw.recompare_import($1::uuid,NULL)", [a.import_id]); conn.execute("SELECT set_config('statement_timeout','0',true)"); conn.execute("RELEASE SAVEPOINT cmp_sp")
         except PGError as exc:
@@ -107,8 +116,7 @@ def cmd_header(a) -> int:
     print(json.dumps(rep, ensure_ascii=False)); return 0
 def cmd_look(a) -> int:
     with _tx("studio_look_reader") as conn:
-        try: look = load_look(conn, a.import_id, Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None)
-        except PGError as exc: _pg_not_found(exc, a.import_id)
+        look = load_look(conn, a.import_id, Path(os.environ["STUDIO_FILES"]) if os.environ.get("STUDIO_FILES", "").strip() else None)
     (write_private_text(Path(a.html), render_look_html(look)) if a.html else None)
     print(json.dumps(look, ensure_ascii=False) if a.json else "\n".join([f"import={look['import']['id']} state={look['import']['state']} files={len(look['files'])} tables={len(look['tables'])} orphans={look['orphans']['count']}", *[f" - [{kind_ko(f['kind'])}]{' (추정)' if f['is_guess'] else ''} {finding_summary_ko(f)}" for f in look["findings"]]])); return 0
 def cmd_destroy(a) -> int:
@@ -118,8 +126,7 @@ def cmd_destroy(a) -> int:
         try:
             with conn.tx():
                 conn.execute("SET LOCAL ROLE studio_intake_writer")
-                try: rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
-                except PGError as exc: _pg_not_found(exc, a.import_id)
+                rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
             for sha in rep.get("unreferenced_sha256s", []):
                 if (p := fdir / sha[:2] / sha).exists(): p.unlink(); removed.append(sha)
                 with suppress(OSError): p.parent.rmdir()
@@ -153,17 +160,15 @@ def cmd_purge_orphans(a) -> int:
     print(json.dumps({"dry_run": False, "removed_sha256s": rem_s, "removed_temp_files": rem_t, "removed_count": len(rem_s) + len(rem_t), "not_vacuumed": not_vac}, ensure_ascii=False)); return 0
 def cmd_export(a) -> int:
     fdir, out = Path(_env("STUDIO_FILES")), Path(a.dest).resolve()
-    if out.exists() and any(out.iterdir()): raise SystemExit(f"destination not empty: {out}")
+    if out.exists() and any(out.iterdir()): raise ValueError(f"대상 폴더가 비어 있지 않습니다: {out}")
     with _tx("studio_raw_reader") as conn:
-        try: exists = conn.one("SELECT 1 FROM raw.import WHERE id=$1", [a.import_id])
-        except PGError as exc: _pg_not_found(exc, a.import_id)
-        if not exists: raise SystemExit(f"가져오기 기록을 찾을 수 없습니다: {a.import_id}")
+        if not conn.one("SELECT 1 FROM raw.import WHERE id=$1::uuid", [a.import_id]): raise PGError("P0002", "import_not_found")
         rows = conn.query("SELECT rel_path,sha256 FROM raw.file WHERE import_id=$1 ORDER BY rel_path", [a.import_id])
         skips = [r[0] for r in conn.query("SELECT lf.detail->>'file' FROM raw.look_finding lf WHERE lf.import_id=$1 AND lf.detail->>'file' IS NOT NULL AND (lf.kind='safety_skip' OR (lf.kind='not_read' AND NOT EXISTS (SELECT 1 FROM raw.file f WHERE f.import_id=lf.import_id AND f.rel_path=lf.detail->>'file'))) ORDER BY lf.id", [a.import_id]) if r[0]]
     out.mkdir(parents=True, exist_ok=True)
     for rel, sha in rows:
         dst = (out / "/".join(fit_seg(seg, seg.encode("utf-8"), 255) for seg in rel.split("/"))).resolve(); dst.relative_to(out); dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(fdir / sha[:2] / sha, dst)
-        if sha256_file(dst) != sha: raise SystemExit(f"hash mismatch: {rel}")
+        if sha256_file(dst) != sha: raise ValueError(f"파일 해시가 맞지 않습니다: {rel}")
     print(json.dumps({"import_id": a.import_id, "exported_files": len(rows), "skipped_at_intake": skips}, ensure_ascii=False)); return 0
 def _make_serve_server(host: str, port: int, import_id: str, fdir: Path | None) -> ThreadingHTTPServer:
     class _Srv(ThreadingHTTPServer):
@@ -176,7 +181,7 @@ def _make_serve_server(host: str, port: int, import_id: str, fdir: Path | None) 
                 with _tx("studio_look_reader") as conn: body = render_look_html(load_look(conn, import_id, fdir)).encode("utf-8")
             except SystemExit: self._send_404(); return
             except PGError as exc:
-                if exc.code == "22P02": self._send_404(); return
+                if exc.code in ("22P02", "P0002"): self._send_404(); return
                 raise
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'"); self.end_headers(); self.wfile.write(body)
     return _Srv((host, port), H)
@@ -190,7 +195,8 @@ def main(argv: list[str] | None = None) -> int:
     x = s.add_parser("intake"); x.add_argument("folder"); x.add_argument("--purpose", default="unknown"); x.add_argument("--who", default=os.environ.get("USER", "unknown")); x.add_argument("--json", action="store_true")
     x = s.add_parser("header"); x.add_argument("import_id"); x.add_argument("file"); x.add_argument("sheet"); x.add_argument("rows"); x.add_argument("--who", default=os.environ.get("USER", "unknown")); x.add_argument("--json", action="store_true")
     x = s.add_parser("look"); x.add_argument("import_id"); x.add_argument("--html"); x.add_argument("--json", action="store_true")
-    x = s.add_parser("ask"); x.add_argument("import_id"); x.add_argument("question"); x.add_argument("--max-chars", type=int, default=16000)
+    x = s.add_parser("find"); x.add_argument("import_id"); x.add_argument("text"); x.add_argument("--limit", type=int, default=500)
+    x = s.add_parser("rows"); x.add_argument("import_id"); x.add_argument("file"); x.add_argument("sheet", nargs="?"); x.add_argument("--from", dest="from_row", type=int); x.add_argument("--to", dest="to_row", type=int)
     for n in ("confirm", "abort", "destroy"): s.add_parser(n).add_argument("import_id")
     x = s.add_parser("export"); x.add_argument("import_id"); x.add_argument("dest"); s.add_parser("orphans").add_argument("--json", action="store_true")
     x = s.add_parser("purge-orphans"); x.add_argument("--yes", action="store_true"); x.add_argument("--json", action="store_true")
@@ -201,16 +207,25 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "init":
             with connect(_env("DATABASE_URL")) as conn: init_schema(conn); print(json.dumps({"schema": "raw", "status": "ok"})); return 0
-        if a.cmd in ("orphans", "ask", "confirm", "abort"):
-            with _tx("studio_look_reader" if a.cmd == "orphans" else "studio_raw_reader" if a.cmd == "ask" else "studio_intake_writer") as conn:
+        if a.cmd in ("orphans", "find", "rows", "confirm", "abort"):
+            with _tx("studio_look_reader" if a.cmd == "orphans" else "studio_raw_reader" if a.cmd in ("find", "rows") else "studio_intake_writer") as conn:
                 if a.cmd == "orphans": orph = find_orphans(conn, Path(_env("STUDIO_FILES"))); print(json.dumps(orph, ensure_ascii=False) if a.json else "\n".join([f"orphans={orph['count']}", *orph["sha256s"], *orph["temp_files"]]))
-                elif a.cmd == "ask": print(json.dumps(ask_import(conn, a.import_id, a.question, a.max_chars), ensure_ascii=False))
+                elif a.cmd == "find":
+                    rep = find_text(conn, a.import_id, a.text, a.limit)
+                    if rep["shown"] < rep["matched"]: print(f"전체 {rep['matched']}건 중 {rep['shown']}건만 표시", file=sys.stderr)
+                    print(json.dumps(rep, ensure_ascii=False))
+                elif a.cmd == "rows":
+                    rep = load_rows(conn, a.import_id, a.file, a.sheet, a.from_row, a.to_row)
+                    if rep["shown"] < rep["total"]: print(f"전체 {rep['total']}건 중 {rep['shown']}건만 표시", file=sys.stderr)
+                    print(json.dumps(rep, ensure_ascii=False))
                 elif a.cmd == "confirm": conn.execute("SELECT raw.confirm_import($1::uuid)", [a.import_id]); print(json.dumps({"import_id": a.import_id, "state": "committed"}))
                 else:
-                    try: rep = conn.one("SELECT raw.abort_import($1::uuid)", [a.import_id])[0]
-                    except PGError as exc: _pg_not_found(exc, a.import_id)
-                    rep["deleted_blobs"] = 0; print(json.dumps(rep, ensure_ascii=False))
+                    rep = conn.one("SELECT raw.abort_import($1::uuid)", [a.import_id])[0]; rep["deleted_blobs"] = 0; print(json.dumps(rep, ensure_ascii=False))
             return 0
         return {"intake": cmd_intake, "header": cmd_header, "look": cmd_look, "destroy": cmd_destroy, "purge-orphans": cmd_purge_orphans, "export": cmd_export, "serve": cmd_serve}[a.cmd](a)
+    except (PGError, OSError, ValueError) as exc:
+        label = " / ".join(x for x in (getattr(a, "file", ""), getattr(a, "sheet", "")) if x) or getattr(a, "folder", "")
+        print(_error_ko(exc, getattr(a, "import_id", ""), label), file=sys.stderr)
+        return 1
     finally:
         for sig, prev in sigs: signal.signal(sig, prev)
