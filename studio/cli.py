@@ -278,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
                 elif a.cmd == "find":
                     rep = find_text(conn, a.import_id, a.text, a.limit)
                     if rep["shown"] < rep["matched"]: print(f"전체 {rep['matched']}건 중 {rep['shown']}건만 표시", file=sys.stderr)
+                    if len(rep["files"]) < rep["files_matched"]: print(f"이름에 검색어가 있는 파일 {rep['files_matched']}개 중 {len(rep['files'])}개만 표시", file=sys.stderr)
                     if (nk := rep.get("not_kept", 0)): print(f"가져올 때 보관하지 못한 파일 {nk}개는 찾지 못했을 수 있습니다", file=sys.stderr)
                     if (nfr := rep["not_fully_read"]): print(f"다 읽지 못한 파일 {len(nfr)}개는 찾지 못했을 수 있습니다: {', '.join(x['file'] for x in nfr[:5])}" + (f" 외 {len(nfr) - 5}개" if len(nfr) > 5 else ""), file=sys.stderr)
                     print(json.dumps(rep, ensure_ascii=False))

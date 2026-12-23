@@ -24,6 +24,7 @@ studio intake /var/lib/studio/inbox/<폴더> --purpose "<목적>" --who "<이름
 ```bash
 studio look <import_id>
 studio find <import_id> "<검색어>"
+# 내용(표·글)과 파일 이름을 함께 찾는다. 이름만 맞는 파일(사진·.hwp 등)은 "files"에 따로 나온다.
 studio rows <import_id> "<파일명>" ["<시트명>"]
 ```
 

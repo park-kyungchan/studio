@@ -66,12 +66,21 @@ class DeployTests(unittest.TestCase):
         os.chmod(self.bin_path, 0o755)
 
         self.prog_log = self.log_dir / "program.jsonl"
+        self.list_log = self.log_dir / "list.log"
         self.venv_python = sys.executable
         self.program = _write_exec(
             self.opt / "fake_program.py",
             f"""#!/usr/bin/env python3
 import json, os, signal, sys, time
 log_p = {str(self.prog_log)!r}
+if sys.argv[1:] == ["list", "--json"]:  # the question before the phone view; logged apart
+    with open({str(self.list_log)!r}, "a", encoding="utf-8") as f:
+        f.write("list\\n")
+    if os.environ.get("STUB_LIST_RC"):
+        sys.stderr.write("데이터베이스 연결이 끊겼습니다\\n")
+        sys.exit(int(os.environ["STUB_LIST_RC"]))
+    print(json.dumps([{{"id": "imp-1"}}, {{"id": "0b8f0c2e-1111-4222-8333-944445555666"}}]))
+    sys.exit(0)
 entry = {{
     "argv": sys.argv[1:],
     "pid": os.getpid(),
@@ -368,6 +377,21 @@ raise SystemExit(mod.main({argv!r}))
             self.assertEqual(self._read_jsonl(self.prog_log), [], label)
             ts_calls = [c["argv"] for c in self._read_jsonl(self.ts_log)]
             self.assertFalse(any("funnel" in " ".join(c) or "reset" in c or "--bg" in c for c in ts_calls), (label, ts_calls))
+
+    def test_2c_phone_refuses_unknown_import_before_anything_is_opened(self):
+        for argv_id, env in (("no-such", {}), ("0b8f0c2e-0000-4222-8333-944445555666", {}), ("imp-1", {"STUB_LIST_RC": "1"})):
+            self.ts_log.unlink(missing_ok=True)
+            rc, out, err = self._call(["phone", argv_id], env_extra={"STUB_SERVE_MODE": "die", **env})
+            self.assertEqual((rc, out), (1, ""), argv_id)
+            self._assert_one_korean_line(err)
+            self.assertIn("데이터베이스" if env else "가져오기 기록을 찾을 수 없습니다", err)
+            self.assertEqual(self._read_jsonl(self.prog_log), [], argv_id)
+            self.assertFalse([c for c in self._read_jsonl(self.ts_log) if any(a.startswith("--https") for a in c["argv"])], argv_id)
+
+    def test_2c_phone_accepts_an_import_id_written_another_way(self):
+        rc, out, _ = self._call(["phone", "{0B8F0C2E-1111-4222-8333-944445555666}"], env_extra={"STUB_SERVE_MODE": "die"})
+        self.assertIn("8455", out)
+        self.assertEqual(self.list_log.read_text(encoding="utf-8"), "list\n")
 
     def test_2c_phone_child_dies_ends_both_and_checks_status(self):
         # Case 1: studio serve dies -> tailscale serve is stopped

@@ -154,9 +154,12 @@ def find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
             shown.append({**{"file_num": file_nums.get(r_rel), "file": r_rel, "sheet": r_sh, "row": r_rn, "header": _header_label(hdr_dec, hrows), "text": txt or ""}, **orig_kw})
         else:
             shown.append({**{"file_num": file_nums.get(rel), "file": rel, "sheet": sh, "row": rn, "header": None, "text": payload}, **orig_kw})
-    not_fully_read = [{"file_num": file_nums.get(rel), "file": rel, "status": _status_ko(rs, rsn)}
-                      for rel, rs, rsn in conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid AND read_status<>'read' ORDER BY rel_path", [import_id])]
-    return {"import_id": import_id, "text": text, "matched": len(candidates), "shown": len(shown), "not_kept": not_kept, "not_fully_read": not_fully_read, "hits": shown}
+    statuses = conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path", [import_id])
+    not_fully_read = [{"file_num": file_nums.get(rel), "file": rel, "status": _status_ko(rs, rsn)} for rel, rs, rsn in statuses if rs != "read"]
+    # A kept file whose name holds the word, read or not: "matched" counts contents only.
+    named = [{**{"file_num": file_nums.get(rel), "file": rel, "read_status": _status_ko(rs, rsn)}, **({"original_path": file_orig[rel]} if rel in file_orig else {})}
+             for rel, rs, rsn in statuses if needle in _norm_find(rel) or needle in _norm_find(file_orig.get(rel, ""))]
+    return {"import_id": import_id, "text": text, "matched": len(candidates), "shown": len(shown), "not_kept": not_kept, "not_fully_read": not_fully_read, "hits": shown, "files_matched": len(named), "files": named[:100]}
 def _resolve_file(conn, import_id: str, file_arg: str):
     if (exact := conn.query("SELECT id,rel_path,kind,read_status,meta->>'reason',meta->>'separator',extracted_text,meta->>'original_path' FROM raw.file WHERE import_id=$1::uuid AND rel_path=$2", [import_id, file_arg])): return exact[0]
     if re.fullmatch(r"#[1-9]\d{0,8}", file_arg):

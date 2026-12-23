@@ -11,6 +11,7 @@ _RELS = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://sche
 _col = lambda n: ("" if n <= 0 else _col((n - 1) // 26) + chr(65 + (n - 1) % 26))
 _sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
 
+import unicodedata
 def _make_raw_xlsx(path: Path, sheets: list[tuple[str, str]], extra: dict[str, bytes | str] | None = None, zip_names: dict[int, str | None] | None = None):
     ov = "".join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(1, len(sheets) + 1))
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -68,7 +69,10 @@ def _ref_find_text(conn, import_id: str, text: str, limit: int = 500) -> dict:
     not_fully_read = [{"file_num": file_nums.get(rel), "file": rel, "status": _status_ko(rs, rsn)}
                       for rel, rs, rsn in conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid AND read_status<>'read' ORDER BY rel_path", [import_id])]
     shown = hits[:limit]
-    return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "not_kept": not_kept, "not_fully_read": not_fully_read, "hits": shown}
+    named = [{**{"file_num": file_nums.get(rel), "file": rel, "read_status": _status_ko(rs, rsn)}, **({"original_path": file_orig[rel]} if rel in file_orig else {})}
+             for rel, rs, rsn in conn.query("SELECT rel_path,read_status,meta->>'reason' FROM raw.file WHERE import_id=$1::uuid ORDER BY rel_path", [import_id])
+             if needle in _norm_find(rel) or needle in _norm_find(file_orig.get(rel, ""))]
+    return {"import_id": import_id, "text": text, "matched": len(hits), "shown": len(shown), "not_kept": not_kept, "not_fully_read": not_fully_read, "hits": shown, "files_matched": len(named), "files": named[:100]}
 
 class StudioIntakeTests(unittest.TestCase):
     @classmethod
@@ -1354,4 +1358,26 @@ class StudioIntakeTests(unittest.TestCase):
                     for lim in (0, 1, 2, 500):
                         with self.subTest(q=q, limit=lim):
                             self.assertEqual(find_text(c, imp_id, q, lim), _ref_find_text(c, imp_id, q, lim))
+    def test_27_find_lists_files_by_name(self):
+        d = self.tmp / "names27"; (d / "2026 발표회").mkdir(parents=True)
+        _make_jpeg(d / "2026 발표회" / "가나다 독주.jpg")
+        (d / "가나다_원서.hwp").write_bytes(b"\x00hwp")
+        (d / "100%_명단.xls").write_bytes(b"\x00xls")
+        (d / "100AB명단.xls").write_bytes(b"\x00xls2")
+        (d / "메모.txt").write_text("첫 줄\n", encoding="utf-8")
+        for i in range(101): (d / f"연습{i:03d}.bin").write_bytes(b"\x00" + str(i).encode())
+        with self._intake(d) as (imp_id, _):
+            def find(q):
+                rc, out = self._run("find", imp_id, q); self.assertEqual(rc, 0, q); return json.loads(out)
+            res = find("가 나 다")
+            self.assertEqual((res["matched"], res["files_matched"]), (0, 2))
+            self.assertEqual(sorted(f["file"] for f in res["files"]), ["2026 발표회/가나다 독주.jpg", "가나다_원서.hwp"])
+            self.assertTrue(all(f["file_num"] >= 1 and f["read_status"] != "읽음" for f in res["files"]), res)
+            self.assertEqual([f["file"] for f in find(unicodedata.normalize("NFD", "발표회/가나다"))["files"]], ["2026 발표회/가나다 독주.jpg"])
+            for q in ("100%", "%_명"):
+                self.assertEqual([f["file"] for f in find(q)["files"]], ["100%_명단.xls"], q)
+            many = find("연습")
+            self.assertEqual((many["files_matched"], len(many["files"])), (101, 100))
+            none = find("없음XYZ")
+            self.assertEqual((none["files_matched"], none["files"]), (0, []))
 if __name__ == "__main__": unittest.main()
