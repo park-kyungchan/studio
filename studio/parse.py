@@ -220,9 +220,10 @@ def _detect_csv_sep(text: str) -> str | None:
     if len(widths) != 1 or next(iter(widths)) < 2: return None
     for row in _csv_rows_quoted(text, ","):
         if not any(v.strip() for v, _ in row): continue
-        for (v1, q1), (v2, _) in zip(row, row[1:]):
-            if not q1 and _THOUSANDS_L.search(v1) and _THOUSANDS_R.fullmatch(v2): return None
-    return ","
+        # A first record without an amount (a header, "학년,점수") proves the comma; "김가나 185,000" does not.
+        amount = any(not q1 and _THOUSANDS_L.search(v1) and _THOUSANDS_R.fullmatch(v2) for (v1, q1), (v2, _) in zip(row, row[1:]))
+        return None if amount else ","
+    return None
 def _child_parse(path: Path, ext: str, stem: str, fp, sep: str | None = None):
     st = {"cells": 0, "chars": 0, "mc": max(1, int(os.environ.get("STUDIO_MAX_CELLS", "100000"))), "mch": max(1000, int(os.environ.get("STUDIO_MAX_CHARS", "5000000"))), "trunc": False, "last_row": 0, "sheets": 0, "trunc_sheet": "", "unread": [], "bad_coord": False}
     mt = max(1, int(os.environ.get("STUDIO_MAX_TEXT_CHARS", "5000000")))
