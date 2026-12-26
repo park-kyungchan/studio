@@ -1,0 +1,12 @@
+{
+  "paths": [
+    "db/**",
+    "studio/**",
+    "deploy/**",
+    ".github/**",
+    "Makefile",
+    "REVIEW.md",
+    "requirements.txt",
+    "bin/**"
+  ]
+}

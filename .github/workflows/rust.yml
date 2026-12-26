@@ -1,0 +1,114 @@
+name: rust
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches:
+      - main
+      - "train/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: studio_ci_password
+          POSTGRES_DB: studio_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d studio_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Check tracked top-level entries
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          import sys
+
+          allowed = {
+              ".github",
+              ".gitignore",
+              "Makefile",
+              "README.md",
+              "REVIEW.md",
+              "bin",
+              "ci",
+              "db",
+              "deploy",
+              "public",
+              "requirements.txt",
+              "studio",
+              "tests",
+              "web",
+          }
+          raw = subprocess.check_output(["git", "ls-files", "-z"])
+          top_levels = set()
+          for entry in raw.split(b"\0"):
+              if not entry:
+                  continue
+              first = entry.split(b"/", 1)[0]
+              top_levels.add(first.decode("utf-8", errors="backslashreplace"))
+
+          unexpected = sorted(top_levels - allowed)
+          if unexpected:
+              for name in unexpected:
+                  line = f"Unexpected tracked top-level entry: {name}\n"
+                  sys.stderr.buffer.write(line.encode("utf-8", errors="backslashreplace"))
+              sys.exit(1)
+
+          print(f"Top-level entries OK ({len(top_levels)} tracked).")
+          PY
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Check deploy script syntax
+        run: bash -n deploy/install
+      - name: Run deploy tests
+        run: python3 -m unittest tests.test_deploy -v
+      - name: Run tests
+        env:
+          DATABASE_URL: postgres://postgres:studio_ci_password@127.0.0.1:5432/studio_test
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1])
+          if count <= 0:
+              print(f"No tests ran (count={count}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {count} test(s) ran.")
+          PY
