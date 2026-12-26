@@ -54,30 +54,31 @@ def safe_mtime(ts: float) -> str | None:
 def sha256_file(path: Path) -> str:
     with path.open("rb") as f: return hashlib.file_digest(f, "sha256").hexdigest()
 class _StoredBlob(tuple):
-    def __new__(cls, sha: str, size: int, dst: Path, replaced: bool = False):
+    def __new__(cls, sha: str, size: int, dst: Path, replaced: bool = False, created: bool = False):
         self = super().__new__(cls, (sha, size, dst))
         self.replaced = replaced
+        self.created = created
         return self
 def _fsync_dir(path: Path) -> None:
     dfd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try: os.fsync(dfd)
     finally: os.close(dfd)
-def _link_or_verify_blob(tmp: Path, dst: Path, sha: str, fdir: Path) -> bool:
+def _link_or_verify_blob(tmp: Path, dst: Path, sha: str, fdir: Path) -> tuple[bool, bool]:
     created_parent = not dst.parent.exists()
     mkdir_private(dst.parent)
     if created_parent: _fsync_dir(fdir)
     if dst.exists():
         if sha256_file(dst) != sha:
-            os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return True
-        os.chmod(dst, 0o600); return False
+            os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return True, False
+        os.chmod(dst, 0o600); return False, False
     try:
-        os.link(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return False
+        os.link(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return False, True
     except FileExistsError:
         if sha256_file(dst) != sha:
-            os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return True
-        os.chmod(dst, 0o600); return False
+            os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return True, False
+        os.chmod(dst, 0o600); return False, False
     except OSError:
-        os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return False
+        os.replace(tmp, dst); os.chmod(dst, 0o600); _fsync_dir(dst.parent); return False, False
 def stream_store_file(src: Path, fdir: Path) -> tuple[str, int, Path]:
     mkdir_private(fdir); tmp = fdir / f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"; h, size = hashlib.sha256(), 0
     try:
@@ -86,8 +87,8 @@ def stream_store_file(src: Path, fdir: Path) -> tuple[str, int, Path]:
             while (ch := rf.read(65536)): h.update(ch); wf.write(ch); size += len(ch)
             wf.flush(); os.fsync(wf.fileno())
         sha = h.hexdigest(); dst = fdir / sha[:2] / sha
-        replaced = _link_or_verify_blob(tmp, dst, sha, fdir)
-        return _StoredBlob(sha, size, dst, replaced=replaced)
+        replaced, created = _link_or_verify_blob(tmp, dst, sha, fdir)
+        return _StoredBlob(sha, size, dst, replaced=replaced, created=created)
     finally: tmp.unlink(missing_ok=True)
 def walk_safe_folder(root: Path):
     if not root.exists(): raise FileNotFoundError(f"folder not found: {root}")

@@ -36,15 +36,27 @@ def _error_ko(exc: Exception, imp_id: str = "", label: str = "") -> str:
     msg = clean(str(exc).splitlines()[0] if str(exc) else type(exc).__name__)
     return msg if any("가" <= ch <= "힣" for ch in msg) else ("폴더 크기가 남은 디스크의 절반을 넘습니다" if "exceeds half of free disk" in msg else f"잘못된 값입니다: {msg}")
 def _vacuum_raw(conn) -> list[str]:
-    conn.execute("SET lock_timeout = '3s'")
+    try: conn.execute("SET lock_timeout = '3s'")
+    except (PGError, OSError): return [f"raw.{t}" for t in _RAW_TABLES]
     skipped: list[str] = []
     for t in _RAW_TABLES:
         try:
             conn.execute(f"VACUUM raw.{t}")
             if any((n.get("V") or n.get("S") or "").upper() == "WARNING" for n in getattr(conn, "notices", ())):
                 skipped.append(f"raw.{t}")
-        except PGError: skipped.append(f"raw.{t}")
+        except (PGError, OSError): skipped.append(f"raw.{t}")
     return skipped
+class _DestroyInterrupted(BaseException): pass
+def _orphan_state(conn, sha: str) -> str:
+    try:
+        conn.execute("SET ROLE studio_look_reader")
+        row = conn.one("SELECT raw.orphan_blobs($1::jsonb)", [[sha]])
+        conn.execute("RESET ROLE")
+    except Exception:
+        with suppress(Exception): conn.execute("RESET ROLE")
+        raise
+    if not row or not isinstance(row[0], list): return "lost"
+    return "orphan" if sha in row[0] else "referenced"
 def _parse_sep_specs(specs: list[str], items: list[tuple[str, Path, os.stat_result]], root: Path) -> dict[str, str]:
     if not specs: return {}
     rr, raw_to_sr, out = root.resolve(), {}, {}
@@ -107,7 +119,7 @@ def cmd_intake(a) -> int:
         conn.execute(f"SELECT pg_advisory_xact_lock_shared({_LOCK})"); imp_id = conn.one("SELECT raw.open_import($1,$2,$3)::text", [src_l, who, purp])[0]
         for uk_rel, uk_rsn in unkept_items: conn.execute("SELECT raw.add_not_kept($1::uuid,$2,$3)", [imp_id, uk_rel, uk_rsn])
         for kind, ig, sm, det in notes: conn.execute("SELECT raw.add_finding($1::uuid,$2,$3,$4,$5::jsonb,1)", [imp_id, kind, ig, sm, det])
-        n_files = 0
+        n_files, kept_shas, unkept_created = 0, set(), set()
         for rel, path, st in items:
             try: stored = stream_store_file(path, fdir); sha, size, dst = stored
             except OSError as exc:
@@ -126,20 +138,39 @@ def cmd_intake(a) -> int:
                         k, rs, tk, pl, et, mt = _ingest_ndjson(conn, imp_id, fid, ext, nd_path, kill_err)
                         if rs == "kept, not read": conn.execute("ROLLBACK TO SAVEPOINT f_sp"); conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,$6,$7::timestamptz,$8,$9,NULL,$10::jsonb)", [imp_id, rel, sha, size, k, rs, mtime, tk, pl, {**mt, **extra_meta}])
                         else: conn.execute("SELECT raw.finish_file($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8::jsonb)", [imp_id, fid, k, rs, tk, pl, et, {**mt, **extra_meta}])
-                    conn.execute("RELEASE SAVEPOINT f_sp")
+                    conn.execute("RELEASE SAVEPOINT f_sp"); kept_shas.add(sha)
                 except PGError as exc:
                     if exc.code[:2] in ("08", "57"): raise
                     conn.execute("ROLLBACK TO SAVEPOINT f_sp; RELEASE SAVEPOINT f_sp"); kg = _kind_g(ext); conn.execute("SAVEPOINT f_fb")
-                    try: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,'kept, not read',$6::timestamptz,NULL,$7,NULL,$8::jsonb)", [imp_id, rel, sha, size, kg, mtime, "unchecked" if kg == "image" else "absent", {"reason": safe_text(str(exc)), **extra_meta}]); conn.execute("RELEASE SAVEPOINT f_fb")
+                    try: conn.execute("SELECT raw.add_file($1::uuid,$2,$3,$4::bigint,$5,'kept, not read',$6::timestamptz,NULL,$7,NULL,$8::jsonb)", [imp_id, rel, sha, size, kg, mtime, "unchecked" if kg == "image" else "absent", {"reason": safe_text(str(exc)), **extra_meta}]); conn.execute("RELEASE SAVEPOINT f_fb"); kept_shas.add(sha)
                     except PGError as exc2:
                         if exc2.code[:2] in ("08", "57"): raise
                         conn.execute("ROLLBACK TO SAVEPOINT f_fb; RELEASE SAVEPOINT f_fb"); n_files -= 1; not_kept += 1; rsn = safe_text(str(exc)) or ""
+                        if getattr(stored, "created", False): unkept_created.add(sha)
                         conn.execute("SELECT raw.add_not_kept($1::uuid,$2,$3)", [imp_id, rel, rsn])
                         conn.execute("SELECT raw.add_finding($1::uuid,'not_read',false,$2,$3::jsonb,1)", [imp_id, f"파일 기록 실패 건너뜀: {rel}", {"file": rel, "error": rsn}])
             finally: release_reader_tmp(nd_path)
         if not_kept: conn.execute("SELECT raw.set_not_kept($1::uuid,$2::int)", [imp_id, not_kept])
         conn.execute("SELECT raw.analyze_import($1::uuid)", [imp_id])
-    with _tx("studio_look_reader") as conn: nt, nf = conn.one("SELECT (SELECT count(*) FROM raw.v_look_tables WHERE import_id=$1),(SELECT count(*) FROM raw.v_look_findings WHERE import_id=$1)", [imp_id])
+    pending_unlink = sorted(unkept_created - kept_shas)
+    if pending_unlink:
+        try:
+            with _tx("studio_look_reader") as conn:
+                got = conn.one(f"SELECT pg_try_advisory_xact_lock({_LOCK})")
+                if got and got[0] is True:
+                    orph = conn.one("SELECT raw.orphan_blobs($1::jsonb)", [pending_unlink])
+                    if orph and isinstance(orph[0], list):
+                        for sha in orph[0]:
+                            p = fdir / sha[:2] / sha
+                            with suppress(OSError): p.unlink(missing_ok=True)
+                            with suppress(OSError): p.parent.rmdir()
+        except (PGError, OSError): pass
+    nt: int | None = None
+    nf: int | None = None
+    try:
+        with _tx("studio_look_reader") as conn: nt, nf = conn.one("SELECT (SELECT count(*) FROM raw.v_look_tables WHERE import_id=$1),(SELECT count(*) FROM raw.v_look_findings WHERE import_id=$1)", [imp_id])
+    except (PGError, OSError):
+        print(f"가져오기는 끝났지만 개수를 확인하지 못했습니다. studio look {imp_id}로 확인해 주세요.", file=sys.stderr)
     if not_kept: print(f"보관하지 못한 파일 {not_kept}개가 있습니다", file=sys.stderr)
     print(json.dumps({"import_id": imp_id, "state": "open", "files": n_files, "tables": nt, "findings": nf, "not_kept": not_kept}, ensure_ascii=False) if a.json else f"{imp_id} (open, files={n_files}, findings={nf})"); return 0
 def cmd_header(a) -> int:
@@ -158,26 +189,75 @@ def cmd_look(a) -> int:
     (write_private_text(Path(a.html), render_look_html(look)) if a.html else None)
     print(json.dumps(look, ensure_ascii=False) if a.json else "\n".join([f"import={look['import']['id']} state={look['import']['state']} files={len(look['files'])} tables={len(look['tables'])} orphans={look['orphans']['count']}", *[f" - [{kind_ko(f['kind'])}]{' (추정)' if f['is_guess'] else ''} {finding_summary_ko(f)}" for f in look["findings"]]])); return 0
 def cmd_destroy(a) -> int:
-    fdir, removed, missing = Path(_env("STUDIO_FILES")), [], []
-    with connect(_env("DATABASE_URL")) as conn:
-        conn.execute(f"SELECT pg_advisory_lock({_LOCK})")
-        try:
-            with conn.tx():
-                conn.execute("SET LOCAL ROLE studio_intake_writer")
-                rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
-            for sha in rep.get("unreferenced_sha256s", []):
-                p = fdir / sha[:2] / sha
-                if p.exists():
-                    p.unlink(); removed.append(sha)
-                    with suppress(OSError): p.parent.rmdir()
-                else: missing.append(sha)
-        finally:
-            with suppress(Exception): conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
-        not_vac = _vacuum_raw(conn)
-    if not_vac: print(f"지운 값의 흔적이 표에 남아 있을 수 있습니다. 잠시 뒤 다시 VACUUM을 실행하세요: {', '.join(not_vac)}", file=sys.stderr)
-    if missing: print(f"지우려던 원본 파일 {len(missing)}개를 찾지 못했습니다: {', '.join(missing[:5])}" + (f" 외 {len(missing) - 5}개" if len(missing) > 5 else ""), file=sys.stderr)
-    rep["removed_sha256s"], rep["removed_blobs"], rep["missing_blobs"], rep["not_vacuumed"] = removed, len(removed), missing, not_vac
-    print(json.dumps(rep, ensure_ascii=False)); return 1 if missing else 0
+    fdir, removed, missing, left = Path(_env("STUDIO_FILES")), [], [], []
+    interrupted: int | None = None
+    in_db_call = False
+    prev_sigs: list[tuple[int, object]] = []
+    def _on_sig(_s, _f, code):
+        nonlocal interrupted
+        if interrupted is None: interrupted = code
+        if in_db_call: raise _DestroyInterrupted()
+    try:
+        with connect(_env("DATABASE_URL")) as conn:
+            conn.execute(f"SELECT pg_advisory_lock({_LOCK})")
+            try:
+                with conn.tx():
+                    conn.execute("SET LOCAL ROLE studio_intake_writer")
+                    rep = conn.one("SELECT raw.destroy_import($1::uuid)", [a.import_id])[0]
+                for sig, code in ((signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 129), (signal.SIGINT, 130)):
+                    if sig is not None:
+                        prev_sigs.append((sig, signal.getsignal(sig)))
+                        signal.signal(sig, lambda s, f, c=code: _on_sig(s, f, c))
+                unrefs = list(rep.get("unreferenced_sha256s", []))
+                for idx, sha in enumerate(unrefs):
+                    if interrupted is not None:
+                        left.extend(unrefs[idx:]); break
+                    p = fdir / sha[:2] / sha
+                    try: exists = p.exists()
+                    except OSError:
+                        left.append(sha); continue
+                    if not exists:
+                        missing.append(sha); continue
+                    try:
+                        in_db_call = True
+                        state = _orphan_state(conn, sha)
+                    except (_DestroyInterrupted, PGError, OSError):
+                        left.extend(unrefs[idx:]); break
+                    finally:
+                        in_db_call = False
+                    if state == "lost":
+                        left.extend(unrefs[idx:]); break
+                    if state == "referenced":
+                        continue
+                    try:
+                        p.unlink(); removed.append(sha)
+                        with suppress(OSError): p.parent.rmdir()
+                    except FileNotFoundError:
+                        missing.append(sha)
+                    except OSError:
+                        left.append(sha)
+            finally:
+                with suppress(Exception): conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
+            if interrupted is not None:
+                not_vac = [f"raw.{t}" for t in _RAW_TABLES]
+            else:
+                try:
+                    in_db_call = True
+                    not_vac = _vacuum_raw(conn)
+                except _DestroyInterrupted:
+                    not_vac = [f"raw.{t}" for t in _RAW_TABLES]
+                finally:
+                    in_db_call = False
+        if not_vac: print(f"지운 값의 흔적이 표에 남아 있을 수 있습니다. 잠시 뒤 다시 VACUUM을 실행하세요: {', '.join(not_vac)}", file=sys.stderr)
+        if missing: print(f"지우려던 원본 파일 {len(missing)}개를 찾지 못했습니다: {', '.join(missing[:5])}" + (f" 외 {len(missing) - 5}개" if len(missing) > 5 else ""), file=sys.stderr)
+        if interrupted is not None: print(f"삭제가 중간에 끊겼습니다. 표의 자료는 지웠지만 원본 파일 {len(left)}개가 남았습니다. studio orphans로 확인한 뒤 지워 주세요.", file=sys.stderr)
+        elif left: print(f"표의 자료는 지웠지만 원본 파일 {len(left)}개가 남았습니다. studio orphans로 확인한 뒤 지워 주세요.", file=sys.stderr)
+        rep["removed_sha256s"], rep["removed_blobs"], rep["missing_blobs"], rep["left_sha256s"], rep["left_blobs"], rep["not_vacuumed"] = removed, len(removed), missing, left, len(left), not_vac
+        print(json.dumps(rep, ensure_ascii=False))
+        if interrupted is not None: raise SystemExit(interrupted)
+        return 1 if (missing or left) else 0
+    finally:
+        for sig, prev in prev_sigs: signal.signal(sig, prev)
 def cmd_export(a) -> int:
     fdir, out = Path(_env("STUDIO_FILES")), Path(a.dest).resolve()
     if out.exists() or out.is_symlink(): raise ValueError(f"대상 경로가 이미 있습니다: {out}")
