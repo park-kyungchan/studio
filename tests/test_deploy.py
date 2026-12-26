@@ -1034,11 +1034,161 @@ raise SystemExit(mod.main({args!r}))
         self.assertIn("일부만 보관", sk)
 
 
+_GOOD_HBA_RULES = [
+    {"type": "local", "database": ["all"], "user_name": ["studio"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_root"], "error": None},
+    {"type": "local", "database": ["studio"], "user_name": ["studio_app"], "address": None, "netmask": None, "auth_method": "scram-sha-256", "options": None, "error": None},
+]
+_GOOD_IDENT_MAPPINGS = [
+    {"map_name": "studio_root", "sys_name": "root", "pg_username": "studio", "error": None},
+]
+
+
+class _FakePGServer:
+    """Minimal AF_UNIX PostgreSQL v3 auth/query stand-in for InstallScriptTests."""
+
+    def __init__(self, sock_path: Path, state_path: Path):
+        self.sock_path = sock_path
+        self.state_path = state_path
+        self.sock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.sock_path.unlink(missing_ok=True)
+        import socket as _socket
+        self._socket = _socket
+        self.srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        try:
+            self.srv.bind(str(self.sock_path))
+            os.chmod(self.sock_path, 0o600)
+            self.srv.listen(16)
+            self.srv.settimeout(0.2)
+        except BaseException:
+            self.srv.close()
+            raise
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=2)
+        self.srv.close()
+        self.sock_path.unlink(missing_ok=True)
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                continue
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _recv_exact(conn, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            ch = conn.recv(n - len(buf))
+            if not ch:
+                return b""
+            buf.extend(ch)
+        return bytes(buf)
+
+    @staticmethod
+    def _pkt(kind: bytes, body: bytes) -> bytes:
+        import struct
+        return kind + struct.pack("!I", len(body) + 4) + body
+
+    @classmethod
+    def _send_err(cls, conn, code: str, msg: str):
+        body = f"SERROR\x00VERROR\x00C{code}\x00M{msg}\x00\x00".encode("utf-8")
+        conn.sendall(cls._pkt(b"E", body))
+
+    def _handle(self, conn):
+        import base64, struct
+        try:
+            conn.settimeout(2.0)
+            hdr = self._recv_exact(conn, 8)
+            if len(hdr) < 8:
+                return
+            length, _proto = struct.unpack("!II", hdr)
+            kv = self._recv_exact(conn, length - 8)
+            parts = [p.decode("utf-8", "replace") for p in kv.split(b"\x00") if p]
+            params = dict(zip(parts[0::2], parts[1::2]))
+            user = params.get("user", "")
+            st = json.loads(self.state_path.read_text(encoding="utf-8")) if self.state_path.exists() else {}
+            open_roles = set(st.get("open_roles") or [])
+            creds = conn.getsockopt(self._socket.SOL_SOCKET, self._socket.SO_PEERCRED, struct.calcsize("3i"))
+            _pid, uid, _gid = struct.unpack("3i", creds)
+
+            if user == "studio_app":
+                if user in open_roles:
+                    conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
+                else:
+                    conn.sendall(self._pkt(b"R", struct.pack("!I", 10) + b"SCRAM-SHA-256\x00\x00"))
+                    pt = self._recv_exact(conn, 1)
+                    if pt != b"p":
+                        return
+                    (plen,) = struct.unpack("!I", self._recv_exact(conn, 4))
+                    init_msg = self._recv_exact(conn, plen - 4)
+                    # Extract client nonce after r=
+                    cfirst = init_msg.split(b"\x00", 1)[1][4:].decode("utf-8", "replace")
+                    r_val = dict(p.split("=", 1) for p in cfirst.split(",") if "=" in p and p.startswith(("n", "r"))).get("r", "x")
+                    salt = base64.b64encode(b"0123456789abcdef").decode("ascii")
+                    sfirst = f"r={r_val}srv,s={salt},i=4096".encode("utf-8")
+                    conn.sendall(self._pkt(b"R", struct.pack("!I", 11) + sfirst))
+                    pt2 = self._recv_exact(conn, 1)
+                    if pt2 != b"p":
+                        return
+                    (plen2,) = struct.unpack("!I", self._recv_exact(conn, 4))
+                    _ = self._recv_exact(conn, plen2 - 4)
+                    self._send_err(conn, "28P01", f'password authentication failed for user "{user}"')
+                    return
+            elif user == "postgres":
+                if user in open_roles:
+                    conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
+                else:
+                    self._send_err(conn, "28000", 'no pg_hba.conf entry for host "[local]", user "postgres"')
+                    return
+            elif user == "studio":
+                if uid != 0 and "nobody" not in open_roles:
+                    self._send_err(conn, "28000", 'Peer authentication failed for user "studio"')
+                    return
+                if uid == 0 and st.get("root_studio_fail"):
+                    self._send_err(conn, "28000", 'Peer authentication failed for user "studio"')
+                    return
+                conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
+            else:
+                self._send_err(conn, "28000", f'no pg_hba.conf entry for user "{user}"')
+                return
+
+            conn.sendall(self._pkt(b"Z", b"I"))
+            while True:
+                t = self._recv_exact(conn, 1)
+                if not t or t == b"X":
+                    return
+                (mlen,) = struct.unpack("!I", self._recv_exact(conn, 4))
+                payload = self._recv_exact(conn, mlen - 4)
+                if t == b"Q":
+                    sql = payload.rstrip(b"\x00").decode("utf-8", "replace")
+                    if "SELECT 1" in sql:
+                        col = b"?column?\x00" + struct.pack("!IHIhiH", 0, 0, 23, 4, -1, 0)
+                        conn.sendall(self._pkt(b"T", struct.pack("!H", 1) + col))
+                        conn.sendall(self._pkt(b"D", struct.pack("!Hi", 1, 1) + b"1"))
+                        conn.sendall(self._pkt(b"C", b"SELECT 1\x00"))
+                    else:
+                        conn.sendall(self._pkt(b"C", b"SET\x00"))
+                    conn.sendall(self._pkt(b"Z", b"I"))
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
 class InstallScriptTests(unittest.TestCase):
     IMAGE = "postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a"
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="studio_inst_"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="studio_inst_", dir="/tmp"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
         self.root = self.tmp / "var_lib_studio"
@@ -1136,6 +1286,9 @@ sys.exit(0)
 """,
         )
 
+        self.pg_server = _FakePGServer(self.root / "run" / ".s.PGSQL.5432", self.docker_state)
+        self.addCleanup(self.pg_server.close)
+
         # Stub: docker
         _write_exec(
             self.stub_bin / "docker",
@@ -1160,7 +1313,12 @@ if args[:1] == ["start"]:
 if args[:1] == ["run"]:
     sys.exit(0)
 if args[:1] == ["exec"]:
-    cmd = args[2:]
+    i = 1
+    user = None
+    while i < len(args) and args[i] in ("-u", "--user"):
+        user = args[i + 1]
+        i += 2
+    cmd = args[i + 1:]
     if cmd and cmd[0] == "pg_isready":
         sys.exit(0 if st.get("pg_ready", True) else 1)
     if any("postmaster.pid" in a for a in cmd):
@@ -1170,6 +1328,37 @@ if args[:1] == ["exec"]:
         with open(counter_p, "w", encoding="utf-8") as f:
             f.write(str(idx + 1))
         sys.stdout.write(f"{{val}}\\n")
+        sys.exit(0)
+    if cmd and cmd[0] == "pg_ctl" and "reload" in cmd:
+        if st.get("reload_fail"):
+            st["reload_fail"] = False
+            st["reload_fail_seen"] = True
+            json.dump(st, open(state_p, "w", encoding="utf-8"))
+            sys.exit(1)
+        st["reload_count"] = st.get("reload_count", 0) + 1
+        json.dump(st, open(state_p, "w", encoding="utf-8"))
+        sys.exit(0)
+    if cmd and cmd[0] == "psql":
+        if user == "nobody":
+            sys.exit(int(st.get("nobody_psql_rc", 2)))
+        sql = cmd[-1] if cmd else ""
+        if "pg_conf_load_time" in sql:
+            rc = int(st.get("load_time_rc", 0))
+            if rc == 0:
+                sys.stdout.write(f"2026-12-26 10:00:{{st.get('reload_count', 0):02d}}+00\\n")
+            sys.exit(rc)
+        if "pg_hba_file_rules" in sql:
+            rc = int(st.get("hba_query_rc", 0))
+            if rc == 0:
+                rules = st.get("hba_rules", {_GOOD_HBA_RULES!r})
+                sys.stdout.write(json.dumps(rules) + "\\n")
+            sys.exit(rc)
+        if "pg_ident_file_mappings" in sql:
+            rc = int(st.get("ident_query_rc", 0))
+            if rc == 0:
+                maps = st.get("ident_mappings", {_GOOD_IDENT_MAPPINGS!r})
+                sys.stdout.write(json.dumps(maps) + "\\n")
+            sys.exit(rc)
         sys.exit(0)
     sys.exit(1)
 sys.exit(0)
@@ -1277,6 +1466,165 @@ sys.exit(0)
         ready_checks = [c for c in calls if c[:1] == ["exec"] and "pg_isready" in c]
         self.assertEqual(len(pid_checks), 2, calls)
         self.assertEqual(len(ready_checks), 2, calls)
+
+    # --- H11: database login rules ---
+    MSG_REVERTED = "데이터베이스 로그인 규칙을 바꾸지 못해 이전 규칙으로 되돌렸습니다"
+    MSG_OPEN = "막혀야 할 데이터베이스 로그인이 열려 있습니다"
+
+    def _seed_old_pg_files(self, hba: str = "local all all trust\nhost all all all trust\n", ident: str = "# old ident\n", mode: int = 0o640):
+        pg_dir = self.root / "pg"
+        pg_dir.mkdir(parents=True, exist_ok=True)
+        hba_p = pg_dir / "pg_hba.conf"
+        ident_p = pg_dir / "pg_ident.conf"
+        hba_p.write_text(hba, encoding="utf-8")
+        ident_p.write_text(ident, encoding="utf-8")
+        os.chmod(hba_p, mode)
+        os.chmod(ident_p, mode)
+        return hba_p, ident_p
+
+    def test_source_rules_have_only_allowed_lines(self):
+        hba_txt = (_REPO / "deploy" / "pg" / "pg_hba.conf").read_text(encoding="utf-8")
+        ident_txt = (_REPO / "deploy" / "pg" / "pg_ident.conf").read_text(encoding="utf-8")
+        self.assertEqual(hba_txt.splitlines(), [
+            "local all studio peer map=studio_root",
+            "local studio studio_app scram-sha-256",
+        ])
+        self.assertEqual(ident_txt.splitlines(), ["studio_root root studio"])
+        for word in ("trust", "host", "replication"):
+            self.assertNotIn(word, hba_txt)
+
+    def test_new_container_never_uses_trust_or_listen_addresses(self):
+        self._set_docker_state(inspect=self._inspect_payload(running=True), exists=False)
+        res = self._run_install()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self._read_jsonl(self.docker_log)
+        run_call = next(c for c in calls if c[:1] == ["run"])
+        joined = " ".join(run_call)
+        self.assertNotIn("trust", joined)
+        self.assertIn("POSTGRES_HOST_AUTH_METHOD=reject", run_call)
+        self.assertIn("POSTGRES_INITDB_ARGS=--auth-host=reject", run_call)
+        self.assertIn("POSTGRES_PASSWORD", run_call)
+        self.assertFalse(any(a.startswith("POSTGRES_PASSWORD=") for a in run_call), run_call)
+        self.assertEqual(run_call[-3:], ["postgres", "-c", "listen_addresses="])
+        self.assertIn("--network", run_call)
+        self.assertIn("none", run_call)
+        self.assertIn("512m", run_call)
+        self.assertEqual(res.stdout, "")
+
+    def test_writes_exact_rules_mode_600_no_leftovers_and_checks_logins(self):
+        hba_p, ident_p = self._seed_old_pg_files()
+        self._set_docker_state(inspect=self._inspect_payload(running=True))
+        res = self._run_install()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(hba_p.read_bytes(), (_REPO / "deploy" / "pg" / "pg_hba.conf").read_bytes())
+        self.assertEqual(ident_p.read_bytes(), (_REPO / "deploy" / "pg" / "pg_ident.conf").read_bytes())
+        self.assertEqual(os.stat(hba_p).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(ident_p).st_mode & 0o777, 0o600)
+        leftovers = [p.name for p in (self.root / "pg").iterdir() if p.name.startswith((".pg_hba.conf.", ".pg_ident.conf."))]
+        self.assertEqual(leftovers, [])
+        calls = self._read_jsonl(self.docker_log)
+        reloads = [c for c in calls if c[:1] == ["exec"] and "pg_ctl" in c and "reload" in c]
+        self.assertEqual(len(reloads), 1, calls)
+        nobody_calls = [c for c in calls if c[:1] == ["exec"] and "nobody" in c and "psql" in c]
+        self.assertEqual(len(nobody_calls), 1, calls)
+
+    def test_second_run_changes_nothing(self):
+        hba_p, ident_p = self._seed_old_pg_files()
+        self._set_docker_state(inspect=self._inspect_payload(running=True))
+        r1 = self._run_install()
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        hba_stat1 = (os.stat(hba_p).st_ino, os.stat(hba_p).st_mtime_ns)
+        ident_stat1 = (os.stat(ident_p).st_ino, os.stat(ident_p).st_mtime_ns)
+        self.docker_log.unlink(missing_ok=True)
+        r2 = self._run_install()
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual((os.stat(hba_p).st_ino, os.stat(hba_p).st_mtime_ns), hba_stat1)
+        self.assertEqual((os.stat(ident_p).st_ino, os.stat(ident_p).st_mtime_ns), ident_stat1)
+        calls2 = self._read_jsonl(self.docker_log)
+        self.assertFalse(any(c[:1] == ["exec"] and "pg_ctl" in c and "reload" in c for c in calls2), calls2)
+        self.assertTrue(any(c[:1] == ["exec"] and any("pg_hba_file_rules" in a for a in c) for c in calls2), calls2)
+        self.assertTrue(any(c[:1] == ["exec"] and "nobody" in c and "psql" in c for c in calls2), calls2)
+
+    def test_rollback_restores_old_files_and_reloads(self):
+        orig_hba = "local all all trust\nhost all all all trust\n"
+        orig_ident = "# old ident\n"
+        cases = [
+            ("reload_fail", {"reload_fail": True}),
+            ("hba_error", {"hba_rules": [{"type": "local", "database": ["all"], "user_name": ["studio"], "address": None, "netmask": None, "auth_method": None, "options": None, "error": "invalid auth method"}]}),
+            ("hba_extra_rule", {"hba_rules": [*_GOOD_HBA_RULES, {"type": "local", "database": ["all"], "user_name": ["all"], "address": None, "netmask": None, "auth_method": "trust", "options": None, "error": None}]}),
+            ("ident_error", {"ident_mappings": [{"map_name": "studio_root", "sys_name": "root", "pg_username": "studio", "error": "syntax error"}]}),
+        ]
+        for label, extra in cases:
+            with self.subTest(label=label):
+                self.docker_log.unlink(missing_ok=True)
+                hba_p, ident_p = self._seed_old_pg_files(orig_hba, orig_ident, mode=0o640)
+                st = {
+                    "exists": True,
+                    "inspect": self._inspect_payload(running=True),
+                    "pg_ready": True,
+                    "pid_sequence": ["1"],
+                    **extra,
+                }
+                self.docker_state.write_text(json.dumps(st), encoding="utf-8")
+                res = self._run_install()
+                self.assertNotEqual(res.returncode, 0, label)
+                self.assertEqual(res.stderr.strip(), self.MSG_REVERTED, (label, res.stderr))
+                self.assertEqual(hba_p.read_text(encoding="utf-8"), orig_hba, label)
+                self.assertEqual(ident_p.read_text(encoding="utf-8"), orig_ident, label)
+                self.assertEqual(os.stat(hba_p).st_mode & 0o777, 0o640, label)
+                self.assertEqual(os.stat(ident_p).st_mode & 0o777, 0o640, label)
+                leftovers = [p.name for p in (self.root / "pg").iterdir() if p.name.startswith((".pg_hba.conf.", ".pg_ident.conf."))]
+                self.assertEqual(leftovers, [], label)
+                calls = self._read_jsonl(self.docker_log)
+                reloads = [c for c in calls if c[:1] == ["exec"] and "pg_ctl" in c and "reload" in c]
+                self.assertEqual(len(reloads), 2, (label, calls))
+
+    def test_refuses_when_disallowed_login_is_open(self):
+        cases = [
+            ("postgres", {"open_roles": ["postgres"]}),
+            ("studio_app", {"open_roles": ["studio_app"]}),
+            ("nobody_container", {"nobody_psql_rc": 0}),
+        ]
+        for label, extra in cases:
+            with self.subTest(label=label):
+                self._seed_old_pg_files()
+                st = {
+                    "exists": True,
+                    "inspect": self._inspect_payload(running=True),
+                    "pg_ready": True,
+                    "pid_sequence": ["1"],
+                    **extra,
+                }
+                self.docker_state.write_text(json.dumps(st), encoding="utf-8")
+                res = self._run_install()
+                self.assertNotEqual(res.returncode, 0, label)
+                self.assertEqual(res.stderr.strip(), self.MSG_OPEN, (label, res.stderr))
+
+    def test_fails_when_root_studio_login_fails(self):
+        self._seed_old_pg_files()
+        st = {
+            "exists": True,
+            "inspect": self._inspect_payload(running=True),
+            "pg_ready": True,
+            "pid_sequence": ["1"],
+            "root_studio_fail": True,
+        }
+        self.docker_state.write_text(json.dumps(st), encoding="utf-8")
+        res = self._run_install()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+
+    def test_install_only_uses_the_two_korean_lines_in_new_code(self):
+        txt = _DEPLOY_INSTALL.read_text(encoding="utf-8")
+        self.assertIn(self.MSG_REVERTED, txt)
+        self.assertIn(self.MSG_OPEN, txt)
+        step3b = txt.split("# 3b.", 1)[1].split("# 4.", 1)[0]
+        self.assertEqual(re.findall(r"[가-힣]+", step3b), [])
+        msg_block = txt.split("MSG_RULES_REVERTED=", 1)[1].split("# 1.", 1)[0]
+        self.assertIn(self.MSG_REVERTED, msg_block)
+        self.assertIn(self.MSG_OPEN, msg_block)
+        other = msg_block.replace(self.MSG_REVERTED, "").replace(self.MSG_OPEN, "")
+        self.assertEqual(re.findall(r"[가-힣]+", other), [])
 
 
 if __name__ == "__main__":

@@ -20,6 +20,9 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 명령을 찾을 수 없�
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 HEAD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify HEAD)"
+PG_SRC="$REPO_ROOT/deploy/pg"
+MSG_RULES_REVERTED="데이터베이스 로그인 규칙을 바꾸지 못해 이전 규칙으로 되돌렸습니다"
+MSG_LOGIN_OPEN="막혀야 할 데이터베이스 로그인이 열려 있습니다"
 
 # 1. Create /var/lib/studio and subdirectories (0700).
 #    Do not reset ownership/mode of existing pg/run so postgres:17 stays intact on re-run.
@@ -76,19 +79,23 @@ print("running" if running else "stopped")'
         docker start "$CONTAINER" >/dev/null
     fi
 else
-    docker run -d \
-        --name "$CONTAINER" \
-        --network none \
-        --memory 512m \
-        --shm-size 128m \
-        --cpus 1 \
-        --restart unless-stopped \
-        -e "POSTGRES_HOST_AUTH_METHOD=trust" \
-        -e "POSTGRES_USER=$PG_USER" \
-        -e "POSTGRES_DB=$PG_DB" \
-        -v "$ROOT/pg:/var/lib/postgresql/data" \
-        -v "$ROOT/run:/var/run/postgresql" \
-        "$IMAGE" >/dev/null
+    POSTGRES_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')" \
+        docker run -d \
+            --name "$CONTAINER" \
+            --network none \
+            --memory 512m \
+            --shm-size 128m \
+            --cpus 1 \
+            --restart unless-stopped \
+            -e "POSTGRES_HOST_AUTH_METHOD=reject" \
+            -e "POSTGRES_INITDB_ARGS=--auth-host=reject" \
+            -e POSTGRES_PASSWORD \
+            -e "POSTGRES_USER=$PG_USER" \
+            -e "POSTGRES_DB=$PG_DB" \
+            -v "$ROOT/pg:/var/lib/postgresql/data" \
+            -v "$ROOT/run:/var/run/postgresql" \
+            "$IMAGE" \
+            postgres -c listen_addresses= >/dev/null
 fi
 
 # 3. Wait until PostgreSQL answers over the Unix socket (at most 60 seconds).
@@ -103,6 +110,286 @@ for _ in $(seq 1 60); do
 done
 if [ "$ready" -ne 1 ]; then
     echo "PostgreSQL이 60초 안에 소켓으로 응답하지 않았습니다" >&2
+    exit 1
+fi
+
+# 3b. Enforce pg_hba.conf and pg_ident.conf, reload, verify rules, and test logins.
+pg_query() {
+    docker exec -u root "$CONTAINER" psql -X -q -t -A -w -v ON_ERROR_STOP=1 -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "$1"
+}
+pg_reload() {
+    docker exec -u postgres "$CONTAINER" pg_ctl -D /var/lib/postgresql/data reload >/dev/null
+}
+verify_pg_rules() {
+    local hba_json ident_json
+    hba_json="$(pg_query "SELECT COALESCE(json_agg(json_build_object('type', type, 'database', database, 'user_name', user_name, 'address', address, 'netmask', netmask, 'auth_method', auth_method, 'options', options, 'error', error) ORDER BY rule_number), '[]'::json) FROM pg_hba_file_rules;")" || return 1
+    ident_json="$(pg_query "SELECT COALESCE(json_agg(json_build_object('map_name', map_name, 'sys_name', sys_name, 'pg_username', pg_username, 'error', error) ORDER BY map_number), '[]'::json) FROM pg_ident_file_mappings;")" || return 1
+    python3 -c '
+import json, sys
+try:
+    hba = json.loads(sys.argv[1])
+    ident = json.loads(sys.argv[2])
+except Exception:
+    sys.exit(1)
+if not isinstance(hba, list) or not isinstance(ident, list):
+    sys.exit(1)
+if any(not isinstance(r, dict) or r.get("error") is not None for r in hba):
+    sys.exit(1)
+if any(not isinstance(r, dict) or r.get("error") is not None for r in ident):
+    sys.exit(1)
+want_hba = [
+    ("local", ["all"], ["studio"], None, None, "peer", ("map=studio_root",)),
+    ("local", ["studio"], ["studio_app"], None, None, "scram-sha-256", ()),
+]
+if len(hba) != len(want_hba):
+    sys.exit(1)
+for r, w in zip(hba, want_hba):
+    opts = tuple(r.get("options") or ())
+    got = (r.get("type"), r.get("database"), r.get("user_name"), r.get("address"), r.get("netmask"), r.get("auth_method"), opts)
+    if got != w:
+        sys.exit(1)
+if len(ident) != 1:
+    sys.exit(1)
+im = ident[0]
+if (im.get("map_name"), im.get("sys_name"), im.get("pg_username")) != ("studio_root", "root", "studio"):
+    sys.exit(1)
+' "$hba_json" "$ident_json"
+}
+
+PG_DIR="$ROOT/pg"
+SRC_HBA="$PG_SRC/pg_hba.conf"
+SRC_IDENT="$PG_SRC/pg_ident.conf"
+DST_HBA="$PG_DIR/pg_hba.conf"
+DST_IDENT="$PG_DIR/pg_ident.conf"
+if [ ! -f "$SRC_HBA" ] || [ ! -f "$SRC_IDENT" ]; then
+    echo "$MSG_RULES_REVERTED" >&2
+    exit 1
+fi
+PG_UID="$(stat -c '%u' "$PG_DIR")"
+PG_GID="$(stat -c '%g' "$PG_DIR")"
+need_pg_auth=1
+if [ -f "$DST_HBA" ] && [ -f "$DST_IDENT" ] \
+    && cmp -s "$SRC_HBA" "$DST_HBA" \
+    && cmp -s "$SRC_IDENT" "$DST_IDENT" \
+    && [ "$(stat -c '%a' "$DST_HBA")" = "600" ] \
+    && [ "$(stat -c '%a' "$DST_IDENT")" = "600" ] \
+    && [ "$(stat -c '%u:%g' "$DST_HBA")" = "${PG_UID}:${PG_GID}" ] \
+    && [ "$(stat -c '%u:%g' "$DST_IDENT")" = "${PG_UID}:${PG_GID}" ]; then
+    need_pg_auth=0
+fi
+
+if [ "$need_pg_auth" -eq 1 ]; then
+    NEW_HBA=""
+    NEW_IDENT=""
+    BAK_HBA=""
+    BAK_IDENT=""
+    HAD_HBA=0
+    HAD_IDENT=0
+    SWAPPED=0
+    pg_auth_cleanup() {
+        rm -f "${NEW_HBA:-}" "${NEW_IDENT:-}" "${BAK_HBA:-}" "${BAK_IDENT:-}"
+    }
+    rollback_pg_auth() {
+        trap - EXIT
+        if [ "$SWAPPED" -eq 1 ]; then
+            if [ "$HAD_HBA" -eq 1 ] && [ -n "$BAK_HBA" ] && [ -f "$BAK_HBA" ]; then
+                mv -f "$BAK_HBA" "$DST_HBA" || true
+            elif [ "$HAD_HBA" -eq 0 ]; then
+                rm -f "$DST_HBA" || true
+            fi
+            if [ "$HAD_IDENT" -eq 1 ] && [ -n "$BAK_IDENT" ] && [ -f "$BAK_IDENT" ]; then
+                mv -f "$BAK_IDENT" "$DST_IDENT" || true
+            elif [ "$HAD_IDENT" -eq 0 ]; then
+                rm -f "$DST_IDENT" || true
+            fi
+            pg_reload 2>/dev/null || true
+        fi
+        rm -f "${NEW_HBA:-}" "${NEW_IDENT:-}" "${BAK_HBA:-}" "${BAK_IDENT:-}"
+        echo "$MSG_RULES_REVERTED" >&2
+        exit 1
+    }
+    trap pg_auth_cleanup EXIT
+
+    if [ -f "$DST_HBA" ]; then
+        BAK_HBA="$(mktemp "$PG_DIR/.pg_hba.conf.bak.XXXXXX")"
+        if ! cp -p "$DST_HBA" "$BAK_HBA"; then
+            rollback_pg_auth
+        fi
+        HAD_HBA=1
+    fi
+    if [ -f "$DST_IDENT" ]; then
+        BAK_IDENT="$(mktemp "$PG_DIR/.pg_ident.conf.bak.XXXXXX")"
+        if ! cp -p "$DST_IDENT" "$BAK_IDENT"; then
+            rollback_pg_auth
+        fi
+        HAD_IDENT=1
+    fi
+
+    NEW_HBA="$(mktemp "$PG_DIR/.pg_hba.conf.new.XXXXXX")"
+    NEW_IDENT="$(mktemp "$PG_DIR/.pg_ident.conf.new.XXXXXX")"
+    if ! (
+        cp "$SRC_HBA" "$NEW_HBA" &&
+        chown "${PG_UID}:${PG_GID}" "$NEW_HBA" &&
+        chmod 0600 "$NEW_HBA" &&
+        cp "$SRC_IDENT" "$NEW_IDENT" &&
+        chown "${PG_UID}:${PG_GID}" "$NEW_IDENT" &&
+        chmod 0600 "$NEW_IDENT"
+    ); then
+        rollback_pg_auth
+    fi
+
+    before_load="$(pg_query "SELECT pg_conf_load_time()::text;" 2>/dev/null || true)"
+    # Move pg_ident.conf first so map=studio_root exists before pg_hba.conf refers to it.
+    SWAPPED=1
+    if ! (mv -f "$NEW_IDENT" "$DST_IDENT" && mv -f "$NEW_HBA" "$DST_HBA"); then
+        rollback_pg_auth
+    fi
+    if ! pg_reload 2>/dev/null; then
+        rollback_pg_auth
+    fi
+    if [ -n "$before_load" ]; then
+        for _ in $(seq 1 50); do
+            after_load="$(pg_query "SELECT pg_conf_load_time()::text;" 2>/dev/null || true)"
+            if [ -n "$after_load" ] && [ "$after_load" != "$before_load" ]; then
+                break
+            fi
+            sleep 0.1
+        done
+    fi
+    if ! verify_pg_rules; then
+        rollback_pg_auth
+    fi
+    trap - EXIT
+    rm -f "${BAK_HBA:-}" "${BAK_IDENT:-}"
+else
+    if ! verify_pg_rules; then
+        echo "$MSG_RULES_REVERTED" >&2
+        exit 1
+    fi
+fi
+
+# Verify three refused logins and one allowed login from the host.
+set +e
+LOGIN_REFUSED_OUT="$(PYTHONPATH="$REPO_ROOT" python3 - "$ROOT/run" "$PG_USER" "$PG_DB" <<'PY'
+import os, pwd, sys
+from studio.db import PGConn, PGError
+
+run_dir, pg_user, pg_db = sys.argv[1], sys.argv[2], sys.argv[3]
+AUTH_REFUSED = {"28000", "28P01"}
+
+def try_connect(role):
+    dsn = f"postgres://{role}@/{pg_db}?host={run_dir}"
+    try:
+        with PGConn(dsn) as conn:
+            row = conn.one("SELECT 1")
+        return ("OK", "") if row == (1,) else ("ERR", f"unexpected row: {row!r}")
+    except PGError as exc:
+        if exc.code in AUTH_REFUSED:
+            return "REFUSED", exc.code
+        return "ERR", f"{exc.code}: {exc.message}"
+    except PermissionError as exc:
+        return "ACCESS", str(exc)
+    except Exception as exc:
+        return "ERR", f"{type(exc).__name__}: {exc}"
+
+def try_as_nobody(role):
+    pw = pwd.getpwnam("nobody")
+    r_fd, w_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r_fd)
+        try:
+            os.setgroups([])
+            os.setgid(pw.pw_gid)
+            os.setuid(pw.pw_uid)
+            status, detail = try_connect(role)
+        except PermissionError as exc:
+            status, detail = "ACCESS", str(exc)
+        except Exception as exc:
+            status, detail = "ERR", f"{type(exc).__name__}: {exc}"
+        os.write(w_fd, f"{status}\t{detail}".encode("utf-8", "replace"))
+        os.close(w_fd)
+        os._exit(0)
+    os.close(w_fd)
+    chunks = []
+    while True:
+        chunk = os.read(r_fd, 4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    os.close(r_fd)
+    os.waitpid(pid, 0)
+    raw = b"".join(chunks).decode("utf-8", "replace")
+    if "\t" not in raw:
+        return "ERR", raw
+    return raw.split("\t", 1)
+
+need_container_nobody = False
+st, det = try_as_nobody(pg_user)
+if st == "OK":
+    print("OPEN:nobody")
+    sys.exit(10)
+if st == "ACCESS":
+    need_container_nobody = True
+elif st != "REFUSED":
+    print(f"ERR:nobody:{det}")
+    sys.exit(2)
+for bad_role in ("postgres", "studio_app"):
+    st, det = try_connect(bad_role)
+    if st == "OK":
+        print(f"OPEN:{bad_role}")
+        sys.exit(10)
+    if st != "REFUSED":
+        print(f"ERR:{bad_role}:{det}")
+        sys.exit(2)
+if need_container_nobody:
+    print("CHECK_CONTAINER_NOBODY")
+sys.exit(0)
+PY
+)"
+login_rc=$?
+set -e
+if [ "$login_rc" -eq 10 ]; then
+    echo "$MSG_LOGIN_OPEN" >&2
+    exit 1
+elif [ "$login_rc" -ne 0 ]; then
+    echo "$LOGIN_REFUSED_OUT" >&2
+    exit 1
+fi
+if [ "$LOGIN_REFUSED_OUT" = "CHECK_CONTAINER_NOBODY" ]; then
+    set +e
+    docker exec --user nobody "$CONTAINER" psql -X -q -w -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "SELECT 1" >/dev/null 2>&1
+    nobody_rc=$?
+    set -e
+    if [ "$nobody_rc" -eq 0 ]; then
+        echo "$MSG_LOGIN_OPEN" >&2
+        exit 1
+    elif [ "$nobody_rc" -ne 2 ]; then
+        exit 1
+    fi
+fi
+set +e
+LOGIN_ALLOWED_OUT="$(PYTHONPATH="$REPO_ROOT" python3 - "$ROOT/run" "$PG_USER" "$PG_DB" <<'PY'
+import sys
+from studio.db import PGConn, PGError
+
+run_dir, pg_user, pg_db = sys.argv[1], sys.argv[2], sys.argv[3]
+dsn = f"postgres://{pg_user}@/{pg_db}?host={run_dir}"
+try:
+    with PGConn(dsn) as conn:
+        row = conn.one("SELECT 1")
+    if row != (1,):
+        print(f"ERR:root:{pg_user}:unexpected:{row!r}")
+        sys.exit(3)
+except Exception as exc:
+    print(f"ERR:root:{pg_user}:{type(exc).__name__}:{exc}")
+    sys.exit(3)
+PY
+)"
+allowed_rc=$?
+set -e
+if [ "$allowed_rc" -ne 0 ]; then
+    echo "$LOGIN_ALLOWED_OUT" >&2
     exit 1
 fi
 
