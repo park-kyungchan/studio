@@ -1049,6 +1049,8 @@ class _FakePGServer:
     def __init__(self, sock_path: Path, state_path: Path):
         self.sock_path = sock_path
         self.state_path = state_path
+        # Whoever runs the test stands for root of the host.
+        self._root_uid = os.getuid()
         self.sock_path.parent.mkdir(parents=True, exist_ok=True)
         self.sock_path.unlink(missing_ok=True)
         import socket as _socket
@@ -1154,10 +1156,10 @@ class _FakePGServer:
                     self._send_err(conn, "28000", 'no pg_hba.conf entry for host "[local]", user "postgres"')
                     return
             elif user == "studio":
-                if uid != 0 and "nobody" not in open_roles:
+                if uid != self._root_uid and "nobody" not in open_roles:
                     self._send_err(conn, "28000", 'Peer authentication failed for user "studio"')
                     return
-                if uid == 0 and st.get("root_studio_fail"):
+                if uid == self._root_uid and st.get("root_studio_fail"):
                     self._send_err(conn, "28000", 'Peer authentication failed for user "studio"')
                     return
                 conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
