@@ -144,17 +144,25 @@ def _inspect_exif(path: Path, ext: str) -> tuple[str | None, str]:
     with path.open("rb") as f: data = f.read(131072)
     if ext not in (".jpg", ".jpeg") or not data.startswith(b"\xff\xd8"): return None, "unchecked"
     taken, place, pos, done_scan = None, "absent", 2, False
+    ifd_ok = lambda tf, e, off: 8 <= off <= len(tf) - 2 and off + 2 + struct.unpack(e + "H", tf[off:off + 2])[0] * 12 <= len(tf)
     ifd = lambda tf, e, off: [struct.unpack(e + "HHII", tf[off + 2 + i * 12:off + 14 + i * 12]) for i in range(struct.unpack(e + "H", tf[off:off + 2])[0] if 0 <= off <= len(tf) - 2 else 0) if off + 14 + i * 12 <= len(tf)]
     while pos + 4 <= len(data) and data[pos] == 0xFF:
         if (mk := data[pos + 1]) in (0xD9, 0xDA): done_scan = True; break
         if (sl := struct.unpack(">H", data[pos + 2:pos + 4])[0]) < 2: break
         if mk == 0xE1 and (seg := data[pos + 4:pos + 2 + sl]).startswith(b"Exif\x00\x00") and len(tf := seg[6:]) >= 8 and tf[:2] in (b"II", b"MM"):
             e = "<" if tf[:2] == b"II" else ">"; off = struct.unpack(e + "I", tf[4:8])[0]
-            if 8 <= off <= len(tf) - 2 and off + 2 + struct.unpack(e + "H", tf[off:off + 2])[0] * 12 <= len(tf):
-                done_scan = True; es = ifd(tf, e, off); exo = next((v for t, _, _, v in es if t == 0x8769), None)
+            if struct.unpack(e + "H", tf[2:4])[0] == 42 and ifd_ok(tf, e, off):
+                es = ifd(tf, e, off); exo_es = [ent for ent in es if ent[0] == 0x8769]; sub_ok = (pos + 2 + sl <= len(data)); sub: list = []
                 if any(t == 0x8825 for t, *_ in es): place = "present"
-                for t, typ, num, val in es + (ifd(tf, e, exo) if exo is not None else []):
-                    if t == 0x9003 and typ == 2 and val + num <= len(tf): taken = safe_text(tf[val:val + num].rstrip(b"\x00").decode("ascii", "ignore"))
+                for _, typ, num, val in exo_es:
+                    if typ in (4, 13) and num == 1 and ifd_ok(tf, e, val): sub.extend(ifd(tf, e, val))
+                    else: sub_ok = False
+                if any(t == 0x8825 for t, *_ in sub): place = "present"
+                for t, typ, num, val in es + sub:
+                    if t == 0x9003 and typ == 2:
+                        if val + num <= len(tf): taken = safe_text(tf[val:val + num].rstrip(b"\x00").decode("ascii", "ignore"))
+                        elif num > 4: sub_ok = False
+                done_scan = sub_ok
             break
         pos += 2 + sl
     return taken, (place if (done_scan or place == "present") else "unchecked")
@@ -184,12 +192,14 @@ def _defined_numfmt_ids(path: Path) -> set[int]:
     return out
 def _collect_lines(text: str, mt: int) -> tuple[str, int, bool]:
     out_lines, chs, trunc, last_line = [], 0, False, 0
-    for lno, ln in enumerate(text.splitlines(), 1):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines and lines[-1] == "": lines.pop()
+    for lno, ln in enumerate(lines, 1):
         add_ch = len(ln) + (1 if out_lines else 0)
         if chs + add_ch > mt: trunc = True; break
         out_lines.append(ln); chs += add_ch; last_line = lno
     return "\n".join(out_lines), last_line, trunc
-_THOUSANDS_L, _THOUSANDS_R = re.compile(r"(?<!\d)\d{1,3}$"), re.compile(r"\d{3}")
+_THOUSANDS_L, _THOUSANDS_R = re.compile(r"(?<!\d)\d{1,3}$"), re.compile(r"\d{3}(?:\s*원)?(?:\s*\))?\s*")
 def _csv_rows_quoted(text: str, sep: str = ","):
     i, n, row = 0, len(text), []
     while i < n:
@@ -221,7 +231,7 @@ def _detect_csv_sep(text: str) -> str | None:
     for row in _csv_rows_quoted(text, ","):
         if not any(v.strip() for v, _ in row): continue
         # A first record without an amount (a header, "학년,점수") proves the comma; "김가나 185,000" does not.
-        amount = any(not q1 and _THOUSANDS_L.search(v1) and _THOUSANDS_R.fullmatch(v2) for (v1, q1), (v2, _) in zip(row, row[1:]))
+        amount = any(not q1 and not q2 and _THOUSANDS_L.search(v1) and _THOUSANDS_R.fullmatch(v2) for (v1, q1), (v2, q2) in zip(row, row[1:]))
         return None if amount else ","
     return None
 def _child_parse(path: Path, ext: str, stem: str, fp, sep: str | None = None):
