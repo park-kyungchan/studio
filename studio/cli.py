@@ -35,25 +35,39 @@ def _error_ko(exc: Exception, imp_id: str = "", label: str = "") -> str:
     if isinstance(exc, OSError): return clean(f"파일 처리 오류: {exc.strerror or (str(exc).splitlines()[0] if str(exc) else '')}")
     msg = clean(str(exc).splitlines()[0] if str(exc) else type(exc).__name__)
     return msg if any("가" <= ch <= "힣" for ch in msg) else ("폴더 크기가 남은 디스크의 절반을 넘습니다" if "exceeds half of free disk" in msg else f"잘못된 값입니다: {msg}")
-def _vacuum_raw(conn) -> list[str]:
+_is_conn_err = lambda exc: isinstance(exc, OSError) or (isinstance(exc, PGError) and exc.code[:2] in ("08", "57"))
+def _vacuum_raw(conn, stop=None) -> list[str]:
+    if stop and stop(): return [f"raw.{t}" for t in _RAW_TABLES]
     try: conn.execute("SET lock_timeout = '3s'")
     except (PGError, OSError): return [f"raw.{t}" for t in _RAW_TABLES]
     skipped: list[str] = []
-    for t in _RAW_TABLES:
+    for i, t in enumerate(_RAW_TABLES):
+        if stop and stop():
+            skipped.extend(f"raw.{x}" for x in _RAW_TABLES[i:])
+            break
         try:
             conn.execute(f"VACUUM raw.{t}")
             if any((n.get("V") or n.get("S") or "").upper() == "WARNING" for n in getattr(conn, "notices", ())):
                 skipped.append(f"raw.{t}")
-        except (PGError, OSError): skipped.append(f"raw.{t}")
+        except (PGError, OSError) as exc:
+            if _is_conn_err(exc):
+                skipped.extend(f"raw.{x}" for x in _RAW_TABLES[i:])
+                break
+            skipped.append(f"raw.{t}")
     return skipped
-class _DestroyInterrupted(BaseException): pass
 def _orphan_state(conn, sha: str) -> str:
+    role_set = False
     try:
         conn.execute("SET ROLE studio_look_reader")
+        role_set = True
         row = conn.one("SELECT raw.orphan_blobs($1::jsonb)", [[sha]])
+        role_set = False
         conn.execute("RESET ROLE")
-    except Exception:
-        with suppress(Exception): conn.execute("RESET ROLE")
+    except Exception as exc:
+        if role_set and not _is_conn_err(exc):
+            try: conn.execute("RESET ROLE")
+            except Exception as r_exc:
+                if _is_conn_err(r_exc): raise r_exc
         raise
     if not row or not isinstance(row[0], list): return "lost"
     return "orphan" if sha in row[0] else "referenced"
@@ -191,12 +205,11 @@ def cmd_look(a) -> int:
 def cmd_destroy(a) -> int:
     fdir, removed, missing, left = Path(_env("STUDIO_FILES")), [], [], []
     interrupted: int | None = None
-    in_db_call = False
+    conn_broken = False
     prev_sigs: list[tuple[int, object]] = []
     def _on_sig(_s, _f, code):
         nonlocal interrupted
         if interrupted is None: interrupted = code
-        if in_db_call: raise _DestroyInterrupted()
     try:
         with connect(_env("DATABASE_URL")) as conn:
             conn.execute(f"SELECT pg_advisory_lock({_LOCK})")
@@ -219,16 +232,16 @@ def cmd_destroy(a) -> int:
                     if not exists:
                         missing.append(sha); continue
                     try:
-                        in_db_call = True
                         state = _orphan_state(conn, sha)
-                    except (_DestroyInterrupted, PGError, OSError):
+                    except (PGError, OSError) as exc:
+                        if _is_conn_err(exc): conn_broken = True
                         left.extend(unrefs[idx:]); break
-                    finally:
-                        in_db_call = False
                     if state == "lost":
                         left.extend(unrefs[idx:]); break
                     if state == "referenced":
                         continue
+                    if interrupted is not None:
+                        left.extend(unrefs[idx:]); break
                     try:
                         p.unlink(); removed.append(sha)
                         with suppress(OSError): p.parent.rmdir()
@@ -236,18 +249,18 @@ def cmd_destroy(a) -> int:
                         missing.append(sha)
                     except OSError:
                         left.append(sha)
+            except (PGError, OSError) as exc:
+                if _is_conn_err(exc): conn_broken = True
+                raise
             finally:
-                with suppress(Exception): conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
-            if interrupted is not None:
+                if not conn_broken:
+                    try: conn.execute(f"SELECT pg_advisory_unlock({_LOCK})")
+                    except Exception as exc:
+                        if _is_conn_err(exc): conn_broken = True
+            if interrupted is not None or conn_broken:
                 not_vac = [f"raw.{t}" for t in _RAW_TABLES]
             else:
-                try:
-                    in_db_call = True
-                    not_vac = _vacuum_raw(conn)
-                except _DestroyInterrupted:
-                    not_vac = [f"raw.{t}" for t in _RAW_TABLES]
-                finally:
-                    in_db_call = False
+                not_vac = _vacuum_raw(conn, lambda: interrupted is not None)
         if not_vac: print(f"지운 값의 흔적이 표에 남아 있을 수 있습니다. 잠시 뒤 다시 VACUUM을 실행하세요: {', '.join(not_vac)}", file=sys.stderr)
         if missing: print(f"지우려던 원본 파일 {len(missing)}개를 찾지 못했습니다: {', '.join(missing[:5])}" + (f" 외 {len(missing) - 5}개" if len(missing) > 5 else ""), file=sys.stderr)
         if interrupted is not None: print(f"삭제가 중간에 끊겼습니다. 표의 자료는 지웠지만 원본 파일 {len(left)}개가 남았습니다. studio orphans로 확인한 뒤 지워 주세요.", file=sys.stderr)
