@@ -56,6 +56,7 @@ class DeleteAndInterruptedImportBreakTests(unittest.TestCase):
                 if sql.startswith("VACUUM "):
                     vacuums.append(sql)
             def one(self, sql, params=None):
+                if "raw.orphan_blobs" in sql: return (list(params[0]),)
                 return ({"import_id": params[0], "unreferenced_sha256s": ordered},)
 
         real_unlink = Path.unlink
@@ -103,6 +104,7 @@ class DeleteAndInterruptedImportBreakTests(unittest.TestCase):
                 if sql.startswith("VACUUM "):
                     vacuums.append(sql)
             def one(self, sql, params=None):
+                if "raw.orphan_blobs" in sql: return (list(params[0]),)
                 return ({"import_id": params[0], "unreferenced_sha256s": ordered},)
 
         real_unlink = Path.unlink
@@ -226,6 +228,7 @@ class DeleteAndInterruptedImportBreakTests(unittest.TestCase):
                 if sql == "SET lock_timeout = '3s'":
                     raise dbmod.PGError("08006", "unexpected EOF")
             def one(self, sql, params=None):
+                if "raw.orphan_blobs" in sql: return (list(params[0]),)
                 return ({"import_id": params[0], "unreferenced_sha256s": [sha]},)
 
         out, err = io.StringIO(), io.StringIO()
@@ -264,6 +267,8 @@ class DeleteAndInterruptedImportBreakTests(unittest.TestCase):
                     return (imp1,)
                 if "raw.add_file(" in sql:
                     raise dbmod.PGError("53100", "could not extend file: No space left on device")
+                if "pg_try_advisory_xact_lock" in sql: return (True,)
+                if "raw.orphan_blobs" in sql: return (list(params[0]),)
                 return (0, 0)
 
         @contextmanager
