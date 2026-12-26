@@ -166,18 +166,20 @@ def check_role(role):
     dsn = f"postgres://{role}@/studio?host={run_dir}"
     try:
         with PGConn(dsn) as conn:
-            return "OK", conn.one("SELECT 1")
+            return "OK", conn.one("SELECT 1"), ""
     except PGError as e:
-        return "PGERR", e.code
+        return "PGERR", e.code, e.message
     except PermissionError:
-        return "ACCESS", ""
+        return "ACCESS", "", ""
 
-for bad in ("postgres", "studio_app"):
-    st, det = check_role(bad)
-    assert st == "PGERR" and det in ("28000", "28P01"), (label, bad, st, det)
+st, code, msg = check_role("postgres")
+assert st == "PGERR" and code == "28000" and msg.startswith("no pg_hba.conf entry"), (label, "postgres", st, code, msg)
 
-st, det = check_role("studio")
-assert st == "OK" and det == (1,), (label, "studio", st, det)
+st, code, msg = check_role("studio_app")
+assert st == "PGERR" and code == "28P01", (label, "studio_app", st, code, msg)
+
+st, det, msg = check_role("studio")
+assert st == "OK" and det == (1,), (label, "studio", st, det, msg)
 PY
     if docker exec --user nobody "$container" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null 2>&1; then
         echo "FAIL [$label]: nobody login inside container succeeded" >&2
@@ -259,9 +261,9 @@ done
 [ "$ready" -eq 1 ] || { echo "FAIL [trust-setup]: postgres not ready" >&2; exit 1; }
 
 grep -q 'trust' "$ROOT_OLD/pg/pg_hba.conf" || { echo "FAIL [trust-setup]: expected trust in initial pg_hba.conf" >&2; exit 1; }
-docker exec -u root "$C_OLD" psql -X -q -w -h /var/run/postgresql -U postgres -d studio -c "SELECT 1" >/dev/null \
-    && echo "Confirmed initial trust DB lets root log in as postgres" \
-    || { echo "FAIL [trust-setup]: expected postgres login under trust" >&2; exit 1; }
+docker exec --user nobody "$C_OLD" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null \
+    && echo "Confirmed initial trust DB lets nobody log in as studio" \
+    || { echo "FAIL [trust-setup]: expected studio login by nobody under trust" >&2; exit 1; }
 OLD_ID="$(docker inspect --format '{{.Id}}' "$C_OLD")"
 
 # Case 2a: Rollback on invalid pg_hba.conf restores exact earlier trust rules and reloads.
@@ -282,7 +284,7 @@ set -e
 echo "$bad_err" | grep -Fq "$MSG_RULES_REVERTED" || { echo "FAIL [rollback-invalid]: missing Korean line: $bad_err" >&2; exit 1; }
 cmp -s "$TMP/orig_trust_hba" "$ROOT_OLD/pg/pg_hba.conf" || { echo "FAIL [rollback-invalid]: pg_hba.conf not restored" >&2; exit 1; }
 cmp -s "$TMP/orig_trust_ident" "$ROOT_OLD/pg/pg_ident.conf" || { echo "FAIL [rollback-invalid]: pg_ident.conf not restored" >&2; exit 1; }
-docker exec -u root "$C_OLD" psql -X -q -w -h /var/run/postgresql -U postgres -d studio -c "SELECT 1" >/dev/null \
+docker exec --user nobody "$C_OLD" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null \
     || { echo "FAIL [rollback-invalid]: original rules not reloaded" >&2; exit 1; }
 
 # Case 2b: Rollback on extra valid rule (not exactly the two rules).
@@ -302,7 +304,7 @@ set -e
 echo "$extra_err" | grep -Fq "$MSG_RULES_REVERTED" || { echo "FAIL [rollback-extra]: missing Korean line: $extra_err" >&2; exit 1; }
 cmp -s "$TMP/orig_trust_hba" "$ROOT_OLD/pg/pg_hba.conf" || { echo "FAIL [rollback-extra]: pg_hba.conf not restored" >&2; exit 1; }
 cmp -s "$TMP/orig_trust_ident" "$ROOT_OLD/pg/pg_ident.conf" || { echo "FAIL [rollback-extra]: pg_ident.conf not restored" >&2; exit 1; }
-docker exec -u root "$C_OLD" psql -X -q -w -h /var/run/postgresql -U postgres -d studio -c "SELECT 1" >/dev/null \
+docker exec --user nobody "$C_OLD" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null \
     || { echo "FAIL [rollback-extra]: original rules not reloaded" >&2; exit 1; }
 
 # Case 2c: Lock down existing trust database without recreating container.

@@ -1114,12 +1114,16 @@ class _FakePGServer:
             user = params.get("user", "")
             st = json.loads(self.state_path.read_text(encoding="utf-8")) if self.state_path.exists() else {}
             open_roles = set(st.get("open_roles") or [])
+            missing_roles = set(st.get("missing_roles") or [])
             creds = conn.getsockopt(self._socket.SOL_SOCKET, self._socket.SO_PEERCRED, struct.calcsize("3i"))
             _pid, uid, _gid = struct.unpack("3i", creds)
 
             if user == "studio_app":
                 if user in open_roles:
                     conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
+                    if user in missing_roles:
+                        self._send_err(conn, "28000", f'role "{user}" does not exist')
+                        return
                 else:
                     conn.sendall(self._pkt(b"R", struct.pack("!I", 10) + b"SCRAM-SHA-256\x00\x00"))
                     pt = self._recv_exact(conn, 1)
@@ -1143,6 +1147,9 @@ class _FakePGServer:
             elif user == "postgres":
                 if user in open_roles:
                     conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
+                    if user in missing_roles:
+                        self._send_err(conn, "28000", f'role "{user}" does not exist')
+                        return
                 else:
                     self._send_err(conn, "28000", 'no pg_hba.conf entry for host "[local]", user "postgres"')
                     return
@@ -1599,6 +1606,36 @@ sys.exit(0)
                 res = self._run_install()
                 self.assertNotEqual(res.returncode, 0, label)
                 self.assertEqual(res.stderr.strip(), self.MSG_OPEN, (label, res.stderr))
+
+    def test_refuses_when_postgres_role_missing_under_trust(self):
+        self._seed_old_pg_files()
+        st = {
+            "exists": True,
+            "inspect": self._inspect_payload(running=True),
+            "pg_ready": True,
+            "pid_sequence": ["1"],
+            "open_roles": ["postgres"],
+            "missing_roles": ["postgres"],
+        }
+        self.docker_state.write_text(json.dumps(st), encoding="utf-8")
+        res = self._run_install()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(res.stderr.strip(), self.MSG_OPEN, res.stderr)
+
+    def test_refuses_when_studio_app_role_missing_under_trust(self):
+        self._seed_old_pg_files()
+        st = {
+            "exists": True,
+            "inspect": self._inspect_payload(running=True),
+            "pg_ready": True,
+            "pid_sequence": ["1"],
+            "open_roles": ["studio_app"],
+            "missing_roles": ["studio_app"],
+        }
+        self.docker_state.write_text(json.dumps(st), encoding="utf-8")
+        res = self._run_install()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(res.stderr.strip(), self.MSG_OPEN, res.stderr)
 
     def test_fails_when_root_studio_login_fails(self):
         self._seed_old_pg_files()
