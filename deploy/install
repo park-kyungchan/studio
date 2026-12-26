@@ -8,6 +8,7 @@ OPT="/opt/studio"
 BIN="/usr/local/bin/studio"
 PG_USER="studio"
 PG_DB="studio"
+LOCK_FILE="/run/studio-install.lock"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "root 권한으로 실행해야 합니다" >&2
@@ -17,12 +18,24 @@ fi
 command -v docker >/dev/null 2>&1 || { echo "docker 명령을 찾을 수 없습니다" >&2; exit 1; }
 command -v git >/dev/null 2>&1 || { echo "git 명령을 찾을 수 없습니다" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 명령을 찾을 수 없습니다" >&2; exit 1; }
+command -v flock >/dev/null 2>&1 || { echo "flock 명령을 찾을 수 없습니다" >&2; exit 1; }
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 HEAD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify HEAD)"
 PG_SRC="$REPO_ROOT/deploy/pg"
 MSG_RULES_REVERTED="데이터베이스 로그인 규칙을 바꾸지 못해 이전 규칙으로 되돌렸습니다"
+MSG_RULES_REVERT_FAILED="이전 데이터베이스 로그인 규칙으로 되돌리지 못했습니다"
+MSG_RULES_UNCHANGED="데이터베이스 로그인 규칙을 확인하지 못했으며 아무것도 바꾸지 않았습니다"
 MSG_LOGIN_OPEN="막혀야 할 데이터베이스 로그인이 열려 있습니다"
+MSG_ALREADY_RUNNING="다른 설치 작업이 이미 진행 중입니다"
+MSG_NOBODY_UNPROVEN="nobody 계정의 로그인 거부를 규칙으로 확인하지 못했습니다"
+MSG_ROOT_LOGIN_FAILED="관리자(root) 계정으로 데이터베이스에 들어가지 못했습니다"
+
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    echo "$MSG_ALREADY_RUNNING" >&2
+    exit 1
+fi
 
 # 1. Create /var/lib/studio and subdirectories (0700).
 #    Do not reset ownership/mode of existing pg/run so postgres:17 stays intact on re-run.
@@ -118,7 +131,7 @@ pg_query() {
     docker exec -u root "$CONTAINER" psql -X -q -t -A -w -v ON_ERROR_STOP=1 -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "$1"
 }
 pg_reload() {
-    docker exec -u postgres "$CONTAINER" pg_ctl -D /var/lib/postgresql/data reload >/dev/null
+    docker exec -u postgres "$CONTAINER" pg_ctl -D /var/lib/postgresql/data reload >/dev/null 2>&1
 }
 verify_pg_rules() {
     local hba_json ident_json
@@ -162,7 +175,7 @@ SRC_IDENT="$PG_SRC/pg_ident.conf"
 DST_HBA="$PG_DIR/pg_hba.conf"
 DST_IDENT="$PG_DIR/pg_ident.conf"
 if [ ! -f "$SRC_HBA" ] || [ ! -f "$SRC_IDENT" ]; then
-    echo "$MSG_RULES_REVERTED" >&2
+    echo "$MSG_RULES_UNCHANGED" >&2
     exit 1
 fi
 PG_UID="$(stat -c '%u' "$PG_DIR")"
@@ -178,49 +191,144 @@ if [ -f "$DST_HBA" ] && [ -f "$DST_IDENT" ] \
     need_pg_auth=0
 fi
 
-if [ "$need_pg_auth" -eq 1 ]; then
-    NEW_HBA=""
-    NEW_IDENT=""
-    BAK_HBA=""
-    BAK_IDENT=""
-    HAD_HBA=0
-    HAD_IDENT=0
-    SWAPPED=0
-    pg_auth_cleanup() {
-        rm -f "${NEW_HBA:-}" "${NEW_IDENT:-}" "${BAK_HBA:-}" "${BAK_IDENT:-}"
-    }
-    rollback_pg_auth() {
-        trap - EXIT
-        if [ "$SWAPPED" -eq 1 ]; then
-            if [ "$HAD_HBA" -eq 1 ] && [ -n "$BAK_HBA" ] && [ -f "$BAK_HBA" ]; then
-                mv -f "$BAK_HBA" "$DST_HBA" || true
-            elif [ "$HAD_HBA" -eq 0 ]; then
-                rm -f "$DST_HBA" || true
-            fi
-            if [ "$HAD_IDENT" -eq 1 ] && [ -n "$BAK_IDENT" ] && [ -f "$BAK_IDENT" ]; then
-                mv -f "$BAK_IDENT" "$DST_IDENT" || true
-            elif [ "$HAD_IDENT" -eq 0 ]; then
-                rm -f "$DST_IDENT" || true
-            fi
-            pg_reload 2>/dev/null || true
+NEW_HBA=""
+NEW_IDENT=""
+BAK_HBA=""
+BAK_IDENT=""
+HAD_HBA=0
+HAD_IDENT=0
+SWAPPED=0
+
+wait_pg_reload() {
+    local before_load="$1"
+    local after_load=""
+    if [ -z "$before_load" ]; then
+        return 0
+    fi
+    for _ in $(seq 1 50); do
+        after_load="$(pg_query "SELECT pg_conf_load_time()::text;" 2>/dev/null || true)"
+        if [ -n "$after_load" ] && [ "$after_load" != "$before_load" ]; then
+            return 0
         fi
+        sleep 0.1
+    done
+    return 1
+}
+
+restore_one() {
+    local bak="$1" dst="$2"
+    local tmp_rb=""
+    tmp_rb="$(mktemp "$PG_DIR/.restore.XXXXXX")" || return 1
+    if cp -pf "$bak" "$tmp_rb" && mv -f "$tmp_rb" "$dst"; then
+        return 0
+    fi
+    rm -f "$tmp_rb"
+    return 1
+}
+
+pg_auth_cleanup() {
+    rm -f "${NEW_HBA:-}" "${NEW_IDENT:-}" "${BAK_HBA:-}" "${BAK_IDENT:-}"
+}
+
+rollback_pg_auth() {
+    local exit_code="${1:-1}"
+    trap - EXIT INT TERM HUP
+    set +e
+    if [ -e /dev/fd/8 ]; then
+        exec 2>&8
+    fi
+    if [ "$SWAPPED" -eq 1 ]; then
+        local restore_ok=1
+        local reload_ok=1
+        if [ "$HAD_IDENT" -eq 1 ]; then
+            if [ -z "$BAK_IDENT" ] || [ ! -f "$BAK_IDENT" ] || ! restore_one "$BAK_IDENT" "$DST_IDENT"; then
+                restore_ok=0
+            fi
+        else
+            rm -f "$DST_IDENT" || restore_ok=0
+        fi
+        if [ "$HAD_HBA" -eq 1 ]; then
+            if [ -z "$BAK_HBA" ] || [ ! -f "$BAK_HBA" ] || ! restore_one "$BAK_HBA" "$DST_HBA"; then
+                restore_ok=0
+            fi
+        else
+            rm -f "$DST_HBA" || restore_ok=0
+        fi
+        if [ "$restore_ok" -eq 1 ]; then
+            local rb_before_load=""
+            rb_before_load="$(pg_query "SELECT pg_conf_load_time()::text;" 2>/dev/null || true)"
+            if ! pg_reload; then
+                reload_ok=0
+            elif ! wait_pg_reload "$rb_before_load"; then
+                reload_ok=0
+            fi
+        else
+            reload_ok=0
+        fi
+        rm -f "${NEW_HBA:-}" "${NEW_IDENT:-}"
+        if [ "$restore_ok" -eq 1 ] && [ "$reload_ok" -eq 1 ]; then
+            rm -f "${BAK_HBA:-}" "${BAK_IDENT:-}"
+            echo "$MSG_RULES_REVERTED" >&2
+        else
+            local restore_cmd=""
+            if [ "$HAD_IDENT" -eq 1 ] && [ -n "$BAK_IDENT" ]; then
+                restore_cmd="cp -pf \"$BAK_IDENT\" \"$DST_IDENT\""
+            else
+                restore_cmd="rm -f \"$DST_IDENT\""
+            fi
+            if [ "$HAD_HBA" -eq 1 ] && [ -n "$BAK_HBA" ]; then
+                restore_cmd="${restore_cmd} && cp -pf \"$BAK_HBA\" \"$DST_HBA\""
+            else
+                restore_cmd="${restore_cmd} && rm -f \"$DST_HBA\""
+            fi
+            echo "$MSG_RULES_REVERT_FAILED" >&2
+            if [ "$HAD_HBA" -eq 1 ] && [ -n "$BAK_HBA" ]; then
+                echo "백업 파일(pg_hba.conf): $BAK_HBA" >&2
+            fi
+            if [ "$HAD_IDENT" -eq 1 ] && [ -n "$BAK_IDENT" ]; then
+                echo "백업 파일(pg_ident.conf): $BAK_IDENT" >&2
+            fi
+            echo "수동 복구 명령:" >&2
+            echo "  $restore_cmd" >&2
+            echo "  docker exec -u postgres \"$CONTAINER\" pg_ctl -D /var/lib/postgresql/data reload" >&2
+        fi
+    else
         rm -f "${NEW_HBA:-}" "${NEW_IDENT:-}" "${BAK_HBA:-}" "${BAK_IDENT:-}"
-        echo "$MSG_RULES_REVERTED" >&2
-        exit 1
-    }
+        echo "$MSG_RULES_UNCHANGED" >&2
+    fi
+    exit "$exit_code"
+}
+
+fail_pg_auth() {
+    local detail="${1:-}"
+    if [ -n "$detail" ]; then
+        echo "$detail" >&2
+    fi
+    if [ "$SWAPPED" -eq 1 ]; then
+        rollback_pg_auth 1
+    fi
+    echo "$MSG_RULES_UNCHANGED" >&2
+    exit 1
+}
+
+if [ "$need_pg_auth" -eq 1 ]; then
+    exec 8>&2
     trap pg_auth_cleanup EXIT
+    trap 'rollback_pg_auth 130' INT
+    trap 'rollback_pg_auth 143' TERM
+    trap 'rollback_pg_auth 129' HUP
 
     if [ -f "$DST_HBA" ]; then
         BAK_HBA="$(mktemp "$PG_DIR/.pg_hba.conf.bak.XXXXXX")"
         if ! cp -p "$DST_HBA" "$BAK_HBA"; then
-            rollback_pg_auth
+            rollback_pg_auth 1
         fi
         HAD_HBA=1
     fi
     if [ -f "$DST_IDENT" ]; then
         BAK_IDENT="$(mktemp "$PG_DIR/.pg_ident.conf.bak.XXXXXX")"
         if ! cp -p "$DST_IDENT" "$BAK_IDENT"; then
-            rollback_pg_auth
+            rollback_pg_auth 1
         fi
         HAD_IDENT=1
     fi
@@ -235,35 +343,39 @@ if [ "$need_pg_auth" -eq 1 ]; then
         chown "${PG_UID}:${PG_GID}" "$NEW_IDENT" &&
         chmod 0600 "$NEW_IDENT"
     ); then
-        rollback_pg_auth
+        rollback_pg_auth 1
     fi
 
     before_load="$(pg_query "SELECT pg_conf_load_time()::text;" 2>/dev/null || true)"
     # Move pg_ident.conf first so map=studio_root exists before pg_hba.conf refers to it.
     SWAPPED=1
-    if ! (mv -f "$NEW_IDENT" "$DST_IDENT" && mv -f "$NEW_HBA" "$DST_HBA"); then
-        rollback_pg_auth
+    if ! mv -f "$NEW_IDENT" "$DST_IDENT"; then
+        rollback_pg_auth 1
     fi
-    if ! pg_reload 2>/dev/null; then
-        rollback_pg_auth
+    if ! mv -f "$NEW_HBA" "$DST_HBA"; then
+        rollback_pg_auth 1
     fi
-    if [ -n "$before_load" ]; then
-        for _ in $(seq 1 50); do
-            after_load="$(pg_query "SELECT pg_conf_load_time()::text;" 2>/dev/null || true)"
-            if [ -n "$after_load" ] && [ "$after_load" != "$before_load" ]; then
-                break
-            fi
-            sleep 0.1
-        done
+    if ! pg_reload; then
+        rollback_pg_auth 1
+    fi
+    if ! wait_pg_reload "$before_load"; then
+        rollback_pg_auth 1
     fi
     if ! verify_pg_rules; then
-        rollback_pg_auth
+        rollback_pg_auth 1
     fi
-    trap - EXIT
-    rm -f "${BAK_HBA:-}" "${BAK_IDENT:-}"
 else
+    before_load="$(pg_query "SELECT pg_conf_load_time()::text;" 2>/dev/null || true)"
+    if ! pg_reload; then
+        echo "$MSG_RULES_UNCHANGED" >&2
+        exit 1
+    fi
+    if ! wait_pg_reload "$before_load"; then
+        echo "$MSG_RULES_UNCHANGED" >&2
+        exit 1
+    fi
     if ! verify_pg_rules; then
-        echo "$MSG_RULES_REVERTED" >&2
+        echo "$MSG_RULES_UNCHANGED" >&2
         exit 1
     fi
 fi
@@ -358,22 +470,19 @@ PY
 login_rc=$?
 set -e
 if [ "$login_rc" -eq 10 ]; then
-    echo "$MSG_LOGIN_OPEN" >&2
-    exit 1
+    fail_pg_auth "$MSG_LOGIN_OPEN"
 elif [ "$login_rc" -ne 0 ]; then
-    echo "$LOGIN_REFUSED_OUT" >&2
-    exit 1
+    fail_pg_auth "$LOGIN_REFUSED_OUT"
 fi
 if [ "$LOGIN_REFUSED_OUT" = "CHECK_CONTAINER_NOBODY" ]; then
     set +e
-    docker exec --user nobody "$CONTAINER" psql -X -q -w -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "SELECT 1" >/dev/null 2>&1
+    nobody_err="$(LC_ALL=C docker exec -e LC_ALL=C --user nobody "$CONTAINER" psql -X -q -w -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "SELECT 1" 2>&1 >/dev/null)"
     nobody_rc=$?
     set -e
     if [ "$nobody_rc" -eq 0 ]; then
-        echo "$MSG_LOGIN_OPEN" >&2
-        exit 1
-    elif [ "$nobody_rc" -ne 2 ]; then
-        exit 1
+        fail_pg_auth "$MSG_LOGIN_OPEN"
+    elif [ "$nobody_rc" -ne 2 ] || ! printf '%s\n' "$nobody_err" | grep -Fq "Peer authentication failed for user \"$PG_USER\""; then
+        fail_pg_auth "$MSG_NOBODY_UNPROVEN (종료 코드 $nobody_rc): ${nobody_err:-오류 내용 없음}"
     fi
 fi
 set +e
@@ -397,8 +506,12 @@ PY
 allowed_rc=$?
 set -e
 if [ "$allowed_rc" -ne 0 ]; then
-    echo "$LOGIN_ALLOWED_OUT" >&2
-    exit 1
+    fail_pg_auth "${MSG_ROOT_LOGIN_FAILED}: ${LOGIN_ALLOWED_OUT}"
+fi
+if [ "$need_pg_auth" -eq 1 ]; then
+    trap - EXIT INT TERM HUP
+    exec 8>&-
+    pg_auth_cleanup
 fi
 
 # 4. Install program to /opt/studio from git archive HEAD with hash-verified venv.

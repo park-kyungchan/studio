@@ -94,9 +94,10 @@ PY
 
 make_install_copy() {
     local dest="$1" container="$2" root_dir="$3" opt_dir="$4" bin_path="$5" pg_src="$6"
-    "$REAL_PYTHON" - "$REPO_ROOT/deploy/install" "$dest" "$container" "$root_dir" "$opt_dir" "$bin_path" "$pg_src" <<'PY'
+    local lock_file="${7:-$TMP/install.lock}"
+    "$REAL_PYTHON" - "$REPO_ROOT/deploy/install" "$dest" "$container" "$root_dir" "$opt_dir" "$bin_path" "$pg_src" "$lock_file" <<'PY'
 import os, sys
-src_p, dst_p, cont, root, opt, bin_p, pg_src = sys.argv[1:8]
+src_p, dst_p, cont, root, opt, bin_p, pg_src, lock_p = sys.argv[1:9]
 txt = open(src_p, encoding="utf-8").read()
 for old, new in (
     ('CONTAINER="studio-pg"', f'CONTAINER="{cont}"'),
@@ -104,6 +105,7 @@ for old, new in (
     ('OPT="/opt/studio"', f'OPT="{opt}"'),
     ('BIN="/usr/local/bin/studio"', f'BIN="{bin_p}"'),
     ('PG_SRC="$REPO_ROOT/deploy/pg"', f'PG_SRC="{pg_src}"'),
+    ('LOCK_FILE="/run/studio-install.lock"', f'LOCK_FILE="{lock_p}"'),
 ):
     assert txt.count(old) == 1, old
     txt = txt.replace(old, new, 1)
@@ -181,8 +183,17 @@ assert st == "PGERR" and code == "28P01", (label, "studio_app", st, code, msg)
 st, det, msg = check_role("studio")
 assert st == "OK" and det == (1,), (label, "studio", st, det, msg)
 PY
-    if docker exec --user nobody "$container" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null 2>&1; then
+    local nobody_err="" nobody_rc=0
+    set +e
+    nobody_err="$(LC_ALL=C docker exec -e LC_ALL=C --user nobody "$container" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" 2>&1 >/dev/null)"
+    nobody_rc=$?
+    set -e
+    if [ "$nobody_rc" -eq 0 ]; then
         echo "FAIL [$label]: nobody login inside container succeeded" >&2
+        exit 1
+    fi
+    if [ "$nobody_rc" -ne 2 ] || ! printf '%s\n' "$nobody_err" | grep -Fq 'Peer authentication failed for user "studio"'; then
+        echo "FAIL [$label]: nobody refusal not proven (rc=$nobody_rc): $nobody_err" >&2
         exit 1
     fi
 }
@@ -190,17 +201,20 @@ PY
 assert_idempotent_rerun() {
     local install_bin="$1" container="$2" root_dir="$3" label="$4"
     local pg_dir="$root_dir/pg"
-    local before_hba before_ident before_load after_hba after_ident after_load
-    before_hba="$(stat -c '%i:%Y' "$pg_dir/pg_hba.conf")"
-    before_ident="$(stat -c '%i:%Y' "$pg_dir/pg_ident.conf")"
+    local before_id after_id before_hba before_ident before_load after_hba after_ident after_load
+    before_id="$(docker inspect --format '{{.Id}}' "$container")"
+    before_hba="$(stat -c '%i:%u:%g:%a:%Y' "$pg_dir/pg_hba.conf")"
+    before_ident="$(stat -c '%i:%u:%g:%a:%Y' "$pg_dir/pg_ident.conf")"
     before_load="$(docker exec -u root "$container" psql -X -q -t -A -w -h /var/run/postgresql -U studio -d studio -c "SELECT pg_conf_load_time()::text;")"
     PATH="$STUB_BIN:$PATH" bash "$install_bin"
-    after_hba="$(stat -c '%i:%Y' "$pg_dir/pg_hba.conf")"
-    after_ident="$(stat -c '%i:%Y' "$pg_dir/pg_ident.conf")"
+    after_id="$(docker inspect --format '{{.Id}}' "$container")"
+    after_hba="$(stat -c '%i:%u:%g:%a:%Y' "$pg_dir/pg_hba.conf")"
+    after_ident="$(stat -c '%i:%u:%g:%a:%Y' "$pg_dir/pg_ident.conf")"
     after_load="$(docker exec -u root "$container" psql -X -q -t -A -w -h /var/run/postgresql -U studio -d studio -c "SELECT pg_conf_load_time()::text;")"
+    [ "$before_id" = "$after_id" ] || { echo "FAIL [$label]: container changed on rerun" >&2; exit 1; }
     [ "$before_hba" = "$after_hba" ] || { echo "FAIL [$label]: pg_hba.conf changed on rerun" >&2; exit 1; }
     [ "$before_ident" = "$after_ident" ] || { echo "FAIL [$label]: pg_ident.conf changed on rerun" >&2; exit 1; }
-    [ "$before_load" = "$after_load" ] || { echo "FAIL [$label]: config reloaded on rerun" >&2; exit 1; }
+    [ "$before_load" != "$after_load" ] || { echo "FAIL [$label]: config did not reload on rerun" >&2; exit 1; }
 }
 
 # --- Case 1: New database ---
@@ -316,5 +330,55 @@ NEW_OLD_ID="$(docker inspect --format '{{.Id}}' "$C_OLD")"
 [ "$OLD_ID" = "$NEW_OLD_ID" ] || { echo "FAIL [old]: container was recreated" >&2; exit 1; }
 assert_locked_state "$C_OLD" "$ROOT_OLD" "old"
 assert_idempotent_rerun "$INST_OLD" "$C_OLD" "$ROOT_OLD" "old"
+
+# Case 2d: Stopped after the swap (new files on disk, trust still loaded in memory).
+echo "== Case 2d: stopped after the swap =="
+cp -pf "$TMP/orig_trust_ident" "$ROOT_OLD/pg/pg_ident.conf"
+cp -pf "$TMP/orig_trust_hba" "$ROOT_OLD/pg/pg_hba.conf"
+before_trust_load="$(docker exec -u root "$C_OLD" psql -X -q -t -A -w -h /var/run/postgresql -U studio -d studio -c "SELECT pg_conf_load_time()::text;")"
+docker exec -u postgres "$C_OLD" pg_ctl -D /var/lib/postgresql/data reload >/dev/null
+reloaded_trust=0
+for _ in $(seq 1 50); do
+    after_trust_load="$(docker exec -u root "$C_OLD" psql -X -q -t -A -w -h /var/run/postgresql -U studio -d studio -c "SELECT pg_conf_load_time()::text;" 2>/dev/null || true)"
+    if [ -n "$after_trust_load" ] && [ "$after_trust_load" != "$before_trust_load" ]; then
+        reloaded_trust=1
+        break
+    fi
+    sleep 0.1
+done
+[ "$reloaded_trust" -eq 1 ] || { echo "FAIL [stopped-after-swap-setup]: trust reload did not complete" >&2; exit 1; }
+docker exec --user nobody "$C_OLD" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null \
+    || { echo "FAIL [stopped-after-swap-setup]: expected trust login before swap" >&2; exit 1; }
+want_ug="$(stat -c '%u:%g' "$ROOT_OLD/pg")"
+cp "$REPO_ROOT/deploy/pg/pg_ident.conf" "$ROOT_OLD/pg/pg_ident.conf"
+chown "$want_ug" "$ROOT_OLD/pg/pg_ident.conf"
+chmod 0600 "$ROOT_OLD/pg/pg_ident.conf"
+cp "$REPO_ROOT/deploy/pg/pg_hba.conf" "$ROOT_OLD/pg/pg_hba.conf"
+chown "$want_ug" "$ROOT_OLD/pg/pg_hba.conf"
+chmod 0600 "$ROOT_OLD/pg/pg_hba.conf"
+docker exec --user nobody "$C_OLD" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null \
+    || { echo "FAIL [stopped-after-swap-setup]: expected trust login still active before reload" >&2; exit 1; }
+before_swap_load="$(docker exec -u root "$C_OLD" psql -X -q -t -A -w -h /var/run/postgresql -U studio -d studio -c "SELECT pg_conf_load_time()::text;")"
+PATH="$STUB_BIN:$PATH" bash "$INST_OLD"
+after_swap_load="$(docker exec -u root "$C_OLD" psql -X -q -t -A -w -h /var/run/postgresql -U studio -d studio -c "SELECT pg_conf_load_time()::text;")"
+[ "$before_swap_load" != "$after_swap_load" ] || { echo "FAIL [stopped-after-swap]: config did not reload" >&2; exit 1; }
+[ "$OLD_ID" = "$(docker inspect --format '{{.Id}}' "$C_OLD")" ] || { echo "FAIL [stopped-after-swap]: container was recreated" >&2; exit 1; }
+assert_locked_state "$C_OLD" "$ROOT_OLD" "stopped-after-swap"
+
+# Case 2e: Restart of the container after the installation.
+echo "== Case 2e: restart after installation =="
+docker restart "$C_OLD" >/dev/null
+ready=0
+for _ in $(seq 1 60); do
+    if docker exec "$C_OLD" pg_isready -q -h /var/run/postgresql -U studio -d studio >/dev/null 2>&1 \
+        && [ "$(docker exec "$C_OLD" head -n 1 /var/lib/postgresql/data/postmaster.pid 2>/dev/null || true)" = "1" ]; then
+        ready=1
+        break
+    fi
+    sleep 1
+done
+[ "$ready" -eq 1 ] || { echo "FAIL [after-restart]: postgres not ready after restart" >&2; exit 1; }
+[ "$OLD_ID" = "$(docker inspect --format '{{.Id}}' "$C_OLD")" ] || { echo "FAIL [after-restart]: container was recreated" >&2; exit 1; }
+assert_locked_state "$C_OLD" "$ROOT_OLD" "after-restart"
 
 echo "PASS: live_db_login"
