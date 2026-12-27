@@ -116,12 +116,18 @@ class PGConn:
     @contextmanager
     def tx(self):
         self.execute("BEGIN")
-        try: yield self; self.execute("COMMIT")
+        try:
+            yield self
+            self.execute("COMMIT")
         except BaseException:
-            if self._busy: self._cancel_and_drain()
+            if self._busy:
+                self._cancel_and_drain()
+                self.close()
             else:
-                try: self.execute("ROLLBACK")
-                except Exception: pass
+                try:
+                    self.execute("ROLLBACK")
+                except BaseException:
+                    self.close()
             raise
     def close(self):
         if self._busy: self._cancel_and_drain()
