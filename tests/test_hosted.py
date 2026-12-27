@@ -139,6 +139,38 @@ class HostedWorkflowTests(unittest.TestCase):
             wf_unknown = 'jobs:\n  p1:\n    env:\n      MODULES: "tests.test_a tests.test_b tests.test_ghost"\n'
             self.assertTrue(any("unknown test module in workflow: tests.test_ghost" in e for e in check_parts.check_partitions(wf_unknown, tdir)))
 
+    def test_h62d_check_parts_subfolders_and_empty_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tdir = pathlib.Path(td)
+            (tdir / "test_a.py").write_text("", encoding="utf-8")
+            sub = tdir / "sub"
+            sub.mkdir()
+            (sub / "test_nested.py").write_text("", encoding="utf-8")
+
+            wf_miss = 'jobs:\n  p1:\n    env:\n      MODULES: "tests.test_a"\n'
+            errs_miss = check_parts.check_partitions(wf_miss, tdir)
+            self.assertTrue(any("unassigned test module: tests.sub.test_nested" in e for e in errs_miss), errs_miss)
+
+            wf_ok = 'jobs:\n  p1:\n    env:\n      MODULES: "tests.test_a tests.sub.test_nested"\n'
+            self.assertEqual(check_parts.check_partitions(wf_ok, tdir), [])
+
+            for empty_line in ('MODULES: ""', "MODULES: ''", 'MODULES: "   "', "MODULES:"):
+                wf_empty = (
+                    'jobs:\n'
+                    '  p1:\n    env:\n      MODULES: "tests.test_a tests.sub.test_nested"\n'
+                    f'  p2:\n    env:\n      {empty_line}\n'
+                )
+                errs_e = check_parts.check_partitions(wf_empty, tdir)
+                self.assertTrue(any("empty MODULES" in e and "p2" in e for e in errs_e), f"{empty_line}: {errs_e}")
+
+        # --job on an empty job must also exit non-zero
+        with tempfile.TemporaryDirectory() as td:
+            wf_file = pathlib.Path(td) / "wf.yml"
+            wf_file.write_text('jobs:\n  p_empty:\n    env:\n      MODULES: ""\n', encoding="utf-8")
+            with mock.patch.object(check_parts, "WORKFLOW_PATH", wf_file):
+                rc = check_parts.main(["--job", "p_empty"])
+            self.assertNotEqual(rc, 0)
+
     def test_security_and_existing_checks_kept(self) -> None:
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read\s*$")
         uses_lines = re.findall(r"uses:\s*([^\s#]+)", self.text)

@@ -25,7 +25,7 @@ from studio.rules import (
     compute_confirm_preview,
     compute_day,
     compute_enrolment_preview,
-    compute_run_has_and_told,
+    _resolve_run_has_state,
     compute_run_phase,
     compute_same_child_proposals,
     entries_differ,
@@ -289,7 +289,7 @@ class PureRulesTests(unittest.TestCase):
             "text": "early", "handed_at": "2027-02-08T15:06:00+09:00",
             "given_at": "2027-02-08T15:06:05+09:00", "known": [], "by": "acc_h", "out": [], "in": [],
         }
-        has, told, _, _ = compute_run_has_and_told(
+        has, told, _, _, _ = _resolve_run_has_state(
             "rx_home", "va", "2027-02-08", "p_term", "mon",
             [iss_1510, iss_1506], acad["periods"], places, guardians, links, set(),
         )

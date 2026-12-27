@@ -2342,6 +2342,78 @@ sys.exit(0)
         self.assertIn(old_whole_name, remaining)
         self.assertNotIn(new_bad_name, remaining)
 
+    def test_h62d_vanishing_file_counts_written_and_restores(self) -> None:
+        copies = self._copies_mod()
+        settings = copies.load_settings(self.settings_path)
+        files_dir = self.data_dir / "files" / "aa"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        keep_f = files_dir / "keep.bin"
+        vanish_f = files_dir / "vanish.bin"
+        keep_f.write_bytes(b"kept-bytes-123")
+        vanish_f.write_bytes(b"vanish-bytes-456789")
+
+        orig_stream = copies._stream_file_to_tar
+        removed = {"done": False}
+
+        def _vanish_then_stream(tf: Any, arc_name: str, path: Path, expected_size: int, **kw: Any) -> Any:
+            if not removed["done"] and path == vanish_f:
+                removed["done"] = True
+                vanish_f.unlink()
+                return None
+            return orig_stream(tf, arc_name, path, expected_size, **kw)
+
+        t0 = datetime(2027, 1, 11, 2, 0, tzinfo=timezone.utc)
+        with mock.patch.object(copies, "_stream_file_to_tar", side_effect=_vanish_then_stream):
+            res = copies.run_due(settings, now=t0, runner=self.runner)
+        self.assertTrue(res["ok"], res)
+        expected_files = 2  # seeded sample1.txt + keep.bin (vanish.bin unlinked)
+        expected_bytes = (self.data_dir / "files" / "ab" / "sample1.txt").stat().st_size + len(b"kept-bytes-123")
+        self.assertEqual(res["files"]["counts"]["files"], expected_files)
+        self.assertEqual(res["files"]["counts"]["file_bytes"], expected_bytes)
+
+        # Restore must succeed using the produced DB + files archives
+        self._start_dst()
+        into_dir = self.tmp / "restore-vanish"
+        db_arc = str(self.copy_place / res["archive"])
+        files_arc = str(self.copy_place / res["files_archive"])
+        rest = copies.restore_copy(
+            settings,
+            db_arc,
+            files_archive=files_arc,
+            into=into_dir,
+            container="dst-pg",
+            gnupghome=self.gpg_home,
+            runner=self.runner,
+        )
+        self.assertTrue(rest["ok"])
+        self.assertTrue(rest["counts_match"])
+
+    def test_h62d_run_due_reports_missing_host_must_not_undo(self) -> None:
+        copies = self._copies_mod()
+        settings = copies.load_settings(self.settings_path)
+        mnu_p = Path(settings["must_not_undo_path"])
+        mnu_p.unlink(missing_ok=True)
+
+        t0 = datetime(2027, 1, 12, 2, 0, tzinfo=timezone.utc)
+        res = copies.run_due(settings, now=t0, runner=self.runner)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res.get("must_not_undo_missing"))
+        self.assertIn("must_not_undo_missing", str(res.get("error", "")))
+        # DB archive should still have been created
+        self.assertIn("archive", res)
+
+        # CLI must also exit non-zero and print JSON with ok: false
+        stdout_buf = io.StringIO()
+        with (
+            mock.patch.object(copies, "DockerContainer", return_value=self.runner),
+            mock.patch("sys.stdout", stdout_buf),
+        ):
+            rc = copies.main(["due", "--settings", str(self.settings_path), "--now", "2027-01-12T03:00:00Z"])
+        self.assertNotEqual(rc, 0)
+        cli_out = json.loads(stdout_buf.getvalue().strip())
+        self.assertFalse(cli_out["ok"])
+        self.assertTrue(cli_out.get("must_not_undo_missing"))
+
 
 if __name__ == "__main__":
     unittest.main()

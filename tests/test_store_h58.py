@@ -567,14 +567,14 @@ class _H58Mixin:
         # Confirmed: nothing asks to call old van v_old once v_new is told.
         self.assertEqual(r2["needs"], [])
 
-        # Closed day after drivers were told: returns runs=[], attention=[].
+        # Closed day after a driver was told: his run stands cancelled and asks (H61-rule 14a).
         self._at(f"{MON}T13:05:00+09:00")
         _, ans_cl = self._send("phone", _press("h58_7_cl", "day_closed", {"date": MON, "state": "closed"}, was="undecided", pressed_at=f"{MON}T13:05:00+09:00", gen=gen, day=dv))
         self.assertEqual(ans_cl.get("result"), "done", ans_cl)
         st, d_closed = self.svc.request("phone", "GET", f"/api/day/{MON}", None)
         self.assertEqual(st, 200)
-        self.assertEqual(d_closed["runs"], [])
-        self.assertEqual(d_closed["attention"], [])
+        self.assertEqual([(r["run"], r["van"], r["cancelled"], r["needs"]) for r in d_closed["runs"]], [(RUN, v_new, True, ["give"])])
+        self.assertEqual(d_closed["children"], [])
 
     def test_8_run_ver_unchanged_when_child_leaves(self) -> None:
         self._at(f"{MON}T13:00:00+09:00")

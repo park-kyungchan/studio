@@ -51,6 +51,7 @@ from studio.rules import (
     run_missing_for_ride,
     same_queue_writer,
     spans_overlap,
+    standing_usual_ride,
     to_kst_date,
     true_moment,
     usual_ride_field_writer,
@@ -194,7 +195,9 @@ class Service:
         self._seq = 0
 
         self._facts: list[dict[str, Any]] = []
-        self._snapshot_cache: dict[tuple[str, tuple[int, ...]], dict[str, dict[str, Any]]] = {}
+        self._snapshot_cache: dict[
+            tuple[str, bool, tuple[int, ...]], tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]
+        ] = {}
         self._snapshot_cache_len = 0
         self._must_not_undo_deletions: dict[str, datetime] = {}
         self._must_not_undo_cut_offs: set[str] = set()
@@ -223,6 +226,7 @@ class Service:
         self._cur_line: bool = True
         self._cur_saw: dict[str, Any] | None = None
         self._cur_was: Any = None
+        self._replaying_choice: bool = False
 
         if academy is not None:
             self.reset(academy, now or "2027-01-11T12:00:00+09:00", pin_clock=(now is None))
@@ -266,6 +270,7 @@ class Service:
         self._aliases = {}
         self._alias_times = {}
         self._meta_writers = {}
+        self._closed_day_events: dict[str, list[dict[str, Any]]] = {}
         self._arrivals_used = False
         self._seq = 0
 
@@ -525,9 +530,15 @@ class Service:
     def _snapshot_run_views_at(
         self, date_str: str, cutoff_ts: datetime, *, exclude_undone: bool = False
     ) -> dict[str, dict[str, Any]]:
-        """Recompute run lists as they stood at cutoff_ts by replaying facts pressed <= cutoff_ts."""
+        """Return the run lists as they stood at cutoff_ts."""
+        return self._snapshot_at(date_str, cutoff_ts, exclude_undone=exclude_undone)[0]
+
+    def _snapshot_at(
+        self, date_str: str, cutoff_ts: datetime, *, exclude_undone: bool = False
+    ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+        """Recompute run lists and periods as they stood at cutoff_ts by replaying facts pressed <= cutoff_ts."""
         if self._computing_snapshot:
-            return {}
+            return {}, self._academy["periods"]
         if self._snapshot_cache_len != len(self._facts):
             self._snapshot_cache.clear()
             self._snapshot_cache_len = len(self._facts)
@@ -536,6 +547,39 @@ class Service:
         # Per DESIGN 4.4 points 7-8: only van_gone (exclude_undone=True) drops presses undone by now;
         # every other look back (cutoff/late, missed, ready) sees the list as it stood at cutoff_ts.
         skip_actions = ("list_handed", "list_given", "list_withdrawn", "driver_knows")
+        press_min_eff: dict[str, datetime] = {}
+        for _row in self._day_changes:
+            _p = _row.get("press")
+            if _p is not None and (_p not in press_min_eff or _row["at"] < press_min_eff[_p]):
+                press_min_eff[_p] = _row["at"]
+        for _row in self._arrivals:
+            _p = _row.get("press")
+            if _p is not None and (_p not in press_min_eff or _row["at"] < press_min_eff[_p]):
+                press_min_eff[_p] = _row["at"]
+        for _row in self._run_day_overrides:
+            _p = _row.get("press")
+            if _p is not None and (_p not in press_min_eff or _row["at"] < press_min_eff[_p]):
+                press_min_eff[_p] = _row["at"]
+
+        def _moment(f: dict[str, Any]) -> datetime:
+            return press_min_eff.get(f["body"]["press"]) or true_moment(f["body"]["pressed_at"], f["body"]["clock_off"])
+
+        # An opening or closing that was undone by cutoff_ts is played with its undo: the day ends
+        # the same, and what was pressed between the two is accepted again.
+        played_pairs: set[str] = set()
+        if exclude_undone:
+            by_press = {f["body"]["press"]: f for f in self._facts if f["kind"] == "press"}
+            for f in by_press.values():
+                target = by_press.get(f["body"]["input"].get("press")) if f["body"]["action"] == "undo" else None
+                if (
+                    target is not None
+                    and target["body"]["action"] == "day_closed"
+                    and target["body"]["press"] in self._undone_presses
+                    and f["body"]["press"] not in self._undone_presses
+                    and _moment(f) <= cutoff_ts
+                ):
+                    played_pairs.update((f["body"]["press"], target["body"]["press"]))
+
         included_idx: list[int] = []
         all_included = True
         for i, f in enumerate(self._facts):
@@ -546,7 +590,7 @@ class Service:
                 if act in skip_actions:
                     continue
                 pid_f = f["body"]["press"]
-                if exclude_undone:
+                if exclude_undone and pid_f not in played_pairs:
                     if pid_f in self._undone_presses:
                         all_included = False
                         continue
@@ -558,9 +602,8 @@ class Service:
                     f_res = rec_f["answer"].get("result")
                     if f_res in ("refused", "stale"):
                         continue
-                    if f_res == "choose" and not rec_f["answer"].get("runs"):
-                        continue
-                if true_moment(f["body"]["pressed_at"], f["body"]["clock_off"]) <= cutoff_ts:
+                f_ts = press_min_eff.get(pid_f) or true_moment(f["body"]["pressed_at"], f["body"]["clock_off"])
+                if f_ts <= cutoff_ts:
                     included_idx.append(i)
                 else:
                     all_included = False
@@ -572,6 +615,7 @@ class Service:
 
         if all_included:
             snap = self._clone_for_snapshot()._compute_day_snapshot(date_str, cutoff_ts)
+            periods_then = copy.deepcopy(self._academy["periods"])
         else:
             replay = Service.__new__(Service)
             replay.__dict__.update(self.__dict__)
@@ -588,12 +632,34 @@ class Service:
                 if f["kind"] == "host":
                     replay._apply_host_internal(f["act"], f["recorded_at"], record=False)
                 else:
+                    pid_f = f["body"]["press"]
+                    rec_f = self._press_records.get(pid_f)
+                    wrote = rec_f is not None and (
+                        bool(rec_f["answer"].get("runs")) or bool((rec_f.get("meta") or {}).get("wrote"))
+                    )
+                    if rec_f is not None and rec_f["answer"].get("result") == "choose" and not wrote:
+                        # Nothing of this press was written (a press for two children can write one and ask
+                        # about the other). Restore the original open_choice rows without re-running conflict checks,
+                        # so a skipped undone press never turns a recorded 'choose' into 'done'.
+                        replay._press_records[pid_f] = rec_f
+                        for ch_row in self._choices:
+                            if ch_row.get("press") == pid_f:
+                                ch_copy = copy.deepcopy(ch_row)
+                                ch_copy["settled"] = False
+                                replay._choices.append(ch_copy)
+                        continue
+                    prev_ign = getattr(replay, "_ignore_was", False)
+                    replay._ignore_was = rec_f is not None and rec_f["answer"].get("result") == "done"
                     replay._clock_pinned = True
                     replay._now_dt = true_moment(f["body"]["pressed_at"], f["body"]["clock_off"])
-                    replay._process_press_internal(
-                        f["device"], f["role"], f["body"], f["recorded_at"], record=False
-                    )
+                    try:
+                        replay._process_press_internal(
+                            f["device"], f["role"], f["body"], f["recorded_at"], record=False
+                        )
+                    finally:
+                        replay._ignore_was = prev_ign
             snap = replay._compute_day_snapshot(date_str, cutoff_ts)
+            periods_then = replay._academy["periods"]
 
         views = {
             r["run"]: {
@@ -607,8 +673,8 @@ class Service:
             }
             for r in snap["runs"]
         }
-        self._snapshot_cache[key] = views
-        return views
+        self._snapshot_cache[key] = (views, periods_then)
+        return views, periods_then
 
     def _clone_for_snapshot(self) -> Service:
         """Return a shallow view over current state with snapshot recursion disabled."""
@@ -662,7 +728,8 @@ class Service:
             day_changes=self._day_changes,
             run_day_overrides=self._run_day_overrides,
             arrivals=self._arrivals,
-            issues=self._issues,
+            # A look back asks for the lists alone; what was told is judged by the caller.
+            issues=[] if self._computing_snapshot else self._issues,
             choices=self._choices,
             weekday_states=self._weekday_states,
             usual_rides=self._academy["usual_rides"],
@@ -678,7 +745,9 @@ class Service:
             alias_times=self._alias_times,
             day_presses=None if self._computing_snapshot else self._day_presses_for(date_str),
             snapshot_at_fn=snap_fn,
+            periods_at_fn=(lambda dt: self._snapshot_at(date_str, dt)[1]) if snap_fn is not None else None,
             cutoff_ts=now_dt,
+            closed_day_events=None if self._computing_snapshot else self._closed_day_events.get(date_str),
         )
 
     def _compute_usual_snapshot(self, period_id: str, weekday: str) -> dict[str, Any]:
@@ -1601,9 +1670,8 @@ class Service:
                             "prev": copy.deepcopy([r for r in self._academy["usual_rides"] if _match_r(r)]),
                             "after": [],
                         }
-                    existing_ride = next(
-                        (r for r in self._academy["usual_rides"] if _match_r(r) and in_date_range(date_str, r["from"], r["to"])),
-                        None,
+                    existing_ride = standing_usual_ride(
+                        [r for r in self._academy["usual_rides"] if _match_r(r)], cid, date_str
                     )
                     # H34 Finding 3: for from_date, `was` is the usual value she saw for (child, way, weekday).
                     cur_usual_ride = (
@@ -1749,7 +1817,13 @@ class Service:
                 "conflicts": conflicts,
                 "kept": "driver_last_told",
                 "runs": deltas,
-            }, {"date": date_str, "children": applied_children, "aspect": aspect, "scope": scope}
+            }, {
+                "date": date_str,
+                "children": applied_children,
+                "aspect": aspect,
+                "scope": scope,
+                "wrote": bool(pending_day_changes) or any(v["after"] for v in touched_usual.values()),
+            }
 
         meta_out: dict[str, Any] = {"date": date_str, "children": applied_children, "aspect": aspect, "scope": scope}
         if scope == "from_date":
@@ -1897,9 +1971,8 @@ class Service:
                         "prev": copy.deepcopy([r for r in self._academy["usual_rides"] if _match_rv(r)]),
                         "after": [],
                     }
-                existing_ride = next(
-                    (r for r in self._academy["usual_rides"] if _match_rv(r) and in_date_range(date_str, r["from"], r["to"])),
-                    None,
+                existing_ride = standing_usual_ride(
+                    [r for r in self._academy["usual_rides"] if _match_rv(r)], cid, date_str
                 )
                 # H34 Finding 3: for from_date, `was` is the usual value she saw for (child, way, weekday).
                 cur_usual_rec = _receiver_to_input(existing_ride["receive"]) if existing_ride is not None else {"kind": "not_known"}
@@ -1964,7 +2037,13 @@ class Service:
                     "conflicts": conflicts_rv,
                     "kept": "driver_last_told",
                     "runs": self._run_deltas(before_day, after_day),
-                }, {"date": date_str, "child": cid, "aspect": "receiver", "scope": scope}
+                }, {
+                    "date": date_str,
+                    "child": cid,
+                    "aspect": "receiver",
+                    "scope": scope,
+                    "wrote": any(v["after"] for v in touched_usual.values()),
+                }
 
         day_ver = self._bump_day(date_str)
         after_day = self._compute_day_snapshot(date_str)
@@ -2101,9 +2180,8 @@ class Service:
                         "prev": copy.deepcopy([r for r in self._academy["usual_rides"] if _match_st(r)]),
                         "after": [],
                     }
-                existing_ride = next(
-                    (r for r in self._academy["usual_rides"] if _match_st(r) and in_date_range(date_str, r["from"], r["to"])),
-                    None,
+                existing_ride = standing_usual_ride(
+                    [r for r in self._academy["usual_rides"] if _match_st(r)], cid, date_str
                 )
                 # H34 Finding 3: for from_date, `was` is the usual value she saw for (child, way, weekday).
                 cur_usual_stop = existing_ride["stop"] if existing_ride is not None else None
@@ -2168,7 +2246,13 @@ class Service:
                     "conflicts": conflicts_st,
                     "kept": "driver_last_told",
                     "runs": self._run_deltas(before_day, after_day),
-                }, {"date": date_str, "child": cid, "aspect": "stop", "scope": scope}
+                }, {
+                    "date": date_str,
+                    "child": cid,
+                    "aspect": "stop",
+                    "scope": scope,
+                    "wrote": any(v["after"] for v in touched_usual.values()),
+                }
 
         day_ver = self._bump_day(date_str)
         after_day = self._compute_day_snapshot(date_str)
@@ -2338,26 +2422,54 @@ class Service:
                 in_items.append({"run": rid, "child": cid})
         return out_items, in_items
 
+    @staticmethod
+    def _recompute_issue_given_at(issue: dict[str, Any]) -> None:
+        g_presses = issue.get("given_presses") or []
+        if not g_presses:
+            issue["given_at"] = None
+            return
+        best = min(g_presses, key=lambda g: (parse_ts(g["at"]), g.get("_seq", 0)))
+        issue["given_at"] = best["at"]
+
     def _apply_waiting_facts_for_issue(self, issue: dict[str, Any]) -> None:
         remaining: list[dict[str, Any]] = []
+        for_this: list[dict[str, Any]] = []
         iid = issue["issue"]
         for wf in self._waiting_facts:
             if wf["issue"] != iid:
                 remaining.append(wf)
+            else:
+                for_this.append(wf)
+        self._waiting_facts = remaining
+        if not for_this:
+            return
+        # Point 15c: between waiting given/known and waiting withdrawn, the last pressed holds.
+        for_this.sort(key=lambda wf: (wf["at"], wf.get("seq", 0)))
+        wds = [wf for wf in for_this if wf["kind"] == "withdrawn"]
+        acks = [wf for wf in for_this if wf["kind"] in ("given", "knows")]
+        last_wd = wds[-1] if wds else None
+        last_ack = acks[-1] if acks else None
+        if last_wd is not None and (
+            last_ack is None or (last_wd["at"], last_wd.get("seq", 0)) > (last_ack["at"], last_ack.get("seq", 0))
+        ):
+            issue["withdrawn_at"] = format_ts(last_wd["at"])
+            issue["given_at"] = None
+            issue["given_presses"] = []
+            return
+        wd_key = (last_wd["at"], last_wd.get("seq", 0)) if last_wd is not None else None
+        g_presses = issue.setdefault("given_presses", [])
+        for wf in for_this:
+            if wd_key is not None and (wf["at"], wf.get("seq", 0)) < wd_key:
                 continue
             if wf["kind"] == "given":
-                if issue["given_at"] is None and issue.get("withdrawn_at") is None:
-                    issue["given_at"] = format_ts(wf["at"])
-            elif wf["kind"] == "withdrawn":
-                if issue["given_at"] is None and not issue["known"]:
-                    issue["withdrawn_at"] = format_ts(wf["at"])
+                g_presses.append({"_press": wf["press"], "at": format_ts(wf["at"]), "_seq": wf.get("seq", 0)})
             elif wf["kind"] == "knows":
                 van_id = issue_van_for_run(issue, wf["run"]) or self._van_for_run_on_date(wf["run"], issue["date"])
-                if van_id is not None and issue.get("withdrawn_at") is None:
+                if van_id is not None:
                     issue["known"].append(
                         {"van": van_id, "at": format_ts(wf["at"]), "how": wf["how"], "_press": wf["press"]}
                     )
-        self._waiting_facts = remaining
+        self._recompute_issue_given_at(issue)
 
     def _van_for_run_on_date(self, run_id: str, date_str: str) -> str | None:
         day_snap = self._compute_day_snapshot(date_str)
@@ -2376,6 +2488,10 @@ class Service:
         told_entries: list[dict[str, Any]] | None = None,
     ) -> dict[str, dict[str, Any] | None]:
         """Capture what each run in this single issue teaches, fixed at creation time."""
+        day_is_closed = any(
+            cd["date"] == date_str and cd.get("state") == "closed"
+            for cd in self._academy["closed_days"]
+        )
         captured: dict[str, dict[str, Any] | None] = {}
         for rt in runs_list:
             rid = rt["run"]
@@ -2389,12 +2505,13 @@ class Service:
                 aliases=self._aliases,
                 mask_not_called=True,
             )
-            if view is not None and told_entries is not None:
+            if told_entries is not None:
                 view = compute_issue_teaches_for_run(
                     usual_view=view, told_run=rt, told_entries=told_entries,
                     date_str=date_str, periods=self._academy["periods"], usual_runs=self._academy["runs"],
                     run_day_overrides=self._run_day_overrides, day_changes=self._day_changes,
                     arrivals=self._arrivals, aliases=self._aliases,
+                    day_closed=day_is_closed,
                 )
             captured[rid] = view
         return captured
@@ -2468,6 +2585,7 @@ class Service:
             "text": inp["text"],
             "handed_at": format_ts(press_ts),
             "given_at": None,
+            "given_presses": [],
             "withdrawn_at": None,
             "known": [],
             "by": actor,
@@ -2504,14 +2622,17 @@ class Service:
             for iid in inp["issues"]:
                 found = next((iss for iss in self._issues if iss["issue"] == iid), None)
                 if found is None:
-                    self._waiting_facts.append({"kind": "given", "issue": iid, "at": press_ts, "press": pid})
+                    self._waiting_facts.append({"kind": "given", "issue": iid, "at": press_ts, "press": pid, "seq": self._next_seq()})
+                    given_issues.append(iid)
                     waiting = True
                 else:
                     d = found["date"]
                     if d not in before_by_date:
                         before_by_date[d] = self._compute_day_snapshot(d)
-                    if found["given_at"] is None and found.get("withdrawn_at") is None:
-                        found["given_at"] = format_ts(press_ts)
+                    if found.get("withdrawn_at") is None:
+                        g_presses = found.setdefault("given_presses", [])
+                        g_presses.append({"_press": pid, "at": format_ts(press_ts), "_seq": self._next_seq()})
+                        self._recompute_issue_given_at(found)
                         given_issues.append(iid)
                     touched_dates.add(d)
             deltas: list[dict[str, Any]] = []
@@ -2548,6 +2669,7 @@ class Service:
             "text": None,
             "handed_at": None,
             "given_at": format_ts(press_ts),
+            "given_presses": [{"_press": pid, "at": format_ts(press_ts), "_seq": 0}],
             "withdrawn_at": None,
             "known": [],
             "by": actor,
@@ -2586,7 +2708,7 @@ class Service:
         for iid in inp["issues"]:
             found = next((iss for iss in self._issues if iss["issue"] == iid), None)
             if found is None:
-                self._waiting_facts.append({"kind": "withdrawn", "issue": iid, "at": press_ts, "press": pid})
+                self._waiting_facts.append({"kind": "withdrawn", "issue": iid, "at": press_ts, "press": pid, "seq": self._next_seq()})
                 waiting = True
             elif found["given_at"] is None and not found["known"]:
                 d = found["date"]
@@ -2627,7 +2749,7 @@ class Service:
             found = next((iss for iss in self._issues if iss["issue"] == iid), None)
             if found is None:
                 self._waiting_facts.append(
-                    {"kind": "knows", "issue": iid, "run": run_id, "how": how, "at": press_ts, "press": pid}
+                    {"kind": "knows", "issue": iid, "run": run_id, "how": how, "at": press_ts, "press": pid, "seq": self._next_seq()}
                 )
                 return {
                     "press": pid,
@@ -2675,6 +2797,7 @@ class Service:
             "text": None,
             "handed_at": None,
             "given_at": None,
+            "given_presses": [],
             "withdrawn_at": None,
             "known": [{"van": v, "at": format_ts(press_ts), "how": how, "_press": pid} for v in vans],
             "by": actor,
@@ -2759,6 +2882,9 @@ class Service:
             mw = self._meta_writer(date_str, day_ver, recorded_at)
             if mw is not None:
                 self._meta_writers[("usual_run", period_id, wd, inp["run"])] = mw
+            after_runs = copy.deepcopy(
+                [r for r in self._academy["runs"] if r["period"] == period_id and r["weekday"] == wd and r["run"] == inp["run"]]
+            )
             after_day = self._compute_day_snapshot(date_str)
             return {
                 "press": pid,
@@ -2767,7 +2893,7 @@ class Service:
                 "day": day_ver,
                 "runs": self._run_deltas(before_day, after_day),
                 "undo": True,
-            }, {"date": date_str, "run": inp["run"], "kind": "usual", "period": period_id, "weekday": wd, "prev_runs": prev_runs}
+            }, {"date": date_str, "run": inp["run"], "kind": "usual", "period": period_id, "weekday": wd, "prev_runs": prev_runs, "after_runs": after_runs}
 
         rds = [ov for ov in self._run_day_overrides if not ov.get("undone") and ov["date"] == date_str and ov["run"] == inp["run"]]
         rds.sort(key=lambda ov: (ov["at"], ov["seq"]))
@@ -2851,6 +2977,9 @@ class Service:
         if dec == "noop":
             return {"press": pid, "result": "done", "scope": "today", "day": self._day_versions.get(date_str, 0), "runs": [], "undo": False}, {"date": date_str}
         before_day = self._compute_day_snapshot(date_str)
+        prev_state = existing["state"] if existing is not None else None
+        prev_kind = existing["kind"] if existing is not None else None
+        had_row = existing is not None
         if existing is not None:
             existing["state"] = state
         else:
@@ -2859,6 +2988,23 @@ class Service:
         mw = self._meta_writer(date_str, day_ver, recorded_at)
         if mw is not None:
             self._meta_writers[("day_closed", date_str)] = mw
+        ev_list = self._closed_day_events.setdefault(date_str, [])
+        self._seq += 1
+        ev_list.append(
+            {
+                "press": pid,
+                "state": state,
+                "prev_state": prev_state,
+                "prev_kind": prev_kind,
+                "had_row": had_row,
+                "at": press_ts,
+                "seq": self._seq,
+                "undone": False,
+                "undone_at": None,
+                "writer": mw,
+            }
+        )
+        ev_list.sort(key=lambda e: (e["at"], e["seq"]))
         after_day = self._compute_day_snapshot(date_str)
         return {
             "press": pid,
@@ -2866,8 +3012,13 @@ class Service:
             "scope": "today",
             "day": day_ver,
             "runs": self._run_deltas(before_day, after_day),
-            "undo": False,
-        }, {"date": date_str}
+            "undo": True,
+        }, {
+            "date": date_str,
+            "prev_state": prev_state,
+            "prev_kind": prev_kind,
+            "had_row": had_row,
+        }
 
     def _periods_overlap_with(self, start: str, end: str | None) -> bool:
         for p in self._academy["periods"]:
@@ -3186,9 +3337,7 @@ class Service:
             for en in self._academy["enrolments"]:
                 if en["child"] == merge:
                     en["child"] = keep
-            for r in self._academy["usual_rides"]:
-                if r["child"] == merge:
-                    r["child"] = keep
+            # Point 18a: leave usual_rides with original child_id so rules.py keeps the kept child's ride.
             if any(self._resolve_alias(en["child"]) == keep for en in self._academy["enrolments"]):
                 keep_c["provisional"] = False
             self._bump_day(to_kst_date(recorded_at))
@@ -3499,6 +3648,7 @@ class Service:
                     "runs": [],
                 }, {"date": date_str}
             before_day = self._compute_day_snapshot(date_str)
+            replaying_ch = bool(getattr(self, "_replaying_choice", False))
             self._day_changes.append(
                 {
                     "seq": self._next_seq(),
@@ -3509,11 +3659,11 @@ class Service:
                     "value": "absent" if t_was == "absent" else "back",
                     "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                     "who_said": None,
-                    "press_action": "undo",
-                    "undo_of": target_id,
+                    **({"press_action": "choice_set"} if replaying_ch else {"press_action": "undo", "undo_of": target_id}),
                 }
             )
-            self._undone_presses.add(target_id)
+            if not replaying_ch:
+                self._undone_presses.add(target_id)
             day_ver = self._bump_day(date_str)
             after_day = self._compute_day_snapshot(date_str)
             return {
@@ -3574,6 +3724,7 @@ class Service:
                     val_obj["receive"] = _receiver_to_input(w["receive"]) if isinstance(w.get("receive"), dict) else {"kind": "not_known"}
                 if "at" in t_inp:
                     val_obj["at"] = w.get("at")
+                replaying_ch = bool(getattr(self, "_replaying_choice", False))
                 pending_changes.append(
                     {
                         "seq": self._next_seq(),
@@ -3584,8 +3735,7 @@ class Service:
                         "value": val_obj,
                         "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                         "who_said": None,
-                        "press_action": "undo",
-                        "undo_of": target_id,
+                        **({"press_action": "choice_set"} if replaying_ch else {"press_action": "undo", "undo_of": target_id}),
                     }
                 )
             applied_any = bool(pending_changes)
@@ -3602,7 +3752,7 @@ class Service:
                     "kept": "driver_last_told",
                     "runs": self._run_deltas(before_day, after_day),
                 }, {"date": date_str}
-            if applied_any or only_c_root is None:
+            if (applied_any or only_c_root is None) and not getattr(self, "_replaying_choice", False):
                 self._undone_presses.add(target_id)
             return {
                 "press": pid,
@@ -3636,6 +3786,7 @@ class Service:
                     "runs": [],
                 }, {"date": date_str}
             before_day = self._compute_day_snapshot(date_str)
+            replaying_ch = bool(getattr(self, "_replaying_choice", False))
             self._day_changes.append(
                 {
                     "seq": self._next_seq(),
@@ -3647,11 +3798,11 @@ class Service:
                     "value": copy.deepcopy(t_was),
                     "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                     "who_said": None,
-                    "press_action": "undo",
-                    "undo_of": target_id,
+                    **({"press_action": "choice_set"} if replaying_ch else {"press_action": "undo", "undo_of": target_id}),
                 }
             )
-            self._undone_presses.add(target_id)
+            if not replaying_ch:
+                self._undone_presses.add(target_id)
             day_ver = self._bump_day(date_str)
             after_day = self._compute_day_snapshot(date_str)
             return {
@@ -3685,6 +3836,7 @@ class Service:
                     "runs": [],
                 }, {"date": date_str}
             before_day = self._compute_day_snapshot(date_str)
+            replaying_ch = bool(getattr(self, "_replaying_choice", False))
             self._day_changes.append(
                 {
                     "seq": self._next_seq(),
@@ -3696,11 +3848,11 @@ class Service:
                     "value": t_was,
                     "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                     "who_said": None,
-                    "press_action": "undo",
-                    "undo_of": target_id,
+                    **({"press_action": "choice_set"} if replaying_ch else {"press_action": "undo", "undo_of": target_id}),
                 }
             )
-            self._undone_presses.add(target_id)
+            if not replaying_ch:
+                self._undone_presses.add(target_id)
             day_ver = self._bump_day(date_str)
             after_day = self._compute_day_snapshot(date_str)
             return {
@@ -3785,12 +3937,32 @@ class Service:
         if t_act == "run_set":
             date_str = t_inp["date"]
             before_day = self._compute_day_snapshot(date_str)
+            is_closed = (before_day.get("closed") or {}).get("state") == "closed"
+            saved_closed: list[dict[str, Any]] | None = None
+            check_before = before_day
+            if is_closed:
+                saved_closed = self._academy["closed_days"]
+                self._academy["closed_days"] = [cd for cd in saved_closed if cd["date"] != date_str]
+                try:
+                    check_before = self._compute_day_snapshot(date_str)
+                finally:
+                    self._academy["closed_days"] = saved_closed
             saved_runs: list[dict[str, Any]] | None = None
             if t_meta.get("kind") == "usual":
                 period_id = t_meta["period"]
                 wd = t_meta["weekday"]
                 rid = t_meta["run"]
                 prev_runs = t_meta.get("prev_runs") or []
+                aft_runs = t_meta.get("after_runs")
+                if aft_runs is not None:
+                    cur_runs = [
+                        r for r in self._academy["runs"]
+                        if r["period"] == period_id and r["weekday"] == wd and r["run"] == rid
+                    ]
+                    cur_s = sorted(cur_runs, key=lambda r: (r["from"], r["to"] or ""))
+                    aft_s = sorted(aft_runs, key=lambda r: (r["from"], r["to"] or ""))
+                    if not _json_value_equal(cur_s, aft_s):
+                        return {"press": pid, "result": "refused", "code": "changed_since"}, {}
                 if run_change_leaves_rides_without_run(
                     rides=self._academy["usual_rides"],
                     period_id=period_id,
@@ -3825,7 +3997,15 @@ class Service:
                         ov["undone_at"] = press_ts
                 scope = "today"
             after_day = self._compute_day_snapshot(date_str)
-            if run_missing_for_ride(before_day, after_day, t_inp["run"]):
+            check_after = after_day
+            if is_closed:
+                assert saved_closed is not None
+                self._academy["closed_days"] = [cd for cd in saved_closed if cd["date"] != date_str]
+                try:
+                    check_after = self._compute_day_snapshot(date_str)
+                finally:
+                    self._academy["closed_days"] = saved_closed
+            if run_missing_for_ride(check_before, check_after, t_inp["run"]):
                 if saved_runs is not None:
                     self._academy["runs"] = saved_runs
                 else:
@@ -3857,7 +4037,7 @@ class Service:
             if created_iid is not None:
                 found = next((iss for iss in self._issues if iss["issue"] == created_iid), None)
                 if found is not None:
-                    if found["known"]:
+                    if issue_touched_by_other_press(found, target_id):
                         return {"press": pid, "result": "refused", "code": "changed_since"}, {}
                     d = found["date"]
                     before_by_date[d] = self._compute_day_snapshot(d)
@@ -3875,7 +4055,13 @@ class Service:
                         d = found["date"]
                         if d not in before_by_date:
                             before_by_date[d] = self._compute_day_snapshot(d)
-                        found["given_at"] = None
+                        if "given_presses" in found:
+                            found["given_presses"] = [
+                                g for g in found["given_presses"] if g.get("_press") != target_id
+                            ]
+                            self._recompute_issue_given_at(found)
+                        else:
+                            found["given_at"] = None
                         touched_dates.add(d)
                 self._waiting_facts = [
                     wf for wf in self._waiting_facts if wf.get("press") != target_id
@@ -3936,6 +4122,57 @@ class Service:
                 "undo": False,
             }, {"date": ref_date}
 
+        if t_act == "day_closed":
+            date_str = t_inp["date"]
+            ev_list = self._closed_day_events.get(date_str) or []
+            target_ev = next((ev for ev in ev_list if ev["press"] == target_id), None)
+            if target_ev is not None:
+                later = any(
+                    not ev.get("undone")
+                    and ev["press"] != target_id
+                    and (ev["at"], ev["seq"]) >= (target_ev["at"], target_ev["seq"])
+                    for ev in ev_list
+                )
+                if later:
+                    return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+            before_day = self._compute_day_snapshot(date_str)
+            had_row = bool(t_meta.get("had_row", True))
+            prev_state = t_meta.get("prev_state")
+            prev_kind = t_meta.get("prev_kind") or "own"
+            if had_row and prev_state is not None:
+                found_cd = False
+                for cd in self._academy["closed_days"]:
+                    if cd["date"] == date_str:
+                        cd["state"] = prev_state
+                        cd["kind"] = prev_kind
+                        found_cd = True
+                        break
+                if not found_cd:
+                    self._academy["closed_days"].append({"date": date_str, "kind": prev_kind, "state": prev_state})
+            else:
+                self._academy["closed_days"] = [
+                    cd for cd in self._academy["closed_days"] if cd["date"] != date_str
+                ]
+            if target_ev is not None:
+                target_ev["undone"] = True
+                target_ev["undone_at"] = press_ts
+            self._undone_presses.add(target_id)
+            active_writers = [ev.get("writer") for ev in ev_list if not ev.get("undone") and ev.get("writer") is not None]
+            if active_writers:
+                self._meta_writers[("day_closed", date_str)] = active_writers[-1]
+            else:
+                self._meta_writers.pop(("day_closed", date_str), None)
+            day_ver = self._bump_day(date_str)
+            after_day = self._compute_day_snapshot(date_str)
+            return {
+                "press": pid,
+                "result": "done",
+                "scope": "today",
+                "day": day_ver,
+                "runs": self._run_deltas(before_day, after_day),
+                "undo": False,
+            }, {"date": date_str}
+
         return {"press": pid, "result": "refused", "code": "undo_not_possible"}, {}
 
     def _act_choice_set(
@@ -3992,7 +4229,7 @@ class Service:
         )
         # Rule 1: either side carries what the choice showed as "now". If it changed, ask again and close the old one.
         was_val = self._cur_was
-        if not _json_value_equal(was_val, live_cur):
+        if not self._ignore_was and not _json_value_equal(was_val, live_cur):
             choice["settled"] = True
             orig_pid = choice.get("orig_press_id") or choice["press"]
             self._choices.append(
@@ -4068,7 +4305,9 @@ class Service:
         elif orig["action"] == "undo" and ch_cid is not None:
             self._only_child_for_undo = ch_cid
         prev_ignore = self._ignore_was
+        prev_replaying = getattr(self, "_replaying_choice", False)
         self._ignore_was = True
+        self._replaying_choice = orig["action"] == "undo"
         try:
             ans, meta = self._apply_action(
                 pid=pid,
@@ -4083,6 +4322,7 @@ class Service:
             )
         finally:
             self._ignore_was = prev_ignore
+            self._replaying_choice = prev_replaying
             self._only_child_for_undo = prev_only_child
         if ans.get("result") == "done":
             choice["settled"] = True

@@ -109,21 +109,21 @@ class FaultCatchTests(unittest.TestCase):
         )
 
     def test_fault_b_given_closes_late_change(self) -> None:
-        orig = rules.compute_run_has_and_told
+        orig = rules._resolve_run_has_state
 
         def patched(
             run_id, van_id, date_str, period_id, weekday, issues, periods,
             places_by_id, guardians_by_id, link_map, deleted_children, **kwargs,
         ):
-            has, told, last_known_has, last_known_at = orig(
+            has, told, last_known_has, last_known_at, old_has = orig(
                 run_id, van_id, date_str, period_id, weekday, issues, periods,
                 places_by_id, guardians_by_id, link_map, deleted_children, **kwargs,
             )
             if has is not None:
                 h_ts = rules.parse_ts(has["time"])
                 if last_known_at is None or h_ts > last_known_at:
-                    return has, told, has, h_ts
-            return has, told, last_known_has, last_known_at
+                    return has, told, has, h_ts, old_has
+            return has, told, last_known_has, last_known_at, old_has
 
         self._assert_fault_caught(
             "b",
@@ -131,7 +131,7 @@ class FaultCatchTests(unittest.TestCase):
             3,
             "$.runs[?run=mon-r14].needs",
             self._plain,
-            lambda: _patch_attr(rules, "compute_run_has_and_told", patched),
+            lambda: _patch_attr(rules, "_resolve_run_has_state", patched),
         )
 
     def test_fault_c_one_driver_answer_for_other_van(self) -> None:

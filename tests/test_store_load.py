@@ -194,6 +194,43 @@ class StoreLoadTests(unittest.TestCase):
                         "ON CONFLICT (day) DO UPDATE SET version = EXCLUDED.version",
                         [ds],
                     )
+                # Include changes of period inside the seeded year(s) so load tests exercise cross-period look-backs.
+                if start_index == 0:
+                    conn.execute(
+                        "UPDATE app.period_span SET to_day = '2027-07-18'::date "
+                        "WHERE period_id = 'term-2027-1' AND to_day IS NULL"
+                    )
+                    conn.execute(
+                        "INSERT INTO app.period(id, title, active, copied_from) "
+                        "VALUES ('vac-2027-summer', 'Summer Vacation', true, 'term-2027-1') "
+                        "ON CONFLICT (id) DO NOTHING"
+                    )
+                    conn.execute(
+                        "INSERT INTO app.period_span(period_id, from_day, to_day) "
+                        "VALUES ('vac-2027-summer', '2027-07-19'::date, '2027-08-01'::date)"
+                    )
+                    conn.execute(
+                        "INSERT INTO app.period_span(period_id, from_day, to_day) "
+                        "VALUES ('term-2027-1', '2027-08-02'::date, NULL)"
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE app.period_span SET to_day = '2028-01-16'::date "
+                        "WHERE period_id = 'term-2027-1' AND to_day IS NULL"
+                    )
+                    conn.execute(
+                        "INSERT INTO app.period(id, title, active, copied_from) "
+                        "VALUES ('vac-2028-winter', 'Winter Vacation', true, 'term-2027-1') "
+                        "ON CONFLICT (id) DO NOTHING"
+                    )
+                    conn.execute(
+                        "INSERT INTO app.period_span(period_id, from_day, to_day) "
+                        "VALUES ('vac-2028-winter', '2028-01-17'::date, '2028-01-30'::date)"
+                    )
+                    conn.execute(
+                        "INSERT INTO app.period_span(period_id, from_day, to_day) "
+                        "VALUES ('term-2027-1', '2028-01-31'::date, NULL)"
+                    )
             conn.execute("VACUUM ANALYZE")
 
     def _preload_year(self) -> None:

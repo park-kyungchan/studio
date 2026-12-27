@@ -195,7 +195,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      MODULES: "tests.test_h61a tests.test_h61c tests.test_h61d tests.test_store tests.test_store_h30 tests.test_store_h32"
+      MODULES: "tests.test_h61a tests.test_h61c tests.test_h61d tests.test_h62 tests.test_h62i tests.test_h62l tests.test_store tests.test_store_h30 tests.test_store_h32 tests.test_weeks_order tests.test_weeks_people"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -242,7 +242,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      MODULES: "tests.test_store_h34 tests.test_store_h58 tests.test_web tests.test_weeks_at_random"
+      MODULES: "tests.test_store_h34 tests.test_store_h58 tests.test_web tests.test_weeks_at_random tests.test_weeks_runs"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

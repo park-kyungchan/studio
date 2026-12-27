@@ -108,6 +108,7 @@ class ToldIssue:
     kind: str  # "given" or "known"
     run_list: RunList
     usual_list: RunList | None = None
+    in_current_stretch: bool = True  # point 10b: False for tellings outside current period's unbroken tail
 
 
 def _same_run_list(
@@ -136,6 +137,8 @@ def oracle_needs(
     place: str,
     cutoff_dt: datetime,
     has_van_gone: bool = False,
+    old_list: RunList | None = None,
+    opened_by_press: bool = False,
 ) -> set[str]:
     """Pure oracle from 'The table of telling' (design 4.4) alone."""
     def _same(a: RunList, b: RunList | None, b_date: str | None = None) -> bool:
@@ -154,11 +157,19 @@ def oracle_needs(
 
     today_told = sorted((t for t in told_issues if t.date == today), key=lambda t: (t.order_at, t.seq))
     earlier_told = sorted(
-        (t for t in told_issues if t.date < today and t.usual_list is not None),
+        (t for t in told_issues if t.date < today and t.in_current_stretch and t.usual_list is not None),
         key=lambda t: (t.date, t.order_at, t.seq),
     )
     has = today_told[-1] if today_told else (earlier_told[-1] if earlier_told else None)
-    has_eq = _same(computed_now, _eff(has) if has else None, has.date if has else None)
+    # Point 10c: when tail in this period is empty and an old_list from another period exists,
+    # has stays None; if either holds a child they count as different (even if equal).
+    if opened_by_press and not today_told:
+        # Rule 14c: he takes the day for a holiday; only a run that holds a child is news.
+        has_eq = len(computed_now.entries) == 0
+    elif not today_told and has is None and old_list is not None:
+        has_eq = (len(old_list.entries) == 0) and (len(computed_now.entries) == 0)
+    else:
+        has_eq = _same(computed_now, _eff(has) if has else None, has.date if has else None)
     # Rule 9: Only an issue of today, or, when nothing was told today, what he has from before.
     today_known = sorted(
         (t for t in told_issues if t.date == today and t.kind == "known" and t.known_at is not None),
@@ -174,7 +185,12 @@ def oracle_needs(
         last_known = None
         last_known_at = None
     told_before = sorted(
-        (t for t in told_issues if t.first_told_at < cutoff_dt and _eff(t) is not None),
+        (
+            t for t in told_issues
+            if t.first_told_at < cutoff_dt
+            and (t.date == today or t.in_current_stretch)
+            and _eff(t) is not None
+        ),
         key=lambda t: (t.date, t.order_at, t.seq),
     )
     given_before = told_before[-1] if told_before else None
@@ -353,6 +369,31 @@ POINT4_LINES: tuple[str, ...] = (
     "guest_ignored",
 )
 
+POINT10_LINES: tuple[str, ...] = (
+    "a_cancelled_skipped_no_break",
+    "b_tail_reset_new_stretch",
+    "b_tail_unbroken_same_period",
+    "c_old_list_differs",
+    "c_old_list_equal_still_asks",
+    "c_old_list_both_empty_quiet",
+    "d_run_cancelled_stands",
+    "d_run_told_gone",
+    "d_gone_no_longer_stands",
+    "e_late_period_change",
+)
+
+POINT14_LINES: tuple[str, ...] = (
+    "a_closed_after_told",
+    "a_closed_after_copied",
+    "b_closed_nothing_told_quiet",
+    "c_opened_from_closed",
+    "c_undo_closing",
+    "d_told_on_closed_teaches_nothing",
+    "e_late_close_or_open",
+    "e_departure_closed_no_miss",
+    "e_undo_in_lookback",
+)
+
 
 def _at_or_before(
     p_dt: datetime,
@@ -362,10 +403,10 @@ def _at_or_before(
 ) -> bool:
     if at_dt is None:
         return True
-    if p_dt < at_dt:
-        return True
     if p_dt > at_dt:
         return False
+    # Rule 4: what a text teaches is fixed when it is made. A press that arrived after it was not in it,
+    # however early that press counts.
     return at_seq is None or p_seq <= at_seq
 
 
@@ -630,6 +671,123 @@ class Tracker:
 
         self.press_log.append((pid, action, copy.deepcopy(inp), copy.deepcopy(was), t_dt))
 
+    def _closed_state_at(
+        self,
+        target_date: str,
+        *,
+        at_dt: datetime | None = None,
+        at_seq: int | None = None,
+        undone_at_dt: datetime | None = None,
+    ) -> str | None:
+        state: str | None = None
+        for cd in self.base_academy.get("closed_days", []):
+            if cd["date"] == target_date:
+                state = cd["state"]
+        undone = self._undone_by(undone_at_dt, None) if undone_at_dt is not None else self._undone_by(at_dt, at_seq)
+        for pid, action, inp, _was, p_dt in self.press_log:
+            if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
+                continue
+            if pid in undone or action == "undo":
+                continue
+            if action == "day_closed" and inp["date"] == target_date:
+                state = inp["state"]
+        return state
+
+    def _is_closed_day(
+        self,
+        target_date: str,
+        *,
+        at_dt: datetime | None = None,
+        at_seq: int | None = None,
+        undone_at_dt: datetime | None = None,
+    ) -> bool:
+        return (
+            self._closed_state_at(target_date, at_dt=at_dt, at_seq=at_seq, undone_at_dt=undone_at_dt)
+            == "closed"
+        )
+
+    def _opened_by_press_at(
+        self,
+        target_date: str,
+        *,
+        at_dt: datetime | None = None,
+        at_seq: int | None = None,
+        undone_at_dt: datetime | None = None,
+    ) -> bool:
+        """Point 14c: True when an un-undone day_closed(open) opened a closed/undecided day."""
+        prev_state: str | None = None
+        for cd in self.base_academy.get("closed_days", []):
+            if cd["date"] == target_date:
+                prev_state = cd["state"]
+        opened = False
+        undone = self._undone_by(undone_at_dt, None) if undone_at_dt is not None else self._undone_by(at_dt, at_seq)
+        for pid, action, inp, _was, p_dt in self.press_log:
+            if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
+                continue
+            if pid in undone or action == "undo":
+                continue
+            if action == "day_closed" and inp["date"] == target_date:
+                new_state = inp["state"]
+                if new_state == "closed":
+                    opened = False
+                elif new_state == "open" and prev_state in ("closed", "undecided"):
+                    opened = True
+                prev_state = new_state
+        return opened
+
+    def _closed_cancelled_runs_on(
+        self,
+        target_date: str,
+        *,
+        at_dt: datetime | None = None,
+        at_seq: int | None = None,
+        undone_at_dt: datetime | None = None,
+        kinds_out: dict[str, str] | None = None,
+    ) -> dict[str, tuple[str, str, str]]:
+        """Point 14a: on a closed day, runs told today holding a child or copied and unanswered.
+
+        Returns run_id -> (van, leaves, ends).
+        If `kinds_out` is given, records run_id -> 'told' | 'copied'.
+        """
+        if not self._is_closed_day(target_date, at_dt=at_dt, at_seq=at_seq, undone_at_dt=undone_at_dt):
+            return {}
+        # Collect triggering issues per run (latest by (made_at, seq) supplies van/leaves).
+        best: dict[str, tuple[datetime, int, str, str, str, int | None, str]] = {}
+        for iss in self.issues.values():
+            if iss.date != target_date:
+                continue
+            made_at = iss.made_at or iss.handed_at or iss.given_at or (iss.known[0][1] if iss.known else None)
+            if made_at is None:
+                continue
+            if at_dt is not None and not _at_or_before(made_at, iss.made_seq or 0, at_dt, at_seq):
+                continue
+            if iss.withdrawn_at is not None and (at_dt is None or iss.withdrawn_at <= at_dt):
+                continue
+            for rid, (r_van, r_leaves) in iss.runs.items():
+                given_ok = any(at_dt is None or g_dt <= at_dt for g_dt, _gp in iss.given_presses)
+                van_known = any(k[0] == r_van and (at_dt is None or k[1] <= at_dt) for k in iss.known)
+                is_told = given_ok or van_known
+                is_unanswered_copy = (iss.handed_at is not None) and (not is_told)
+                if not ((is_told and len(iss.entries[rid]) > 0) or is_unanswered_copy):
+                    continue
+                kind = "told" if (is_told and len(iss.entries[rid]) > 0) else "copied"
+                # Ends: match usual if (van, leaves) equals usual at issue make time; else +20m.
+                u_runs = self.compute_runs(at_dt=made_at, at_seq=iss.made_seq, target_date=target_date, usual_only=True)
+                u_meta = u_runs.get(rid)
+                if u_meta is not None and u_meta[0] == r_van and u_meta[1] == r_leaves:
+                    ends = u_meta[2]
+                else:
+                    ends = (_at_min(target_date, r_leaves) + timedelta(minutes=20)).strftime("%H:%M")
+                cand = (made_at, iss.seq, r_van, r_leaves, ends, iss.made_seq, kind)
+                if rid not in best or cand[:2] > best[rid][:2]:
+                    best[rid] = cand
+        out: dict[str, tuple[str, str, str]] = {}
+        for rid, (_m, _s, van, leaves, ends, _ms, kind) in best.items():
+            out[rid] = (van, leaves, ends)
+            if kinds_out is not None:
+                kinds_out[rid] = kind
+        return out
+
     def compute_runs(
         self,
         *,
@@ -640,11 +798,12 @@ class Tracker:
         usual_only: bool = False,
     ) -> dict[str, tuple[str, str, str, bool]]:
         """Return run_id -> (van, leaves, ends, cancelled) from base academy + presses <= (at_dt, at_seq)."""
+        if (not usual_only) and self._is_closed_day(target_date, at_dt=at_dt, at_seq=at_seq, undone_at_dt=undone_at_dt):
+            return {}
         acad = copy.deepcopy(self.base_academy)
         runs: dict[str, tuple[str, str, str, bool]] = {
             r["run"]: (r["van"], r["leaves"], r["ends"], False) for r in acad["runs"]
         }
-        closed = False
         undone = self._undone_by(undone_at_dt, None) if undone_at_dt is not None else self._undone_by(at_dt, at_seq)
         for pid, action, inp, _was, p_dt in self.press_log:
             if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
@@ -660,10 +819,6 @@ class Tracker:
                         runs[inp["run"]] = (inp["van"], inp["leaves"], inp["ends"] or "16:30", False)
                 elif inp["date"] == target_date:
                     runs[inp["run"]] = (inp["van"], inp["leaves"], inp["ends"] or "16:30", inp["kind"] == "cancelled")
-            elif action == "day_closed" and not usual_only and inp["date"] == target_date:
-                closed = inp["state"] == "closed"
-        if closed:
-            return {}
         return runs
 
     def compute_lists(
@@ -844,17 +999,24 @@ class Tracker:
 
     def issue_entries_input(self, run_ids: list[str], *, date_str: str = TODAY) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
         lists = self.compute_lists(at_dt=self.now_dt, target_date=date_str)
+        closed_canc = self._closed_cancelled_runs_on(date_str, at_dt=self.now_dt)
         run_meta: list[dict[str, str]] = []
         entries: list[dict[str, Any]] = []
         for rid in run_ids:
-            rl = lists[rid]
-            run_meta.append({"run": rid, "van": rl.van, "leaves": rl.leaves})
-            for cid, stop, rk, at in sorted(rl.entries):
-                rec = {"kind": "call", "who": rk[1]} if rk[0] == "call" else {"kind": rk[0]}
-                item: dict[str, Any] = {"child": cid, "run": rid, "stop": stop, "receive": rec}
-                if at is not None:
-                    item["at"] = at
-                entries.append(item)
+            if rid in lists:
+                rl = lists[rid]
+                run_meta.append({"run": rid, "van": rl.van, "leaves": rl.leaves})
+                for cid, stop, rk, at in sorted(rl.entries):
+                    rec = {"kind": "call", "who": rk[1]} if rk[0] == "call" else {"kind": rk[0]}
+                    item: dict[str, Any] = {"child": cid, "run": rid, "stop": stop, "receive": rec}
+                    if at is not None:
+                        item["at"] = at
+                    entries.append(item)
+            elif rid in closed_canc:
+                van, leaves, _ends = closed_canc[rid]
+                run_meta.append({"run": rid, "van": van, "leaves": leaves})
+            else:
+                raise KeyError(f"run {rid} not standing on {date_str}")
         return run_meta, entries
 
     def _run_way(
@@ -992,7 +1154,9 @@ class Tracker:
             u_all = self.compute_lists(at_dt=made_at, at_seq=iss.made_seq, target_date=iss.date, usual_only=True)
             usual_rl = u_all.get(rid)
             day_run = self.compute_runs(at_dt=made_at, at_seq=iss.made_seq, target_date=iss.date).get(rid)
-            cancelled_today = (day_run is not None and day_run[3]) or rl.cancelled
+            # Point 14d: what is told on a closed day is a cancellation for that day and teaches nothing.
+            closed_at_make = self._is_closed_day(iss.date, at_dt=made_at, at_seq=iss.made_seq)
+            cancelled_today = closed_at_make or (day_run is not None and day_run[3]) or rl.cancelled
             today_off_reasons = self._today_only_off_with_reasons(
                 rid, at_dt=made_at, at_seq=iss.made_seq, target_date=iss.date
             )
@@ -1010,7 +1174,7 @@ class Tracker:
                 # Track how often evaluating at read time (now_dt) instead of made_at would differ.
                 u_now = self.compute_lists(at_dt=now_dt, target_date=iss.date, usual_only=True).get(rid)
                 dr_now = self.compute_runs(at_dt=now_dt, target_date=iss.date).get(rid)
-                canc_now = (dr_now is not None and dr_now[3]) or rl.cancelled
+                canc_now = self._is_closed_day(iss.date, at_dt=now_dt) or (dr_now is not None and dr_now[3]) or rl.cancelled
                 off_now = self._today_only_off(rid, at_dt=now_dt, target_date=iss.date)
                 ku_if_now = _reckon_known_usual(
                     prev_known_usual,
@@ -1039,21 +1203,60 @@ class Tracker:
 
     def expected_all(self, now_dt: datetime) -> dict[str, tuple[set[str], bool, frozenset[str], str]]:
         """Return run_id -> (needs, missed, van_gone_children, place) reckoned from presses alone."""
-        cur_runs = self.compute_runs(at_dt=now_dt)
-        cur_lists = self.compute_lists(at_dt=now_dt)
+        closed_now = self._is_closed_day(TODAY, at_dt=now_dt)
+        closed_canc = self._closed_cancelled_runs_on(TODAY, at_dt=now_dt) if closed_now else {}
+        if closed_now and not closed_canc:
+            return {}
+        cur_runs = {} if closed_now else self.compute_runs(at_dt=now_dt)
+        cur_lists = {} if closed_now else self.compute_lists(at_dt=now_dt)
         usual_lists = self.compute_lists(at_dt=now_dt, target_date=TODAY, usual_only=True)
+        opened_by_press = (not closed_now) and self._opened_by_press_at(TODAY, at_dt=now_dt)
+
+        all_runs_meta: dict[str, tuple[str, str, str, bool, bool]] = {
+            rid: (van, leaves, ends, cancelled, False)
+            for rid, (van, leaves, ends, cancelled) in cur_runs.items()
+        }
+        for rid, (van, leaves, ends) in closed_canc.items():
+            if rid not in all_runs_meta:
+                all_runs_meta[rid] = (van, leaves, ends, True, True)
+
         out: dict[str, tuple[set[str], bool, frozenset[str], str]] = {}
-        for rid, (van, leaves, ends, _cancelled) in cur_runs.items():
+        for rid, (van, leaves, ends, _cancelled, is_closed_canc) in all_runs_meta.items():
             cutoff_dt = _at_min(TODAY, leaves) - timedelta(minutes=20)
-            # Rule 8: the list at the cutoff holds every press made before it that was not undone before it.
-            at_cut_lists = self.compute_lists(at_dt=cutoff_dt)
-            comp_now = cur_lists[rid]
-            comp_cut = at_cut_lists.get(rid, RunList(van=van, leaves=leaves, cancelled=False, entries=frozenset()))
-            place = self.place_of(rid, now_dt)
+            leave_dt = _at_min(TODAY, leaves)
+            end_dt = _at_min(TODAY, ends)
+            if now_dt >= end_dt:
+                place = "over"
+            elif now_dt >= leave_dt:
+                place = "on_the_road"
+            elif now_dt >= cutoff_dt:
+                place = "late"
+            else:
+                place = "open"
+
+            # Rule 8 + 14e: the list at the cutoff holds every press made before it that was not undone before it.
+            closed_at_cut = self._is_closed_day(TODAY, at_dt=cutoff_dt)
+            if closed_at_cut:
+                cc_cut = self._closed_cancelled_runs_on(TODAY, at_dt=cutoff_dt)
+                if rid in cc_cut:
+                    cv, cl, _ce = cc_cut[rid]
+                    comp_cut = RunList(van=cv, leaves=cl, cancelled=True, entries=frozenset())
+                else:
+                    comp_cut = RunList(van=van, leaves=leaves, cancelled=False, entries=frozenset())
+            else:
+                at_cut_lists = self.compute_lists(at_dt=cutoff_dt)
+                comp_cut = at_cut_lists.get(rid, RunList(van=van, leaves=leaves, cancelled=False, entries=frozenset()))
+            comp_now = (
+                RunList(van=van, leaves=leaves, cancelled=True, entries=frozenset())
+                if is_closed_canc
+                else cur_lists[rid]
+            )
 
             active_for_run, told = self._build_told_for_run(
                 rid, van, now_dt=now_dt, target_date=TODAY
             )
+            # Point 14c: when opened by a press, the driver takes it for a holiday -> has is None until told today.
+            told_for_oracle = [t for t in told if t.date == TODAY] if opened_by_press else told
 
             today_active = [iss for iss in active_for_run if iss.date == TODAY]
             def _iss_time(iss: _IssueRec) -> tuple[datetime, int]:
@@ -1068,39 +1271,67 @@ class Tracker:
                     rv, rl_t = latest.runs[rid]
                     copied = RunList(van=rv, leaves=rl_t, cancelled=False, entries=latest.entries[rid])
 
-            # Design 4.4 + points 7 & 8:
-            # - missed compares the list as it stood at departure (exclude_undone=False)
-            #   against what the driver of that van had been told strictly before departure.
-            # - van_gone compares computed list now against departure with undos by now removed (point 7).
+            # Design 4.4 + points 7, 8, & 14e:
             exp_missed = False
             vg_children: set[str] = set()
             if place in ("on_the_road", "over"):
-                leave_dt = _at_min(TODAY, leaves)
                 leave_check_dt = leave_dt - timedelta(microseconds=1)
-                at_leave_rl = self.compute_lists(at_dt=leave_check_dt).get(
-                    rid, RunList(van=van, leaves=leaves, cancelled=False, entries=frozenset())
-                )
-                leave_van = at_leave_rl.van or van
-                _, told_at_leave = self._build_told_for_run(
-                    rid, leave_van, now_dt=leave_check_dt, target_date=TODAY
-                )
-                tl_today = sorted((t for t in told_at_leave if t.date == TODAY), key=lambda t: (t.order_at, t.seq))
-                tl_earlier = sorted(
-                    (t for t in told_at_leave if t.date < TODAY and t.usual_list is not None),
-                    key=lambda t: (t.date, t.order_at, t.seq),
-                )
-                has_at_leave = tl_today[-1] if tl_today else (tl_earlier[-1] if tl_earlier else None)
-                has_at_leave_rl = (
-                    (has_at_leave.run_list if has_at_leave.date == TODAY else has_at_leave.usual_list)
-                    if has_at_leave is not None
-                    else None
-                )
-                exp_missed = not _same_run_list(
-                    at_leave_rl,
-                    has_at_leave_rl,
-                    has_at_leave.date if has_at_leave is not None else None,
-                    today=TODAY,
-                )
+                closed_at_leave = self._is_closed_day(TODAY, at_dt=leave_check_dt)
+                opened_at_leave = (not closed_at_leave) and self._opened_by_press_at(TODAY, at_dt=leave_check_dt)
+                if closed_at_leave:
+                    cc_leave = self._closed_cancelled_runs_on(TODAY, at_dt=leave_check_dt)
+                    if rid in cc_leave:
+                        lv, ll, _le = cc_leave[rid]
+                        at_leave_rl = RunList(van=lv, leaves=ll, cancelled=True, entries=frozenset())
+                        leave_van = lv or van
+                        _, told_at_leave = self._build_told_for_run(
+                            rid, leave_van, now_dt=leave_check_dt, target_date=TODAY
+                        )
+                        tl_today = sorted((t for t in told_at_leave if t.date == TODAY), key=lambda t: (t.order_at, t.seq))
+                        tl_earlier = sorted(
+                            (t for t in told_at_leave if t.date < TODAY and t.usual_list is not None),
+                            key=lambda t: (t.date, t.order_at, t.seq),
+                        )
+                        has_at_leave = tl_today[-1] if tl_today else (tl_earlier[-1] if tl_earlier else None)
+                        has_at_leave_rl = (
+                            (has_at_leave.run_list if has_at_leave.date == TODAY else has_at_leave.usual_list)
+                            if has_at_leave is not None
+                            else None
+                        )
+                        exp_missed = not _same_run_list(
+                            at_leave_rl,
+                            has_at_leave_rl,
+                            has_at_leave.date if has_at_leave is not None else None,
+                            today=TODAY,
+                        )
+                    else:
+                        # Point 14e: closed holiday at departure -> nobody was on the list then -> no miss.
+                        exp_missed = False
+                else:
+                    at_leave_rl = self.compute_lists(at_dt=leave_check_dt).get(
+                        rid, RunList(van=van, leaves=leaves, cancelled=False, entries=frozenset())
+                    )
+                    leave_van = at_leave_rl.van or van
+                    _, told_at_leave = self._build_told_for_run(
+                        rid, leave_van, now_dt=leave_check_dt, target_date=TODAY
+                    )
+                    tl_today = sorted((t for t in told_at_leave if t.date == TODAY), key=lambda t: (t.order_at, t.seq))
+                    tl_earlier = [] if opened_at_leave else sorted(
+                        (t for t in told_at_leave if t.date < TODAY and t.usual_list is not None),
+                        key=lambda t: (t.date, t.order_at, t.seq),
+                    )
+                    has_at_leave = tl_today[-1] if tl_today else (tl_earlier[-1] if tl_earlier else None)
+                    has_at_leave_rl = (
+                        (has_at_leave.run_list if has_at_leave.date == TODAY else has_at_leave.usual_list)
+                        if has_at_leave is not None
+                        else None
+                    )
+                    exp_missed = not _same_run_list(
+                        at_leave_rl,
+                        has_at_leave_rl,
+                        has_at_leave.date if has_at_leave is not None else None,
+                        today=TODAY,
+                    )
 
                 if not comp_now.cancelled:
                     at_leave_vg = self.compute_lists(at_dt=leave_check_dt, undone_at_dt=now_dt).get(rid)
@@ -1123,10 +1354,14 @@ class Tracker:
                                         or (p_inp.get("scope") == "from_date" and p_inp.get("date", "") <= TODAY)
                                     )
                                 )
+                                or (act == "day_closed" and p_inp.get("date") == TODAY)
                                 or (
                                     act == "undo"
                                     and self.press_by_id[p_inp["press"]]["input"].get("date") == TODAY
-                                    and _undo_touches_child(self.press_by_id[p_inp["press"]], cid)
+                                    and (
+                                        _undo_touches_child(self.press_by_id[p_inp["press"]], cid)
+                                        or self.press_by_id[p_inp["press"]]["action"] == "day_closed"
+                                    )
                                 )
                             )
                         ]
@@ -1141,9 +1376,10 @@ class Tracker:
                             vg_children.add(cid)
 
             exp_needs = oracle_needs(
-                comp_now, comp_cut, told, copied,
+                comp_now, comp_cut, told_for_oracle, copied,
                 usual_now=usual_lists.get(rid),
                 today=TODAY, place=place, cutoff_dt=cutoff_dt, has_van_gone=bool(vg_children),
+                opened_by_press=opened_by_press,
             )
             out[rid] = (exp_needs, exp_missed, frozenset(vg_children), place)
         return out
@@ -1612,25 +1848,36 @@ class TellingTableTests(unittest.TestCase):
 
                     steps: list[str] = []
                     counted = False
+                    refused_msg: str | None = None
                     try:
                         if ev.is_undo:
                             base_pid, base_ans, base_steps = _fire_event(tr, ev.base_name, ctx)
                             steps.extend(base_steps)
                             if base_ans.get("result") != "done" or not base_ans.get("undo"):
-                                impossible_cells.append((ev.name, place, state, f"base returned result={base_ans.get('result')} undo={base_ans.get('undo')}"))
-                                continue
-                            undo_time = ev_time + timedelta(seconds=10)
-                            tr.set_time(_iso(undo_time))
-                            ev_ans = tr.send("undo", {"press": base_pid})
-                            steps.append(f"{_iso(undo_time)} undo({base_pid})")
-                            check_base_time = undo_time
+                                refused_msg = f"REFUSED base returned result={base_ans.get('result')} undo={base_ans.get('undo')} code={base_ans.get('code', '')}"
+                            else:
+                                undo_time = ev_time + timedelta(seconds=10)
+                                tr.set_time(_iso(undo_time))
+                                ev_ans = tr.send("undo", {"press": base_pid})
+                                steps.append(f"{_iso(undo_time)} undo({base_pid})")
+                                check_base_time = undo_time
                         else:
                             _, ev_ans, ev_steps = _fire_event(tr, ev.name, ctx)
                             steps.extend(ev_steps)
                             check_base_time = ev_time
 
-                        if ev_ans.get("result") != "done":
-                            impossible_cells.append((ev.name, place, state, f"service returned {ev_ans.get('result')}:{ev_ans.get('code', '')}"))
+                        if refused_msg is None and ev_ans.get("result") != "done":
+                            refused_msg = f"REFUSED service returned {ev_ans.get('result')}:{ev_ans.get('code', '')}"
+
+                        if refused_msg is not None:
+                            stats[(ev.name, state)][1] += 1
+                            counted = True
+                            failed_cells.append((ev.name, place, state, refused_msg, steps))
+                            if refused_msg not in causes:
+                                causes[refused_msg] = (1, f"{ev.name} @ {place} / {state}", steps)
+                            else:
+                                cnt, lbl, stp = causes[refused_msg]
+                                causes[refused_msg] = (cnt + 1, lbl, stp)
                             continue
 
                         stats[(ev.name, state)][1] += 1
@@ -1680,7 +1927,7 @@ class TellingTableTests(unittest.TestCase):
             f"(runs with van_gone: {miss_stats.get('van_gone_true', 0)}, "
             f"children: {miss_stats.get('van_gone_children', 0)})"
         )
-        self.assertGreaterEqual(tested_cells, 1988, f"too few tested cells: {tested_cells} < 1988")
+        self.assertGreaterEqual(tested_cells, 2756, f"too few tested cells: {tested_cells} < 2756")
 
         header = f"{'event':<30}" + "".join(f"{st[:10]:>12}" for st in STATES)
         print("\n" + header)
@@ -1706,6 +1953,251 @@ class TellingTableTests(unittest.TestCase):
                 print(f"  {cnt:4d}x [{lbl}] {ck}")
                 print(f"         presses: {' ; '.join(stp)}")
             self.fail(f"{len(failed_cells)} failing cells in {len(causes)} cause groups")
+
+
+class Point14DayClosedTests(unittest.TestCase):
+    """Named tests for each part (a, b, c, d, e) and each undo of point 14."""
+
+    def _new_tr(self, closed_days: list[dict[str, Any]] | None = None) -> Tracker:
+        ac = _make_academy()
+        if closed_days is not None:
+            ac["closed_days"] = closed_days
+        return Tracker(ac)
+
+    def _check(self, tr: Tracker, label: str, *, target_date: str = TODAY) -> None:
+        st, day = tr.svc.request(DEVICE, "GET", f"/api/day/{target_date}")
+        self.assertEqual(st, 200, f"{label}: HTTP {st}: {day}")
+        expected = tr.expected_all(tr.now_dt) if target_date == TODAY else {}
+        actual_runs = {r["run"]: r for r in day["runs"]}
+        actual_vg_by_run: dict[str, set[str]] = {}
+        for a in day["attention"]:
+            if a["code"] == "van_gone" and a.get("run") is not None and a.get("child") is not None:
+                actual_vg_by_run.setdefault(a["run"], set()).add(a["child"])
+        diffs = []
+        for rid in sorted(set(expected) | set(actual_runs)):
+            if rid not in expected:
+                diffs.append(f"{rid}: unexpected_run")
+                continue
+            exp_needs, exp_missed, exp_vg, place = expected[rid]
+            r = actual_runs.get(rid)
+            if r is None:
+                diffs.append(f"{rid}: missing_run (exp needs={sorted(exp_needs)})")
+                continue
+            act_needs = set(r["needs"]) - EXCLUDED_NEEDS
+            if exp_needs != act_needs:
+                diffs.append(f"{rid}: needs exp={sorted(exp_needs)} act={sorted(act_needs)}")
+            if place in ("on_the_road", "over"):
+                if exp_missed != bool(r["missed"]):
+                    diffs.append(f"{rid}: missed exp={exp_missed} act={bool(r['missed'])}")
+                act_vg = frozenset(actual_vg_by_run.get(rid, set()))
+                if exp_vg != act_vg:
+                    diffs.append(f"{rid}: van_gone exp={sorted(exp_vg)} act={sorted(act_vg)}")
+        self.assertEqual(diffs, [], f"{label}: " + "; ".join(diffs))
+
+    def _undo_press(self, tr: Tracker, ans: dict[str, Any], pid: str, label: str) -> None:
+        self.assertEqual(ans.get("result"), "done", f"{label}: base press failed: {ans}")
+        self.assertTrue(ans.get("undo"), f"{label}: day_closed must be undoable: {ans}")
+        uans = tr.send("undo", {"press": pid})
+        self.assertEqual(uans.get("result"), "done", f"{label}: undo refused: {uans}")
+
+    def test_p14a_closed_after_given_holds_child(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T13:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        self._check(tr, "14a_given")
+
+    def test_p14a_closed_after_known_holds_child(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("driver_knows", {"date": TODAY, "runs": rm, "entries": ents, "how": "i_called"})
+        tr.set_time(f"{TODAY}T13:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        self._check(tr, "14a_known")
+
+    def test_p14a_closed_after_copied_not_answered(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_handed", {"issue": "i1", "date": TODAY, "runs": rm, "entries": ents, "text": "t"})
+        tr.set_time(f"{TODAY}T13:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        self._check(tr, "14a_copied")
+
+    def test_p14a_closed_after_given_then_told_cancelled_is_quiet(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T13:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        tr.set_time(f"{TODAY}T13:05:00+09:00")
+        rm_c, ents_c = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm_c, "entries": ents_c, "without_text": True})
+        self._check(tr, "14a_told_cancelled")
+
+    def test_p14a_closed_after_given_empty_does_not_stand(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r2"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T13:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        self._check(tr, "14a_empty_given")
+
+    def test_p14b_closed_nothing_told_today_quiet(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T13:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        self._check(tr, "14b_closed_last_week_told")
+
+    def test_p14c_open_closed_holiday_resets_has_and_asks_give(self) -> None:
+        tr = self._new_tr([{"date": TODAY, "kind": "public_holiday", "state": "closed"}])
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "open"}, was="closed")
+        self._check(tr, "14c_open_closed_holiday")
+        st, day = tr.svc.request(DEVICE, "GET", f"/api/day/{TODAY}")
+        self.assertEqual(st, 200)
+        r1 = next(r for r in day["runs"] if r["run"] == "r1")
+        self.assertIsNone(r1["has"], f"14c: expected has=None until told today, got {r1['has']}")
+
+    def test_p14c_open_closed_by_press_resets_has_and_asks_give(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T11:30:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "open"}, was="closed")
+        self._check(tr, "14c_open_after_close_press")
+
+    def test_p14c_open_undecided_holiday_resets_has_and_asks_give(self) -> None:
+        tr = self._new_tr([{"date": TODAY, "kind": "public_holiday", "state": "undecided"}])
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "open"}, was="undecided")
+        self._check(tr, "14c_open_undecided_holiday")
+
+    def test_p14d_told_on_closed_day_teaches_nothing(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{TWO_WEEKS_AGO}T12:00:00+09:00")
+        rm0, ents0 = tr.issue_entries_input(["r1"], date_str=TWO_WEEKS_AGO)
+        tr.send("list_given", {"date": TWO_WEEKS_AGO, "runs": rm0, "entries": ents0, "without_text": True})
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm1, ents1 = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm1, "entries": ents1, "without_text": True})
+        tr.set_time(f"{LAST_WEEK}T13:00:00+09:00")
+        tr.send("day_closed", {"date": LAST_WEEK, "state": "closed"}, was=None)
+        tr.set_time(f"{LAST_WEEK}T13:05:00+09:00")
+        rm_c, ents_c = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm_c, "entries": ents_c, "without_text": True})
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        self._check(tr, "14d_next_week_keeps_usual")
+
+    def test_p14e_open_inside_cutoff_asks_driver(self) -> None:
+        tr = self._new_tr([{"date": TODAY, "kind": "public_holiday", "state": "closed"}])
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T15:35:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "open"}, was="closed")
+        self._check(tr, "14e_open_late")
+
+    def test_p14e_open_after_departure_no_miss_and_van_gone(self) -> None:
+        tr = self._new_tr([{"date": TODAY, "kind": "public_holiday", "state": "closed"}])
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T15:55:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "open"}, was="closed")
+        self._check(tr, "14e_open_after_departure")
+
+    def test_p14e_close_inside_cutoff_asks_driver(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T15:35:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        self._check(tr, "14e_close_late")
+
+    def test_p14e_close_after_departure_no_miss(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T15:55:00+09:00")
+        tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None)
+        self._check(tr, "14e_close_after_departure")
+
+    def test_p14_undo_close_before_cutoff(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        ans = tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None, press_id="p_cls")
+        tr.set_time(f"{TODAY}T12:10:00+09:00")
+        self._undo_press(tr, ans, "p_cls", "undo_close_before_cutoff")
+        self._check(tr, "undo_close_before_cutoff")
+
+    def test_p14_undo_close_between_cutoff_and_departure(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        ans = tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None, press_id="p_cls")
+        tr.set_time(f"{TODAY}T15:35:00+09:00")
+        self._undo_press(tr, ans, "p_cls", "undo_close_between")
+        self._check(tr, "undo_close_between")
+
+    def test_p14_undo_close_after_departure(self) -> None:
+        tr = self._new_tr()
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        ans = tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None, press_id="p_cls")
+        tr.set_time(f"{TODAY}T15:55:00+09:00")
+        self._undo_press(tr, ans, "p_cls", "undo_close_after_dep")
+        self._check(tr, "undo_close_after_dep")
+
+    def test_p14_undo_open_from_closed(self) -> None:
+        tr = self._new_tr([{"date": TODAY, "kind": "public_holiday", "state": "closed"}])
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        ans = tr.send("day_closed", {"date": TODAY, "state": "open"}, was="closed", press_id="p_opn")
+        tr.set_time(f"{TODAY}T12:10:00+09:00")
+        self._undo_press(tr, ans, "p_opn", "undo_open_from_closed")
+        self._check(tr, "undo_open_from_closed")
+
+    def test_p14_undo_open_from_undecided(self) -> None:
+        tr = self._new_tr([{"date": TODAY, "kind": "public_holiday", "state": "undecided"}])
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        ans = tr.send("day_closed", {"date": TODAY, "state": "open"}, was="undecided", press_id="p_opn")
+        tr.set_time(f"{TODAY}T12:10:00+09:00")
+        self._undo_press(tr, ans, "p_opn", "undo_open_from_undecided")
+        self._check(tr, "undo_open_from_undecided")
+
+    def test_p14_undo_close_from_undecided(self) -> None:
+        tr = self._new_tr([{"date": TODAY, "kind": "public_holiday", "state": "undecided"}])
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        ans = tr.send("day_closed", {"date": TODAY, "state": "closed"}, was="undecided", press_id="p_cls")
+        tr.set_time(f"{TODAY}T12:10:00+09:00")
+        self._undo_press(tr, ans, "p_cls", "undo_close_from_undecided")
+        self._check(tr, "undo_close_from_undecided")
 
 
 if __name__ == "__main__":

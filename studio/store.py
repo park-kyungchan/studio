@@ -44,6 +44,7 @@ from studio.rules import (
     run_change_leaves_rides_without_run,
     run_missing_for_ride,
     same_queue_writer,
+    standing_usual_ride,
     to_kst_date,
     usual_ride_field_writer,
     weekday_of,
@@ -543,6 +544,22 @@ def rows_to_day_inputs(snapshot: dict[str, Any], *, as_of: datetime | None = Non
             }
         )
 
+    closed_day_events: list[dict[str, Any]] = []
+    for ev in snapshot.get("closed_day_events") or []:
+        closed_day_events.append(
+            {
+                "press": ev["press"],
+                "state": ev["state"],
+                "prev_state": ev.get("prev_state"),
+                "had_row": bool(ev.get("had_row", True)),
+                "at": parse_ts(ev["at"]),
+                "seq": int(ev.get("seq", 0)),
+                "undone": bool(ev.get("undone")),
+                "undone_at": parse_ts(ev["undone_at"]) if ev.get("undone_at") is not None else None,
+            }
+        )
+    closed_day_events.sort(key=lambda e: (e["at"], e["seq"]))
+
     return {
         "date_str": snapshot["date"],
         "gen": int(snapshot.get("generation", 1)),
@@ -560,6 +577,7 @@ def rows_to_day_inputs(snapshot: dict[str, Any], *, as_of: datetime | None = Non
         "deleted_children": set(snapshot.get("deleted_children") or []),
         "fresh_rides": fresh_rides,
         "day_presses": day_presses,
+        "closed_day_events": closed_day_events,
     }
 
 
@@ -572,6 +590,58 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
 
     date_str = snapshot["date"]
     period_id = snapshot.get("period_id")
+    base_periods: list[dict[str, Any]] = list(snapshot.get("periods") or [])
+    period_changes_raw = snapshot.get("period_changes") or []
+    period_changes = sorted(
+        (
+            {
+                "action": pc["action"],
+                "period": pc["period"],
+                "from": pc.get("from"),
+                "to": pc.get("to"),
+                "prev_to": pc.get("prev_to"),
+                "at": parse_ts(pc["at"]),
+                "seq": int(pc.get("seq", 0)),
+            }
+            for pc in period_changes_raw
+        ),
+        key=lambda x: (x["at"], x["seq"]),
+        reverse=True,
+    )
+    period_boundaries = sorted({pc["at"] for pc in period_changes})
+    periods_cache: dict[int, list[dict[str, Any]]] = {}
+
+    def _periods_at(target_dt: datetime) -> list[dict[str, Any]]:
+        if not period_changes or target_dt >= period_boundaries[-1]:
+            return base_periods
+        pb = bisect_right(period_boundaries, target_dt)
+        if pb in periods_cache:
+            return periods_cache[pb]
+        s_periods = copy.deepcopy(base_periods)
+        by_id = {p["period"]: p for p in s_periods}
+        for pc in period_changes:
+            if pc["at"] <= target_dt:
+                break
+            p_obj = by_id.get(pc["period"])
+            if p_obj is None:
+                continue
+            spans = p_obj.get("spans") or []
+            if pc["action"] in ("period_open", "period_again"):
+                for idx in range(len(spans) - 1, -1, -1):
+                    if spans[idx].get("from") == pc["from"] and spans[idx].get("to") == pc["to"]:
+                        del spans[idx]
+                        break
+            elif pc["action"] == "period_close" and spans:
+                spans[-1]["to"] = pc["prev_to"]
+        periods_cache[pb] = s_periods
+        return s_periods
+
+    def _period_id_at(target_dt: datetime) -> str | None:
+        if not period_changes or target_dt >= period_boundaries[-1]:
+            return period_id
+        p_then = period_for_date(_periods_at(target_dt), date_str)
+        return p_then["period"] if p_then is not None else None
+
     weekday = weekday_of(date_str)
     aliases: dict[str, str] = dict(snapshot.get("aliases") or {})
     alias_times_raw = snapshot.get("alias_times") or {}
@@ -619,16 +689,19 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
 
     all_changes: list[dict[str, Any]] = []
     for ch in snapshot.get("day_changes") or []:
+        rc = resolve_alias(ch["child"], aliases) if aliases else ch["child"]
         item = {
             "seq": int(ch["seq"]),
             "press": ch["press"],
             "date": ch["date"],
-            "child": resolve_alias(ch["child"], aliases) if aliases else ch["child"],
+            "child": rc,
             "aspect": ch["aspect"],
             "value": ch["value"],
             "at": parse_ts(ch["at"]),
             "who_said": ch.get("who_said"),
         }
+        if rc != ch["child"]:
+            item["_orig_child"] = ch["child"]
         if ch.get("way") is not None:
             item["way"] = ch["way"]
         if ch.get("press_action") is not None:
@@ -674,10 +747,52 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
             a_item["undo_of"] = ar["undo_of"]
         all_arrivals.append(a_item)
 
-    enrolments_by_child: dict[str, list[dict[str, Any]]] = {}
-    for en in clean_enrolments:
-        en_cid = resolve_alias(en["child"], aliases) if aliases else en["child"]
-        enrolments_by_child.setdefault(en_cid, []).append(en)
+    def _by_child(rows: list[dict[str, Any]], alias_map: dict[str, str] | None) -> dict[str, list[dict[str, Any]]]:
+        by_child: dict[str, list[dict[str, Any]]] = {}
+        for en in rows:
+            ec = resolve_alias(en["child"], alias_map) if alias_map else en["child"]
+            by_child.setdefault(ec, []).append(dict(en, child=ec) if ec != en["child"] else en)
+        return by_child
+
+    # Point 8: an enrolment that was set or ended after a moment stood otherwise at that moment.
+    # Its terms carry the whole of it: an end cuts them at the last day.
+    term_hist = [
+        (
+            None if t["valid_from_at"] in (None, "-infinity") else parse_ts(t["valid_from_at"]),
+            None if t.get("superseded_at") in (None, "infinity") else parse_ts(t["superseded_at"]),
+            t,
+        )
+        for t in (snapshot.get("enrolment_terms_history") or [])
+    ]
+    term_boundaries = sorted({x for vf, sup, _ in term_hist for x in (vf, sup) if x is not None})
+    enrolments_cache: dict[int, tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]] = {}
+
+    def _enrolments_at(target_dt: datetime) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+        eb = bisect_right(term_boundaries, target_dt)
+        cached = enrolments_cache.get(eb)
+        if cached is not None:
+            return cached
+        rows = clean_enrolments
+        if eb < len(term_boundaries):
+            changed = {t["enrolment"] for vf, sup, t in term_hist if any(x is not None and x > target_dt for x in (vf, sup))}
+            in_hist = {int(t["seq"]) for _vf, _sup, t in term_hist}
+            rows = []
+            for raw, clean in zip(snapshot.get("enrolments") or [], clean_enrolments, strict=True):
+                if raw["enrolment"] not in changed:
+                    rows.append(clean)
+                    continue
+                terms = [t for t in (raw.get("terms") or []) if int(t["seq"]) not in in_hist] + [
+                    t
+                    for vf, sup, t in term_hist
+                    if t["enrolment"] == raw["enrolment"]
+                    and (vf is None or vf <= target_dt)
+                    and (sup is None or sup > target_dt)
+                ]
+                rows.append(_strip_enrolment_internal(dict(raw, left=None, leave_reason=None, terms=terms)))
+        out = (rows, _by_child(rows, aliases or None))
+        enrolments_cache[eb] = out
+        return out
+
     changes_by_child: dict[str, list[dict[str, Any]]] = {}
     for ch in all_changes:
         changes_by_child.setdefault(ch["child"], []).append(ch)
@@ -831,6 +946,7 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
                 "value": ch["value"],
                 "at": parse_ts(ch["at"]),
                 "who_said": ch.get("who_said"),
+                **({"_orig_child": ch["child"]} if cur_aliases and resolve_alias(ch["child"], cur_aliases) != ch["child"] else {}),
                 **({"way": ch["way"]} if ch.get("way") is not None else {}),
                 **({"press_action": ch["press_action"]} if ch.get("press_action") is not None else {}),
                 **({"undo_of": ch["undo_of"]} if ch.get("undo_of") is not None else {}),
@@ -851,10 +967,8 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
             }
             for ar in (snapshot.get("arrivals") or [])
         ]
-        en_by_c: dict[str, list[dict[str, Any]]] = {}
-        for en in clean_enrolments:
-            ec = resolve_alias(en["child"], cur_aliases) if cur_aliases else en["child"]
-            en_by_c.setdefault(ec, []).append(en)
+        s_enrolments = _enrolments_at(target_dt)[0]
+        en_by_c = _by_child(s_enrolments, cur_aliases)
         ch_by_c: dict[str, list[dict[str, Any]]] = {}
         for ch in raw_ch:
             ch_by_c.setdefault(ch["child"], []).append(ch)
@@ -866,8 +980,9 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
             if vf is None or vf <= target_dt:
                 ec = resolve_alias(entry["child"], cur_aliases) if cur_aliases else entry["child"]
                 lm[(ec, pid)] = entry
+        s_period_id = _period_id_at(target_dt)
         s_runs_map = _day_runs_for_date(
-            period_id, weekday, s_runs, all_overrides, date_str, target_dt, exclude_undone=exclude_undone
+            s_period_id, weekday, s_runs, all_overrides, date_str, target_dt, exclude_undone=exclude_undone
         )
         c_by_id = {
             c["child"]: c
@@ -879,14 +994,14 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
             st = _resolve_child_day_state(
                 cid,
                 date_str,
-                period_id,
+                s_period_id,
                 weekday,
                 target_dt,
                 target_dt,
                 s_rides,
                 raw_ch,
                 raw_ar,
-                clean_enrolments,
+                s_enrolments,
                 places_by_id,
                 guardians_by_id,
                 lm,
@@ -934,18 +1049,22 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
         hist_cache = mc["hist_cache"]
         views_cache = mc["views_cache"]
         prev_state = mc["prev_state"]
+        pb = bisect_right(period_boundaries, target_dt) if period_boundaries else 0
         rb = bisect_right(runs_boundaries, target_dt)
         db = bisect_right(rides_boundaries, target_dt)
         ob = bisect_right(ov_ts, target_dt)
         cb = bisect_right(ch_ts, target_dt)
         ab = bisect_right(ar_ts, target_dt)
-        vkey = (rb, db, ob, cb, ab, bisect_right(cg_hist_boundaries, target_dt) if cg_hist_parsed else 0)
+        eb = bisect_right(term_boundaries, target_dt)
+        vkey = (pb, rb, db, eb, ob, cb, ab, bisect_right(cg_hist_boundaries, target_dt) if cg_hist_parsed else 0)
         cached_views = views_cache.get(vkey)
         if cached_views is not None:
             return cached_views
+        s_period_id = _period_id_at(target_dt)
         cur_link_map = _link_map_at(target_dt)
+        s_enrolments, s_enrolments_by_child = _enrolments_at(target_dt)
 
-        hkey = (rb, db)
+        hkey = (pb, rb, db)
         cached_hist = hist_cache.get(hkey)
         if cached_hist is not None:
             s_runs, s_rides, s_fresh, s_ride_index = cached_hist
@@ -966,7 +1085,7 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
             hist_cache[hkey] = (s_runs, s_rides, s_fresh, s_ride_index)
 
         ps = prev_state[0]
-        base_key = (rb, db, ob, bisect_right(cg_hist_boundaries, target_dt) if cg_hist_parsed else 0)
+        base_key = (pb, rb, db, eb, ob, bisect_right(cg_hist_boundaries, target_dt) if cg_hist_parsed else 0)
         if ps is not None and ps[0] == base_key:
             lo_dt = ps[1] if ps[1] <= target_dt else target_dt
             hi_dt = target_dt if ps[1] <= target_dt else ps[1]
@@ -987,14 +1106,14 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
                 st = _resolve_child_day_state(
                     cid,
                     date_str,
-                    period_id,
+                    s_period_id,
                     weekday,
                     target_dt,
                     target_dt,
                     s_rides,
                     all_changes,
                     all_arrivals,
-                    clean_enrolments,
+                    s_enrolments,
                     places_by_id,
                     guardians_by_id,
                     cur_link_map,
@@ -1003,7 +1122,7 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
                     reference_today=reference_today,
                     is_provisional=bool(children_by_id[cid]["provisional"]),
                     ride_index=s_ride_index,
-                    enrolments_by_child=enrolments_by_child,
+                    enrolments_by_child=s_enrolments_by_child,
                     changes_by_child=changes_by_child,
                     arrivals_by_child=arrivals_by_child,
                     exclude_undone=exclude_undone,
@@ -1013,20 +1132,20 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
                 else:
                     s_states.pop(cid, None)
         else:
-            s_runs_map = _day_runs_for_date(period_id, weekday, s_runs, all_overrides, date_str, target_dt, exclude_undone=exclude_undone)
+            s_runs_map = _day_runs_for_date(s_period_id, weekday, s_runs, all_overrides, date_str, target_dt, exclude_undone=exclude_undone)
             s_states = {}
             for cid in sorted_child_ids:
                 st = _resolve_child_day_state(
                     cid,
                     date_str,
-                    period_id,
+                    s_period_id,
                     weekday,
                     target_dt,
                     target_dt,
                     s_rides,
                     all_changes,
                     all_arrivals,
-                    clean_enrolments,
+                    s_enrolments,
                     places_by_id,
                     guardians_by_id,
                     cur_link_map,
@@ -1035,7 +1154,7 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
                     reference_today=reference_today,
                     is_provisional=bool(children_by_id[cid]["provisional"]),
                     ride_index=s_ride_index,
-                    enrolments_by_child=enrolments_by_child,
+                    enrolments_by_child=s_enrolments_by_child,
                     changes_by_child=changes_by_child,
                     arrivals_by_child=arrivals_by_child,
                     exclude_undone=exclude_undone,
@@ -1064,6 +1183,7 @@ def _make_snapshot_at_fn(snapshot: dict[str, Any], reference_today: str) -> Any:
         views_cache[vkey] = views
         return views
 
+    _snap.periods_at = _periods_at  # type: ignore[attr-defined]
     return _snap
 
 
@@ -1096,6 +1216,7 @@ def compute_day_from_snapshot(
         aliases=aliases,
         alias_times=alias_times,
         snapshot_at_fn=snap_fn,
+        periods_at_fn=getattr(snap_fn, "periods_at", None),
         cutoff_ts=as_of,
         **inp,
     )
@@ -1416,6 +1537,12 @@ def _strip_usual_run_pii(view: dict[str, Any] | None) -> dict[str, Any] | None:
         out["usual_pair"] = bool(view["usual_pair"])
     if "keep" in view:
         out["keep"] = list(view["keep"])
+    if "way" in view:
+        out["way"] = view["way"]
+    if "ends" in view:
+        out["ends"] = view["ends"]
+    if view.get("gone"):
+        out["gone"] = True
     return out
 
 
@@ -1426,6 +1553,10 @@ def _capture_usual_runs(
     told_entries: list[dict[str, Any]] | None = None,
     aliases: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any] | None]:
+    day_is_closed = any(
+        cd["date"] == date_str and cd.get("state") == "closed"
+        for cd in inp_state["academy"]["closed_days"]
+    )
     captured: dict[str, dict[str, Any] | None] = {}
     for rt in runs_list:
         rid = rt["run"]
@@ -1439,12 +1570,13 @@ def _capture_usual_runs(
             aliases=aliases,
             mask_not_called=True,
         )
-        if view is not None and told_entries is not None:
+        if told_entries is not None:
             view = compute_issue_teaches_for_run(
                 usual_view=view, told_run=rt, told_entries=told_entries,
                 date_str=date_str, periods=inp_state["academy"]["periods"], usual_runs=inp_state["usual_runs"],
                 run_day_overrides=inp_state["run_day_overrides"], day_changes=inp_state["day_changes"],
                 arrivals=inp_state["arrivals"], aliases=aliases,
+                day_closed=day_is_closed,
             )
         captured[rid] = _strip_usual_run_pii(view)
     return captured
@@ -1474,6 +1606,7 @@ def _clone_state_for_after(inp_state: dict[str, Any]) -> dict[str, Any]:
     after["version"] = inp_state["version"] + 1
     after["academy"] = dict(inp_state["academy"])
     after["academy"]["closed_days"] = [dict(cd) for cd in inp_state["academy"]["closed_days"]]
+    after["closed_day_events"] = [dict(ev) for ev in (inp_state.get("closed_day_events") or [])]
     after["day_changes"] = list(inp_state["day_changes"])
     after["run_day_overrides"] = list(inp_state["run_day_overrides"])
     after["arrivals"] = list(inp_state["arrivals"])
@@ -1601,6 +1734,7 @@ def judge_and_build_rows(
             arrivals_used=arrivals_used,
             aliases=_aliases_for_day(inp_state["date_str"]),
             snapshot_at_fn=snap_fn,
+            periods_at_fn=getattr(snap_fn, "periods_at", None),
             **inp_state,
         )
 
@@ -1933,10 +2067,7 @@ def judge_and_build_rows(
                         return r["period"] == _p and r["child"] in _cs and r["weekday"] == _w and r["way"] == _way
 
                     existing_for_key = [r for r in period_rides if _match_r(r)]
-                    existing_ride = next(
-                        (r for r in existing_for_key if in_date_range(date_str, r["from"], r["to"])),
-                        None,
-                    )
+                    existing_ride = standing_usual_ride(existing_for_key, cid, date_str)
                     # H34 Finding 3: for from_date, `was` is the usual value she saw for (child, way, weekday).
                     cur_usual_ride = (
                         {"mode": existing_ride["mode"], "run": existing_ride["run"]}
@@ -2200,10 +2331,7 @@ def judge_and_build_rows(
                     return r["period"] == _p and r["child"] in _cs and r["weekday"] == _w and r["way"] == _way
 
                 existing_for_key = [r for r in period_rides if _match_rv(r)]
-                existing_ride = next(
-                    (r for r in existing_for_key if in_date_range(date_str, r["from"], r["to"])),
-                    None,
-                )
+                existing_ride = standing_usual_ride(existing_for_key, cid, date_str)
                 # H34 Finding 3: for from_date, `was` is the usual value she saw for (child, way, weekday).
                 cur_usual_rec = _receiver_to_input(existing_ride["receive"]) if existing_ride is not None else {"kind": "not_known"}
                 if (
@@ -2409,10 +2537,7 @@ def judge_and_build_rows(
                     return r["period"] == _p and r["child"] in _cs and r["weekday"] == _w and r["way"] == _way
 
                 existing_for_key = [r for r in period_rides if _match_st(r)]
-                existing_ride = next(
-                    (r for r in existing_for_key if in_date_range(date_str, r["from"], r["to"])),
-                    None,
-                )
+                existing_ride = standing_usual_ride(existing_for_key, cid, date_str)
                 # H34 Finding 3: for from_date, `was` is the usual value she saw for (child, way, weekday).
                 cur_usual_stop = existing_ride["stop"] if existing_ride is not None else None
                 if (
@@ -3406,10 +3531,29 @@ def judge_and_build_rows(
             return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
         if dec == "noop":
             return _pack({}, {"press": pid, "result": "done", "scope": "today", "day": inp_state["version"], "runs": [], "undo": False}, {"date": date_str, "noop": True})
+        prev_state = existing_cd["state"] if existing_cd is not None else None
+        prev_kind = existing_cd["kind"] if existing_cd is not None else None
+        had_row = existing_cd is not None
         if existing_cd is not None:
             existing_cd["state"] = state
         else:
             after_state["academy"]["closed_days"].append({"date": date_str, "kind": "own", "state": state})
+        ev_list = list(after_state.get("closed_day_events") or [])
+        next_ev_seq = max((int(ev.get("seq", 0)) for ev in ev_list), default=0) + 1
+        ev_list.append(
+            {
+                "press": pid,
+                "state": state,
+                "prev_state": prev_state,
+                "had_row": had_row,
+                "at": eff_dt,
+                "seq": next_ev_seq,
+                "undone": False,
+                "undone_at": None,
+            }
+        )
+        ev_list.sort(key=lambda e: (e["at"], e["seq"]))
+        after_state["closed_day_events"] = ev_list
         after_day = _eval_day(after_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
         rows = {
             "closed_day": [{"date": date_str, "kind": existing_cd["kind"] if existing_cd else "own", "state": state}],
@@ -3424,9 +3568,14 @@ def judge_and_build_rows(
                 "scope": "today",
                 "day": after_state["version"],
                 "runs": _run_deltas(before_day, after_day),
-                "undo": False,
+                "undo": True,
             },
-            {"date": date_str},
+            {
+                "date": date_str,
+                "prev_state": prev_state,
+                "prev_kind": prev_kind,
+                "had_row": had_row,
+            },
         )
 
     # ---- period_open / period_close / period_again ----
@@ -3486,7 +3635,7 @@ def judge_and_build_rows(
                 "day_version": [{"day": inp["to"]}],
             },
             {"press": pid, "result": "done", "scope": "from_date", "day": 1, "runs": [], "undo": False},
-            {"date": inp["to"]},
+            {"date": inp["to"], "prev_to": last_span["to"]},
         )
 
     if action == "period_again":
@@ -4185,7 +4334,17 @@ def judge_and_build_rows(
                         ov["undone"] = True
                 scope = "today"
             after_day = _eval_day(after_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
-            if run_missing_for_ride(before_day, after_day, t_inp["run"]):
+            check_before, check_after = before_day, after_day
+            if (before_day.get("closed") or {}).get("state") == "closed":
+                unclosed_b = dict(inp_state)
+                unclosed_b["academy"] = dict(inp_state["academy"])
+                unclosed_b["academy"]["closed_days"] = [cd for cd in inp_state["academy"]["closed_days"] if cd["date"] != date_str]
+                unclosed_a = dict(after_state)
+                unclosed_a["academy"] = dict(after_state["academy"])
+                unclosed_a["academy"]["closed_days"] = [cd for cd in after_state["academy"]["closed_days"] if cd["date"] != date_str]
+                check_before = _eval_day(unclosed_b, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
+                check_after = _eval_day(unclosed_a, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
+            if run_missing_for_ride(check_before, check_after, t_inp["run"]):
                 return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
             _maybe_append_day_record(rows, date_str, after_day, after_state["version"])
             return _pack(
@@ -4205,7 +4364,7 @@ def judge_and_build_rows(
 
             if created_iid is not None:
                 ti = target_issues.get(created_iid)
-                if ti is not None and ti.get("has_known"):
+                if ti is not None and (ti.get("has_known") or ti.get("has_other_given")):
                     return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
                 meta_out["withdrew_issue"] = created_iid
                 if ti is not None and ti["date"] in days_map:
@@ -4279,7 +4438,7 @@ def judge_and_build_rows(
                     snap = days_map[ds]
                     inp_state = rows_to_day_inputs(snap)
                     target_iss = next((iss for iss in inp_state["issues"] if iss["issue"] == created_iid), None)
-                    if target_iss is not None and issue_touched_by_other_press(target_iss, t_id):
+                    if ti.get("has_other_given") or (target_iss is not None and issue_touched_by_other_press(target_iss, t_id)):
                         return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
                     arr_used = bool(snap.get("arrivals_used"))
                     before_day = _eval_day(inp_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(ds))
@@ -4321,6 +4480,54 @@ def judge_and_build_rows(
                 rows,
                 {"press": pid, "result": "done", "scope": "today", "day": last_ver, "runs": deltas, "undo": False},
                 meta_out,
+            )
+
+        if t_act == "day_closed":
+            date_str = t_inp["date"]
+            if extra.get("later_day_closed"):
+                return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
+            snap = days_map[date_str]
+            inp_state = rows_to_day_inputs(snap)
+            arr_used = bool(snap.get("arrivals_used"))
+            before_day = _eval_day(inp_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
+            after_state = _clone_state_for_after(inp_state)
+            had_row = bool(t_meta.get("had_row", True))
+            prev_state = t_meta.get("prev_state")
+            prev_kind = t_meta.get("prev_kind") or "own"
+            rows = {"day_version": [{"day": date_str}]}
+            if had_row and prev_state is not None:
+                found_cd = False
+                for cd in after_state["academy"]["closed_days"]:
+                    if cd["date"] == date_str:
+                        cd["state"] = prev_state
+                        cd["kind"] = prev_kind
+                        found_cd = True
+                        break
+                if not found_cd:
+                    after_state["academy"]["closed_days"].append({"date": date_str, "kind": prev_kind, "state": prev_state})
+                rows["closed_day"] = [{"date": date_str, "kind": prev_kind, "state": prev_state}]
+            else:
+                after_state["academy"]["closed_days"] = [
+                    cd for cd in after_state["academy"]["closed_days"] if cd["date"] != date_str
+                ]
+                rows["closed_day_delete"] = [{"date": date_str}]
+            after_state["closed_day_events"] = [
+                (dict(ev, undone=True, undone_at=eff_dt) if ev["press"] == t_id else ev)
+                for ev in (after_state.get("closed_day_events") or [])
+            ]
+            after_day = _eval_day(after_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
+            _maybe_append_day_record(rows, date_str, after_day, after_state["version"])
+            return _pack(
+                rows,
+                {
+                    "press": pid,
+                    "result": "done",
+                    "scope": "today",
+                    "day": after_state["version"],
+                    "runs": _run_deltas(before_day, after_day),
+                    "undo": False,
+                },
+                {"date": date_str},
             )
 
         return _pack({}, {"press": pid, "result": "refused", "code": "undo_not_possible"}, {})

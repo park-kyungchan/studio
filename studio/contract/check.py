@@ -977,9 +977,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if isinstance(payload, list):
-        errors: list[dict[str, Any]] = []
-        for idx, entry in enumerate(payload):
-            errors.extend(_check_entry(entry, schema, idx))
+        if not payload:
+            errors = [{"path": "$", "code": "empty_list"}]
+        else:
+            errors = []
+            for idx, entry in enumerate(payload):
+                errors.extend(_check_entry(entry, schema, idx))
     else:
         errors = _check_entry(payload, schema, None)
 

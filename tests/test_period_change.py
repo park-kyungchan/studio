@@ -983,8 +983,9 @@ class PeriodChangeTrialTest(unittest.TestCase):
         print("Q5 own open_ans:", a_open)
         print("Q5 own after_open:", _day_summary(d_own_2))
 
-        self.assertEqual(a_close["undo"], False)
-        self.assertEqual(a_undo["code"], "undo_not_possible")
+        # A closing can be undone (H61-rule 14c).
+        self.assertEqual(a_close["undo"], True)
+        self.assertEqual(a_undo["result"], "done")
         self.assertEqual(d_own_1["closed"], {"date": own_day, "kind": "own", "state": "closed"})
         self.assertEqual(d_own_1["runs"], [])
         self.assertEqual(d_own_2["closed"], {"date": own_day, "kind": "own", "state": "open"})

@@ -2201,6 +2201,189 @@ sys.exit(0)
         self.assertEqual(out_h50.get("copies_service_result"), "success")
         self.assertEqual(out_h50.get("files_skipped"), {"symlink": 1})
 
+    def test_h62d_migration_query_failure_refuses_without_secret(self) -> None:
+        secret_canary = "a" * 64
+        pw_canary = "S3cr3tPassCanary!"
+        fake_bin = self.tmp / "fake_mig_fail_bin"
+        fake_bin.mkdir(exist_ok=True)
+        docker_src = (self.stub_bin / "docker").read_text(encoding="utf-8")
+        docker_src = docker_src.replace(
+            "if 'applied_migration' in joined or 'applied_migration' in stdin_data:\n"
+            "    print(('002_van.sql=' + 'a' * 64) if st.get('frozen') else '')\n"
+            "    sys.exit(0)",
+            "if 'applied_migration' in joined or 'applied_migration' in stdin_data:\n"
+            f"    sys.stderr.write('FATAL: query failed password={pw_canary} token={secret_canary}\\n')\n"
+            "    sys.exit(2)",
+        )
+        _write_exec(fake_bin / "docker", docker_src)
+        env = self._env()
+        env["PATH"] = f"{fake_bin}:{env['PATH']}"
+        for flags in ((), ("--do", "--skip-health")):
+            r = self._run_install(*flags, env=env)
+            self.assertNotEqual(r.returncode, 0, f"expected refusal for {flags}")
+            combined = r.stdout + r.stderr
+            self.assertIn("app.applied_migration", combined)
+            self.assertNotIn(secret_canary, combined)
+            self.assertNotIn(pw_canary, combined)
+
+    def test_h62d_skipped_checks_and_copies_timeout(self) -> None:
+        import http.server
+        import re
+        import socketserver
+        import threading
+
+        # 1. --skip-health reports health_checked=false and skipped_checks includes health
+        r_skip = self._run_install("--do", "--skip-health", "--now", "2027-01-11T02:00:00Z", "--version", "v-skip")
+        self.assertEqual(r_skip.returncode, 0, r_skip.stderr)
+        out_skip = json.loads(r_skip.stdout.strip().splitlines()[-1])
+        self.assertFalse(out_skip["health_checked"])
+        self.assertIn("academy_hours", out_skip.get("skipped_checks", []))
+        self.assertIn("health", out_skip.get("skipped_checks", []))
+
+        # Check studio-copies.service carries explicit TimeoutStartSec >= 1200
+        copies_unit = (self.root / "etc/systemd/system/studio-copies.service").read_text(encoding="utf-8")
+        m_tmo = re.search(r"^TimeoutStartSec=(\d+)\s*$", copies_unit, re.MULTILINE)
+        self.assertIsNotNone(m_tmo, "studio-copies.service missing TimeoutStartSec")
+        assert m_tmo is not None
+        self.assertGreaterEqual(int(m_tmo.group(1)), 1200)
+
+        # 2. --health-cmd replaces page check -> health_checked=false and page_check in skipped_checks
+        ok_h = self.tmp / "ok_h62d.sh"
+        _write_exec(ok_h, "#!/bin/sh\nexit 0\n")
+        r_cmd = self._run_install("--do", "--health-cmd", str(ok_h), "--version", "v-cmd")
+        self.assertEqual(r_cmd.returncode, 0, r_cmd.stderr)
+        out_cmd = json.loads(r_cmd.stdout.strip().splitlines()[-1])
+        self.assertFalse(out_cmd["health_checked"])
+        self.assertIn("page_check", out_cmd.get("skipped_checks", []))
+
+        # 3. Real unix socket serving 403 + /api/health page fingerprint
+        sock_dir = self.root / "run/studio-app"
+        sock_dir.mkdir(parents=True, exist_ok=True)
+        sock_path = sock_dir / "app.sock"
+        sock_path.unlink(missing_ok=True)
+        page_fp_holder = {"fp": ""}
+
+        class _H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                if self.path == "/api/health":
+                    body = json.dumps({"ok": True, "page": page_fp_holder["fp"]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    body = b"denied"
+                    self.send_response(403)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        class _UDS(socketserver.UnixStreamServer):
+            allow_reuse_address = True
+
+        # Stage v-page once to learn its page_sha256, then serve it
+        r_pre = self._run_install("--do", "--skip-health", "--version", "v-page")
+        self.assertEqual(r_pre.returncode, 0, r_pre.stderr)
+        out_pre = json.loads(r_pre.stdout.strip().splitlines()[-1])
+        page_fp_holder["fp"] = out_pre["page_sha256"]
+        install_id = out_pre["install_id"]
+
+        srv = _UDS(str(sock_path), _H)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            r_ok = self._run_install("--do", "--version", "v-page", "--health-timeout", "2.0")
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            out_ok = json.loads(r_ok.stdout.strip().splitlines()[-1])
+            self.assertTrue(out_ok["health_checked"])
+            self.assertNotIn("page_check", out_ok.get("skipped_checks", []))
+            self.assertNotIn("manifest_unreadable", out_ok.get("skipped_checks", []))
+
+            # Corrupt manifest.json while keeping .commit matching install_id -> health_checked=false
+            ver_dir = self.root / "opt/studio-app/versions" / install_id
+            (ver_dir / "manifest.json").write_text("{corrupt", encoding="utf-8")
+            r_bad_m = self._run_install("--do", "--version", "v-page", "--health-timeout", "2.0")
+            self.assertEqual(r_bad_m.returncode, 0, r_bad_m.stderr)
+            out_bad_m = json.loads(r_bad_m.stdout.strip().splitlines()[-1])
+            self.assertFalse(out_bad_m["health_checked"])
+            self.assertIn("manifest_unreadable", out_bad_m.get("skipped_checks", []))
+            self.assertIn("page_check", out_bad_m.get("skipped_checks", []))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            sock_path.unlink(missing_ok=True)
+
+        # 4. app-trial-end reports academy_hours in skipped_checks when --now is passed
+        cluster = Cluster()
+        try:
+            admin_dsn = cluster.start()
+            apply_migration(admin_dsn)
+            sock_dir = admin_dsn.split("host=", 1)[1].split("&", 1)[0]
+            pg_bin = cluster.home / "usr/lib/postgresql/17/bin"
+            psql_bin = str(pg_bin / "psql")
+            ld_lib = str(cluster.home / "so")
+            te_bin = self.tmp / "te_bin_h62d"
+            te_bin.mkdir(exist_ok=True)
+            _write_exec(
+                te_bin / "docker",
+                f"""#!/usr/bin/env python3
+import os, subprocess, sys
+argv = sys.argv[1:]
+if len(argv) >= 4 and argv[0] == 'exec' and 'psql' in argv:
+    idx = argv.index('psql')
+    psql_args = argv[idx + 1:]
+    out = []
+    i = 0
+    while i < len(psql_args):
+        if psql_args[i] == '-h' and i + 1 < len(psql_args):
+            out.extend(['-h', {sock_dir!r}])
+            i += 2
+        else:
+            out.append(psql_args[i])
+            i += 1
+    env = {{"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LD_LIBRARY_PATH": {ld_lib!r}}}
+    prefix = ["unshare", "--user"] if os.getuid() == 0 else []
+    res = subprocess.run([*prefix, {psql_bin!r}, *out], env=env)
+    sys.exit(res.returncode)
+sys.exit(0)
+""",
+            )
+            env_te = self._env()
+            env_te["PATH"] = f"{te_bin}:{env_te['PATH']}"
+            cfg_dir = self.root / "etc/studio-app"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            (cfg_dir / "config.json").write_text(json.dumps({"container": "studio-pg"}), encoding="utf-8")
+            with db.connect(admin_dsn) as conn:
+                conn.execute("CREATE SCHEMA IF NOT EXISTS studio_meta")
+                conn.execute("CREATE TABLE studio_meta.trial_mark(id boolean PRIMARY KEY CHECK (id))")
+                conn.execute("INSERT INTO studio_meta.trial_mark(id) VALUES (true)")
+            r_te = subprocess.run(
+                [
+                    sys.executable, str(REPO_ROOT / "deploy" / "app-trial-end"),
+                    "--do", "--children", "0",
+                    "--now", "2027-01-11T02:00:00Z",
+                    "--root", str(self.root),
+                    "--source", str(REPO_ROOT),
+                    "--container", "studio-pg",
+                    "--db-user", "postgres",
+                    "--db-name", "postgres",
+                    "--db-socket", sock_dir,
+                ],
+                env=env_te,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(r_te.returncode, 0, r_te.stderr)
+            out_te = json.loads(r_te.stdout.strip().splitlines()[-1])
+            self.assertIn("academy_hours", out_te.get("skipped_checks", []))
+        finally:
+            cluster.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

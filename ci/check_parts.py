@@ -38,9 +38,18 @@ def parse_workflow_modules(text: str) -> dict[str, list[str]]:
             continue
         if current_job is None:
             continue
-        m_mod = re.match(r'^\s+MODULES:\s*"?([^"#]+?)"?\s*$', line)
+        m_mod = re.match(r"^\s+MODULES:(.*)$", line)
         if m_mod:
-            mods = m_mod.group(1).split()
+            raw_val = m_mod.group(1).strip()
+            if raw_val.startswith('"'):
+                end_q = raw_val.find('"', 1)
+                val = raw_val[1:end_q] if end_q >= 0 else raw_val[1:]
+            elif raw_val.startswith("'"):
+                end_q = raw_val.find("'", 1)
+                val = raw_val[1:end_q] if end_q >= 0 else raw_val[1:]
+            else:
+                val = raw_val.split("#", 1)[0].strip()
+            mods = val.split()
             parts.setdefault(current_job, []).extend(mods)
     return parts
 
@@ -64,7 +73,15 @@ def parse_workflow_job_ids(text: str) -> list[str]:
 
 
 def discover_test_modules(tests_dir: pathlib.Path = TESTS_DIR) -> set[str]:
-    return {f"tests.{p.stem}" for p in sorted(tests_dir.glob("test*.py")) if p.is_file()}
+    mods: set[str] = set()
+    for p in sorted(tests_dir.rglob("test*.py")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(tests_dir)
+        if "__pycache__" in rel.parts:
+            continue
+        mods.add(".".join(("tests", *rel.parts[:-1], rel.stem)))
+    return mods
 
 
 def check_partitions(
@@ -90,6 +107,10 @@ def check_partitions(
         if len(jobs) > 1:
             errors.append(f"duplicate test module: {mod} (jobs: {', '.join(jobs)})")
 
+    for job, mods in sorted(parts.items()):
+        if not mods:
+            errors.append(f"empty MODULES list for job: {job}")
+
     if not parts:
         errors.append("no MODULES found in workflow")
     return errors
@@ -107,6 +128,9 @@ def main(argv: list[str]) -> int:
         parts = parse_workflow_modules(WORKFLOW_PATH.read_text(encoding="utf-8"))
         if job not in parts:
             print(f"job not found in workflow: {job}", file=sys.stderr)
+            return 1
+        if not parts[job]:
+            print(f"empty MODULES list for job: {job}", file=sys.stderr)
             return 1
         print(" ".join(parts[job]))
         return 0

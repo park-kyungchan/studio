@@ -1086,6 +1086,14 @@ class ContractSchemaTests(unittest.TestCase):
             self.assertNotIn(canary, res_bad.stdout)
             self.assertNotIn(canary, res_bad.stderr)
 
+            empty_list = Path(tmp) / "empty.json"
+            empty_list.write_text("[]", encoding="utf-8")
+            res_empty = subprocess.run([sys.executable, "-m", "studio.contract.check", str(empty_list)], cwd=ROOT, capture_output=True, text=True, check=False)
+            self.assertEqual(res_empty.returncode, 1, res_empty.stdout + res_empty.stderr)
+            out_empty = json.loads(res_empty.stdout)
+            self.assertFalse(out_empty["ok"])
+            self.assertEqual(out_empty["errors"], [{"path": "$", "code": "empty_list"}])
+
     def test_h22_contract_additions_and_removals(self) -> None:
         # usual_run requires from and to
         run_ok = {"period": "term-2027-1", "weekday": "mon", "run": "mon-r10", "van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "from": "2027-01-04", "to": None}

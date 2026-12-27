@@ -1894,14 +1894,28 @@ def _make_single_archive(
                 entries.extend(r_entries)
                 parts_meta["roles.sql"] = r_meta
             else:
+                written_files = 0
+                written_file_bytes = 0
+                written_inbox = 0
+                written_inbox_bytes = 0
                 for rel, fpath, fsize in files_list:
                     ent = _stream_file_to_tar(tf, f"files/{rel}", fpath, fsize)
                     if ent is not None:
                         entries.append(ent)
+                        written_files += 1
+                        written_file_bytes += ent["size"]
                 for rel, fpath, fsize in inbox_list:
                     ent = _stream_file_to_tar(tf, f"inbox/{rel}", fpath, fsize)
                     if ent is not None:
                         entries.append(ent)
+                        written_inbox += 1
+                        written_inbox_bytes += ent["size"]
+                counts = {
+                    "files": written_files,
+                    "file_bytes": written_file_bytes,
+                    "inbox_files": written_inbox,
+                    "inbox_bytes": written_inbox_bytes,
+                }
 
             manifest: dict[str, Any] = {
                 "version": 2,
@@ -2106,14 +2120,27 @@ def _run_due_inner(
     with _work_dir_lock(Path(settings["work_dir"])):
         undo_sync: dict[str, Any] | None = None
         undo_err: Exception | None = None
+        undo_missing = False
         host_mnu = settings.get("must_not_undo_path")
-        if host_mnu and Path(host_mnu).exists():
-            from studio.undo_list import MustNotUndoError, sync_to_copy_place
+        if host_mnu:
+            if Path(host_mnu).exists():
+                from studio.undo_list import MustNotUndoError, sync_to_copy_place
 
-            try:
-                undo_sync = sync_to_copy_place(host_mnu, s, best_effort=True, timeout_seconds=settings["timeout_seconds"])
-            except MustNotUndoError as exc:
-                undo_err = exc
+                try:
+                    undo_sync = sync_to_copy_place(host_mnu, s, best_effort=True, timeout_seconds=settings["timeout_seconds"])
+                except MustNotUndoError as exc:
+                    undo_err = exc
+            else:
+                undo_missing = True
+                undo_sync = {
+                    "ok": False,
+                    "synced": False,
+                    "pending_count": 0,
+                    "pending_kinds": [],
+                    "pushed_count": 0,
+                    "state": "must_not_undo_missing",
+                    "error": f"must_not_undo_missing: {host_mnu}",
+                }
 
         state = _read_state(s, repair=True)
 
@@ -2184,10 +2211,13 @@ def _run_due_inner(
 
     made = bool(made_db or made_files)
     out: dict[str, Any] = {
-        "ok": True,
+        "ok": not undo_missing,
         "made": made,
         "reason": db_reason if db_due else ("files_changed_daily" if files_due else db_reason),
     }
+    if undo_missing:
+        out["must_not_undo_missing"] = True
+        out["error"] = f"must_not_undo_missing: {host_mnu}"
     if skipped:
         out["files_skipped"] = dict(sorted(skipped.items()))
     if made_db is not None:
@@ -3152,7 +3182,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "due":
             out = run_due(settings, now=now_dt)
             print(json.dumps(out, ensure_ascii=True))
-            return 0
+            return 0 if out["ok"] else 1
         if args.cmd == "tidy":
             out = tidy_copies(settings, now=now_dt)
             print(json.dumps(out, ensure_ascii=True))

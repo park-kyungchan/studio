@@ -468,6 +468,7 @@ def main(argv: list[str] | None = None) -> int:
                     "secret_rotated": True,
                     "removed_files": removed_files,
                     "cleared_tables": counts,
+                    "skipped_checks": ["academy_hours"] if a.now else [],
                 },
                 sort_keys=True,
             )
