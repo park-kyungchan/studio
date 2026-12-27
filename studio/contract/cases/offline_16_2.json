@@ -1,0 +1,4011 @@
+{
+  "contract": 2,
+  "subject": "offline_16_2",
+  "cases": [
+    {
+      "id": "m16_2_case_a",
+      "means": "When the server is down from 15:00 to 20:00 with the disk intact, all 14 offline presses arrive in order, each is judged at its press time as done, and next Wednesday reverts Dasol to her grandmother.",
+      "design": {
+        "section": "16.2",
+        "point": "case A (disk whole, 14 presses at 20:00)"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-10",
+        "time": "2027-02-10T14:58:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_p02a",
+              "action": "person_new",
+              "input": {
+                "person": "p02a",
+                "label": "다솔 이모",
+                "phone": "010-0000-0201",
+                "child": "c02",
+                "relation": "aunt",
+                "is_contact": false,
+                "may_call": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-03T08:55:00+09:00",
+              "clock_off": 0
+            }
+          },
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_wed_runs",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-03",
+                "runs": [
+                  {
+                    "run": "wed-r08",
+                    "leaves": "15:15",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r10",
+                    "leaves": "15:50",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r11",
+                    "leaves": "16:15",
+                    "van": "v1"
+                  },
+                  {
+                    "run": "wed-r13",
+                    "leaves": "16:50",
+                    "van": "v1"
+                  },
+                  {
+                    "run": "wed-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r15",
+                    "leaves": "17:25",
+                    "van": "v1"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c02",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p02g"
+                    }
+                  },
+                  {
+                    "child": "c04",
+                    "run": "wed-r08",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p02"
+                    }
+                  },
+                  {
+                    "child": "c12",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c22",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p22"
+                    }
+                  },
+                  {
+                    "child": "c32",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p32"
+                    }
+                  },
+                  {
+                    "child": "c42",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p42"
+                    }
+                  },
+                  {
+                    "child": "c01",
+                    "run": "wed-r10",
+                    "stop": "pl01",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p01"
+                    }
+                  },
+                  {
+                    "child": "c13",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c23",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p23"
+                    }
+                  },
+                  {
+                    "child": "c33",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p33"
+                    }
+                  },
+                  {
+                    "child": "c43",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p43"
+                    }
+                  },
+                  {
+                    "child": "c05",
+                    "run": "wed-r11",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p05a"
+                    }
+                  },
+                  {
+                    "child": "c14",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c24",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p24"
+                    }
+                  },
+                  {
+                    "child": "c34",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p34"
+                    }
+                  },
+                  {
+                    "child": "c44",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p44"
+                    }
+                  },
+                  {
+                    "child": "c06",
+                    "run": "wed-r13",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p06"
+                    }
+                  },
+                  {
+                    "child": "c15",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c25",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p25"
+                    }
+                  },
+                  {
+                    "child": "c35",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p35"
+                    }
+                  },
+                  {
+                    "child": "c08",
+                    "run": "wed-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  },
+                  {
+                    "child": "c07",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c27",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p27"
+                    }
+                  },
+                  {
+                    "child": "c37",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p37"
+                    }
+                  },
+                  {
+                    "child": "c45",
+                    "run": "wed-r15",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "not_known"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-03T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-10T15:00:00+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-02-10T15:06:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_01",
+            "action": "receiver_set",
+            "input": {
+              "child": "c02",
+              "way": "home",
+              "receive": {
+                "kind": "call",
+                "who": "p02a"
+              },
+              "scope": "today",
+              "date": "2027-02-10",
+              "who_said": "grandmother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p02g"
+            },
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:06:30+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_02",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162a_01",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r08",
+                  "leaves": "15:15",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c02",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p02a"
+                  }
+                },
+                {
+                  "child": "c04",
+                  "run": "wed-r08",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p02"
+                  }
+                },
+                {
+                  "child": "c12",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c22",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p22"
+                  }
+                },
+                {
+                  "child": "c32",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p32"
+                  }
+                },
+                {
+                  "child": "c42",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p42"
+                  }
+                }
+              ],
+              "text": "15:15 오늘만 / 다솔: 이모"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:06:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:07:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_03",
+            "action": "driver_knows",
+            "input": {
+              "issue": "is_p162a_01",
+              "run": "wed-r08",
+              "how": "i_called"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:07:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:40:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_04",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c24"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "wed-r13",
+              "scope": "today",
+              "date": "2027-02-10"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c24",
+                "mode": "run",
+                "run": "wed-r11",
+                "stop": "pl04",
+                "receive": {
+                  "kind": "call",
+                  "who": "p24"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:40:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:41:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_05",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c25"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "wed-r11",
+              "scope": "today",
+              "date": "2027-02-10"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c25",
+                "mode": "run",
+                "run": "wed-r13",
+                "stop": "pl05",
+                "receive": {
+                  "kind": "call",
+                  "who": "p25"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:41:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:42:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_06",
+            "action": "child_absent",
+            "input": {
+              "child": "c05",
+              "date": "2027-02-10",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:42:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:43:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_07",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162a_02",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r11",
+                  "leaves": "16:15",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c14",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c25",
+                  "run": "wed-r11",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p25"
+                  }
+                },
+                {
+                  "child": "c34",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p34"
+                  }
+                },
+                {
+                  "child": "c44",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p44"
+                  }
+                }
+              ],
+              "text": "16:15 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:43:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:44:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_08",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162a_03",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r13",
+                  "leaves": "16:50",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c06",
+                  "run": "wed-r13",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p06"
+                  }
+                },
+                {
+                  "child": "c15",
+                  "run": "wed-r13",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c24",
+                  "run": "wed-r13",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p24"
+                  }
+                },
+                {
+                  "child": "c35",
+                  "run": "wed-r13",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p35"
+                  }
+                }
+              ],
+              "text": "16:50 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:44:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:45:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_09",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162a_02",
+                "is_p162a_03"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:45:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T16:30:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_10",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162a_04",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c01",
+                  "run": "wed-r10",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c13",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "15:50 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T16:31:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_11",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162a_05",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c08",
+                  "run": "wed-r14",
+                  "stop": "pl08",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p08"
+                  }
+                },
+                {
+                  "child": "c16",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:31:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T16:32:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_12",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162a_04",
+                "is_p162a_05"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:32:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T17:10:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_13",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162a_06",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r15",
+                  "leaves": "17:25",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c07",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c27",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p27"
+                  }
+                },
+                {
+                  "child": "c37",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p37"
+                  }
+                },
+                {
+                  "child": "c45",
+                  "run": "wed-r15",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "not_known"
+                  }
+                }
+              ],
+              "text": "17:25 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T17:10:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T17:11:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162a_14",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162a_06"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T17:11:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 14
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:01:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-10",
+          "expect": [
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02a"
+            },
+            {
+              "path": "$.children[?child=c05].presence",
+              "eq": "absent"
+            },
+            {
+              "path": "$.runs[?run=wed-r13].entries[*].child",
+              "contains": "c24"
+            },
+            {
+              "path": "$.runs[?run=wed-r11].entries[*].child",
+              "contains": "c25"
+            },
+            {
+              "path": "$.runs[?run=wed-r11].entries[*].child",
+              "not_contains": "c05"
+            },
+            {
+              "path": "$.runs[?run=wed-r08].told.state",
+              "eq": "known"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-17T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-17",
+          "expect": [
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02g"
+            },
+            {
+              "path": "$.runs[?run=wed-r08].needs",
+              "not_contains": "give"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "m16_2_case_a_pc_choose",
+      "means": "When the PC also changed Dasol at 15:20 while the phone was offline, only the conflicting press returns choose, the other 13 succeed, what the driver was told last (aunt) stays, and one open choice remains.",
+      "design": {
+        "section": "16.2, 11.5",
+        "point": "case A with PC conflict; last told judged after queue"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-10",
+        "time": "2027-02-10T14:58:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_p02a",
+              "action": "person_new",
+              "input": {
+                "person": "p02a",
+                "label": "다솔 이모",
+                "phone": "010-0000-0201",
+                "child": "c02",
+                "relation": "aunt",
+                "is_contact": false,
+                "may_call": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-03T08:55:00+09:00",
+              "clock_off": 0
+            }
+          },
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_wed_runs",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-03",
+                "runs": [
+                  {
+                    "run": "wed-r08",
+                    "leaves": "15:15",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r10",
+                    "leaves": "15:50",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r11",
+                    "leaves": "16:15",
+                    "van": "v1"
+                  },
+                  {
+                    "run": "wed-r13",
+                    "leaves": "16:50",
+                    "van": "v1"
+                  },
+                  {
+                    "run": "wed-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r15",
+                    "leaves": "17:25",
+                    "van": "v1"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c02",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p02g"
+                    }
+                  },
+                  {
+                    "child": "c04",
+                    "run": "wed-r08",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p02"
+                    }
+                  },
+                  {
+                    "child": "c12",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c22",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p22"
+                    }
+                  },
+                  {
+                    "child": "c32",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p32"
+                    }
+                  },
+                  {
+                    "child": "c42",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p42"
+                    }
+                  },
+                  {
+                    "child": "c01",
+                    "run": "wed-r10",
+                    "stop": "pl01",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p01"
+                    }
+                  },
+                  {
+                    "child": "c13",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c23",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p23"
+                    }
+                  },
+                  {
+                    "child": "c33",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p33"
+                    }
+                  },
+                  {
+                    "child": "c43",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p43"
+                    }
+                  },
+                  {
+                    "child": "c05",
+                    "run": "wed-r11",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p05a"
+                    }
+                  },
+                  {
+                    "child": "c14",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c24",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p24"
+                    }
+                  },
+                  {
+                    "child": "c34",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p34"
+                    }
+                  },
+                  {
+                    "child": "c44",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p44"
+                    }
+                  },
+                  {
+                    "child": "c06",
+                    "run": "wed-r13",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p06"
+                    }
+                  },
+                  {
+                    "child": "c15",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c25",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p25"
+                    }
+                  },
+                  {
+                    "child": "c35",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p35"
+                    }
+                  },
+                  {
+                    "child": "c08",
+                    "run": "wed-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  },
+                  {
+                    "child": "c07",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c27",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p27"
+                    }
+                  },
+                  {
+                    "child": "c37",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p37"
+                    }
+                  },
+                  {
+                    "child": "c45",
+                    "run": "wed-r15",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "not_known"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-03T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-10T15:00:00+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-02-10T15:06:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_01",
+            "action": "receiver_set",
+            "input": {
+              "child": "c02",
+              "way": "home",
+              "receive": {
+                "kind": "call",
+                "who": "p02a"
+              },
+              "scope": "today",
+              "date": "2027-02-10",
+              "who_said": "grandmother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p02g"
+            },
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "choose"
+            },
+            {
+              "path": "$.kept",
+              "eq": "driver_last_told"
+            },
+            {
+              "path": "$.conflicts",
+              "len": 1
+            },
+            {
+              "path": "$.conflicts[0].child",
+              "eq": "c02"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:06:30+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_02",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162c_01",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r08",
+                  "leaves": "15:15",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c02",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p02a"
+                  }
+                },
+                {
+                  "child": "c04",
+                  "run": "wed-r08",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p02"
+                  }
+                },
+                {
+                  "child": "c12",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c22",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p22"
+                  }
+                },
+                {
+                  "child": "c32",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p32"
+                  }
+                },
+                {
+                  "child": "c42",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p42"
+                  }
+                }
+              ],
+              "text": "15:15 오늘만 / 다솔: 이모"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:06:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:07:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_03",
+            "action": "driver_knows",
+            "input": {
+              "issue": "is_p162c_01",
+              "run": "wed-r08",
+              "how": "i_called"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:07:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:20:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_pc_1520",
+            "action": "receiver_set",
+            "input": {
+              "child": "c02",
+              "way": "home",
+              "receive": {
+                "kind": "call",
+                "who": "p02"
+              },
+              "scope": "today",
+              "date": "2027-02-10"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p02g"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-10T15:20:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "PC changes Dasol receiver online at 15:20 while phone is offline"
+        },
+        {
+          "at": "2027-02-10T15:40:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_04",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c24"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "wed-r13",
+              "scope": "today",
+              "date": "2027-02-10"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c24",
+                "mode": "run",
+                "run": "wed-r11",
+                "stop": "pl04",
+                "receive": {
+                  "kind": "call",
+                  "who": "p24"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:40:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:41:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_05",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c25"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "wed-r11",
+              "scope": "today",
+              "date": "2027-02-10"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c25",
+                "mode": "run",
+                "run": "wed-r13",
+                "stop": "pl05",
+                "receive": {
+                  "kind": "call",
+                  "who": "p25"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:41:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:42:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_06",
+            "action": "child_absent",
+            "input": {
+              "child": "c05",
+              "date": "2027-02-10",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:42:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:43:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_07",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162c_02",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r11",
+                  "leaves": "16:15",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c14",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c25",
+                  "run": "wed-r11",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p25"
+                  }
+                },
+                {
+                  "child": "c34",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p34"
+                  }
+                },
+                {
+                  "child": "c44",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p44"
+                  }
+                }
+              ],
+              "text": "16:15 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:43:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:44:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_08",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162c_03",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r13",
+                  "leaves": "16:50",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c06",
+                  "run": "wed-r13",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p06"
+                  }
+                },
+                {
+                  "child": "c15",
+                  "run": "wed-r13",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c24",
+                  "run": "wed-r13",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p24"
+                  }
+                },
+                {
+                  "child": "c35",
+                  "run": "wed-r13",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p35"
+                  }
+                }
+              ],
+              "text": "16:50 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:44:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T15:45:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_09",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162c_02",
+                "is_p162c_03"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:45:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T16:30:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_10",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162c_04",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c01",
+                  "run": "wed-r10",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c13",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "15:50 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T16:31:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_11",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162c_05",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c08",
+                  "run": "wed-r14",
+                  "stop": "pl08",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p08"
+                  }
+                },
+                {
+                  "child": "c16",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:31:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T16:32:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_12",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162c_04",
+                "is_p162c_05"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:32:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T17:10:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_13",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162c_06",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r15",
+                  "leaves": "17:25",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c07",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c27",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p27"
+                  }
+                },
+                {
+                  "child": "c37",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p37"
+                  }
+                },
+                {
+                  "child": "c45",
+                  "run": "wed-r15",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "not_known"
+                  }
+                }
+              ],
+              "text": "17:25 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T17:10:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T17:11:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_14",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162c_06"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T17:11:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 14
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:01:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-10",
+          "expect": [
+            {
+              "path": "$.runs[?run=wed-r08].told.state",
+              "eq": "known"
+            },
+            {
+              "path": "$.runs[?run=wed-r08].told.issue",
+              "eq": "is_p162c_01"
+            },
+            {
+              "path": "$.runs[?run=wed-r08].needs",
+              "len": 0
+            },
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02"
+            },
+            {
+              "path": "$.runs[?run=wed-r08].has.entries[?child=c02].receive.who.id",
+              "eq": "p02a"
+            },
+            {
+              "path": "$.choices",
+              "len": 1
+            },
+            {
+              "path": "$.choices[0].press",
+              "eq": "p162c_01"
+            },
+            {
+              "path": "$.choices[0].child",
+              "eq": "c02"
+            },
+            {
+              "path": "$.choices[0].mine.who",
+              "eq": "p02a"
+            },
+            {
+              "path": "$.choices[0].current.who",
+              "eq": "p02"
+            }
+          ],
+          "note": "Until she chooses, child shows server value (p02), run has shows aunt (p02a), choice names both"
+        },
+        {
+          "at": "2027-02-10T20:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162c_choose",
+            "action": "choice_set",
+            "input": {
+              "press": "p162c_01",
+              "child": "c02",
+              "aspect": "receiver",
+              "pick": "mine"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p02"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-10T20:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:02:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-10",
+          "expect": [
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02a"
+            },
+            {
+              "path": "$.choices",
+              "len": 0
+            }
+          ],
+          "note": "After picking mine, child shows aunt and choices is empty"
+        }
+      ]
+    },
+    {
+      "id": "m16_2_case_b",
+      "means": "After disk loss and restore to 14:50, every device waits and outgoing is stopped; after host approves PC and keeper approves phone, held reports 17 unknown and all 17 replay in order with c13 omitted from wed-r10.",
+      "design": {
+        "section": "16.2, 11.5, 13.2",
+        "point": "case B (restore to 14:50, host approval, 17 presses in order)"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-10",
+        "time": "2027-02-10T14:50:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_p02a",
+              "action": "person_new",
+              "input": {
+                "person": "p02a",
+                "label": "다솔 이모",
+                "phone": "010-0000-0201",
+                "child": "c02",
+                "relation": "aunt",
+                "is_contact": false,
+                "may_call": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-03T08:55:00+09:00",
+              "clock_off": 0
+            }
+          },
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_wed_runs",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-03",
+                "runs": [
+                  {
+                    "run": "wed-r08",
+                    "leaves": "15:15",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r10",
+                    "leaves": "15:50",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r11",
+                    "leaves": "16:15",
+                    "van": "v1"
+                  },
+                  {
+                    "run": "wed-r13",
+                    "leaves": "16:50",
+                    "van": "v1"
+                  },
+                  {
+                    "run": "wed-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "wed-r15",
+                    "leaves": "17:25",
+                    "van": "v1"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c02",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p02g"
+                    }
+                  },
+                  {
+                    "child": "c04",
+                    "run": "wed-r08",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p02"
+                    }
+                  },
+                  {
+                    "child": "c12",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c22",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p22"
+                    }
+                  },
+                  {
+                    "child": "c32",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p32"
+                    }
+                  },
+                  {
+                    "child": "c42",
+                    "run": "wed-r08",
+                    "stop": "pl02",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p42"
+                    }
+                  },
+                  {
+                    "child": "c01",
+                    "run": "wed-r10",
+                    "stop": "pl01",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p01"
+                    }
+                  },
+                  {
+                    "child": "c13",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c23",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p23"
+                    }
+                  },
+                  {
+                    "child": "c33",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p33"
+                    }
+                  },
+                  {
+                    "child": "c43",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p43"
+                    }
+                  },
+                  {
+                    "child": "c05",
+                    "run": "wed-r11",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p05a"
+                    }
+                  },
+                  {
+                    "child": "c14",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c24",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p24"
+                    }
+                  },
+                  {
+                    "child": "c34",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p34"
+                    }
+                  },
+                  {
+                    "child": "c44",
+                    "run": "wed-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p44"
+                    }
+                  },
+                  {
+                    "child": "c06",
+                    "run": "wed-r13",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p06"
+                    }
+                  },
+                  {
+                    "child": "c15",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c25",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p25"
+                    }
+                  },
+                  {
+                    "child": "c35",
+                    "run": "wed-r13",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p35"
+                    }
+                  },
+                  {
+                    "child": "c08",
+                    "run": "wed-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "wed-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  },
+                  {
+                    "child": "c07",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c27",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p27"
+                    }
+                  },
+                  {
+                    "child": "c37",
+                    "run": "wed-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p37"
+                    }
+                  },
+                  {
+                    "child": "c45",
+                    "run": "wed-r15",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "not_known"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-03T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-10T14:52:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_pre1",
+            "action": "child_absent",
+            "input": {
+              "child": "c13",
+              "date": "2027-02-10",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-10T14:52:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T14:54:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_pre2",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162b_pre",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c01",
+                  "run": "wed-r10",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "15:50 오늘만 / 빠짐: 도윤"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-10T14:54:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T14:56:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_pre3",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162b_pre"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-10T14:56:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T19:50:00+09:00",
+          "device": "pc",
+          "kind": "restore",
+          "to": "2027-02-10T14:50:00+09:00",
+          "expect": [],
+          "save": [
+            {
+              "name": "gen2",
+              "path": "$.gen"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T19:50:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-10",
+          "expect": [
+            {
+              "path": "$.code",
+              "eq": "device_not_approved"
+            }
+          ],
+          "http_status": 403,
+          "note": "Waiting phone gets no day after restore"
+        },
+        {
+          "at": "2027-02-10T19:52:00+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "approve_device",
+            "device": "pc"
+          },
+          "expect": [],
+          "note": "Host approves PC after restore"
+        },
+        {
+          "at": "2027-02-10T19:52:30+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/session",
+          "expect": [
+            {
+              "path": "$.stop",
+              "eq": null
+            }
+          ],
+          "note": "Outgoing stop is removed from contract 1; restore leaves stop null"
+        },
+        {
+          "at": "2027-02-10T19:55:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_ok",
+            "action": "device_ok",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "waiting",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-10T19:55:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper",
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen2"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T19:56:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/held",
+          "body": {
+            "presses": [
+              "p162b_pre1",
+              "p162b_pre2",
+              "p162b_pre3",
+              "p162b_01",
+              "p162b_02",
+              "p162b_03",
+              "p162b_04",
+              "p162b_05",
+              "p162b_06",
+              "p162b_07",
+              "p162b_08",
+              "p162b_09",
+              "p162b_10",
+              "p162b_11",
+              "p162b_12",
+              "p162b_13",
+              "p162b_14"
+            ]
+          },
+          "expect": [
+            {
+              "path": "$.held",
+              "len": 17
+            },
+            {
+              "path": "$.held[?press=p162b_pre1].state",
+              "eq": "unknown"
+            },
+            {
+              "path": "$.held[?press=p162b_01].state",
+              "eq": "unknown"
+            },
+            {
+              "path": "$.held[?press=p162b_14].state",
+              "eq": "unknown"
+            }
+          ],
+          "note": "All 17 presses after the 14:50 backup are unknown to restored server"
+        },
+        {
+          "at": "2027-02-10T19:57:01+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_pre1",
+            "action": "child_absent",
+            "input": {
+              "child": "c13",
+              "date": "2027-02-10",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T14:52:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Replay pre1 first in order"
+        },
+        {
+          "at": "2027-02-10T19:57:02+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_pre2",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162b_pre",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c01",
+                  "run": "wed-r10",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "15:50 오늘만 / 빠짐: 도윤"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T14:54:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T19:57:03+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_pre3",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162b_pre"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T14:56:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:01+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_01",
+            "action": "receiver_set",
+            "input": {
+              "child": "c02",
+              "way": "home",
+              "receive": {
+                "kind": "call",
+                "who": "p02a"
+              },
+              "scope": "today",
+              "date": "2027-02-10",
+              "who_said": "grandmother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p02g"
+            },
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:02+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_02",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162b_01",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r08",
+                  "leaves": "15:15",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c02",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p02a"
+                  }
+                },
+                {
+                  "child": "c04",
+                  "run": "wed-r08",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p02"
+                  }
+                },
+                {
+                  "child": "c12",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c22",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p22"
+                  }
+                },
+                {
+                  "child": "c32",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p32"
+                  }
+                },
+                {
+                  "child": "c42",
+                  "run": "wed-r08",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p42"
+                  }
+                }
+              ],
+              "text": "15:15 오늘만 / 다솔: 이모"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:06:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:03+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_03",
+            "action": "driver_knows",
+            "input": {
+              "issue": "is_p162b_01",
+              "run": "wed-r08",
+              "how": "i_called"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:07:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:04+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_04",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c24"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "wed-r13",
+              "scope": "today",
+              "date": "2027-02-10"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c24",
+                "mode": "run",
+                "run": "wed-r11",
+                "stop": "pl04",
+                "receive": {
+                  "kind": "call",
+                  "who": "p24"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:40:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:05+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_05",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c25"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "wed-r11",
+              "scope": "today",
+              "date": "2027-02-10"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c25",
+                "mode": "run",
+                "run": "wed-r13",
+                "stop": "pl05",
+                "receive": {
+                  "kind": "call",
+                  "who": "p25"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:41:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:06+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_06",
+            "action": "child_absent",
+            "input": {
+              "child": "c05",
+              "date": "2027-02-10",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:42:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:07+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_07",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162b_02",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r11",
+                  "leaves": "16:15",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c14",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c25",
+                  "run": "wed-r11",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p25"
+                  }
+                },
+                {
+                  "child": "c34",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p34"
+                  }
+                },
+                {
+                  "child": "c44",
+                  "run": "wed-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p44"
+                  }
+                }
+              ],
+              "text": "16:15 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:43:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:08+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_08",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162b_03",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r13",
+                  "leaves": "16:50",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c06",
+                  "run": "wed-r13",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p06"
+                  }
+                },
+                {
+                  "child": "c15",
+                  "run": "wed-r13",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c24",
+                  "run": "wed-r13",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p24"
+                  }
+                },
+                {
+                  "child": "c35",
+                  "run": "wed-r13",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p35"
+                  }
+                }
+              ],
+              "text": "16:50 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:44:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:09+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_09",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162b_02",
+                "is_p162b_03"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T15:45:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_10",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162b_04",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c01",
+                  "run": "wed-r10",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "wed-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "15:50 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:11+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_11",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162b_05",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c08",
+                  "run": "wed-r14",
+                  "stop": "pl08",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p08"
+                  }
+                },
+                {
+                  "child": "c16",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "wed-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:31:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:12+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_12",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162b_04",
+                "is_p162b_05"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T16:32:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:13+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_13",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_p162b_06",
+              "date": "2027-02-10",
+              "runs": [
+                {
+                  "run": "wed-r15",
+                  "leaves": "17:25",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c07",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c27",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p27"
+                  }
+                },
+                {
+                  "child": "c37",
+                  "run": "wed-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p37"
+                  }
+                },
+                {
+                  "child": "c45",
+                  "run": "wed-r15",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "not_known"
+                  }
+                }
+              ],
+              "text": "17:25 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T17:10:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:00:14+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p162b_14",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_p162b_06"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-10T17:11:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T20:01:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-10",
+          "expect": [
+            {
+              "path": "$.children[?child=c13].presence",
+              "eq": "absent"
+            },
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02a"
+            },
+            {
+              "path": "$.children[?child=c05].presence",
+              "eq": "absent"
+            },
+            {
+              "path": "$.runs[?run=wed-r10].entries[*].child",
+              "not_contains": "c13"
+            },
+            {
+              "path": "$.runs[?run=wed-r13].entries[*].child",
+              "contains": "c24"
+            },
+            {
+              "path": "$.runs[?run=wed-r11].entries[*].child",
+              "contains": "c25"
+            },
+            {
+              "path": "$.runs[?run=wed-r11].entries[*].child",
+              "not_contains": "c05"
+            },
+            {
+              "path": "$.runs[?run=wed-r08].told.state",
+              "eq": "known"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

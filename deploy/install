@@ -137,36 +137,7 @@ verify_pg_rules() {
     local hba_json ident_json
     hba_json="$(pg_query "SELECT COALESCE(json_agg(json_build_object('type', type, 'database', database, 'user_name', user_name, 'address', address, 'netmask', netmask, 'auth_method', auth_method, 'options', options, 'error', error) ORDER BY rule_number), '[]'::json) FROM pg_hba_file_rules;")" || return 1
     ident_json="$(pg_query "SELECT COALESCE(json_agg(json_build_object('map_name', map_name, 'sys_name', sys_name, 'pg_username', pg_username, 'error', error) ORDER BY map_number), '[]'::json) FROM pg_ident_file_mappings;")" || return 1
-    python3 -c '
-import json, sys
-try:
-    hba = json.loads(sys.argv[1])
-    ident = json.loads(sys.argv[2])
-except Exception:
-    sys.exit(1)
-if not isinstance(hba, list) or not isinstance(ident, list):
-    sys.exit(1)
-if any(not isinstance(r, dict) or r.get("error") is not None for r in hba):
-    sys.exit(1)
-if any(not isinstance(r, dict) or r.get("error") is not None for r in ident):
-    sys.exit(1)
-want_hba = [
-    ("local", ["all"], ["studio"], None, None, "peer", ("map=studio_root",)),
-    ("local", ["studio"], ["studio_app"], None, None, "scram-sha-256", ()),
-]
-if len(hba) != len(want_hba):
-    sys.exit(1)
-for r, w in zip(hba, want_hba):
-    opts = tuple(r.get("options") or ())
-    got = (r.get("type"), r.get("database"), r.get("user_name"), r.get("address"), r.get("netmask"), r.get("auth_method"), opts)
-    if got != w:
-        sys.exit(1)
-if len(ident) != 1:
-    sys.exit(1)
-im = ident[0]
-if (im.get("map_name"), im.get("sys_name"), im.get("pg_username")) != ("studio_root", "root", "studio"):
-    sys.exit(1)
-' "$hba_json" "$ident_json"
+    python3 "$PG_SRC/check_rules.py" "$hba_json" "$ident_json" "$PG_SRC" >/dev/null 2>&1
 }
 
 PG_DIR="$ROOT/pg"
@@ -512,6 +483,38 @@ if [ "$need_pg_auth" -eq 1 ]; then
     trap - EXIT INT TERM HUP
     exec 8>&-
     pg_auth_cleanup
+fi
+
+# 3c. Enforce terse error logging, no statement logging, and no parameter logging for every login, then read back.
+configure_pg_logging() {
+    pg_query "ALTER SYSTEM SET log_error_verbosity = 'terse';" || return 1
+    pg_query "ALTER SYSTEM SET log_statement = 'none';" || return 1
+    pg_query "ALTER SYSTEM SET log_min_error_statement = 'panic';" || return 1
+    pg_query "ALTER SYSTEM SET log_parameter_max_length = 0;" || return 1
+    pg_query "ALTER SYSTEM SET log_parameter_max_length_on_error = 0;" || return 1
+    pg_query "ALTER SYSTEM SET log_min_duration_statement = -1;" || return 1
+    pg_query "SELECT pg_reload_conf();" >/dev/null || return 1
+    local settings_json
+    settings_json="$(pg_query "SELECT COALESCE(json_object_agg(name, setting), '{}'::json) FROM pg_settings WHERE name IN ('log_error_verbosity', 'log_statement', 'log_min_error_statement', 'log_parameter_max_length', 'log_parameter_max_length_on_error', 'log_min_duration_statement');")" || return 1
+    python3 -c '
+import json, sys
+got = json.loads(sys.argv[1])
+want = {
+    "log_error_verbosity": "terse",
+    "log_statement": "none",
+    "log_min_error_statement": "panic",
+    "log_parameter_max_length": "0",
+    "log_parameter_max_length_on_error": "0",
+    "log_min_duration_statement": "-1",
+}
+if got != want:
+    print(f"DB 로그 설정 불일치: got={got!r} want={want!r}", file=sys.stderr)
+    sys.exit(1)
+' "$settings_json"
+}
+if ! configure_pg_logging; then
+    echo "데이터베이스 로그 설정을 확인하지 못했습니다" >&2
+    exit 1
 fi
 
 # 4. Install program to /opt/studio from git archive HEAD with hash-verified venv.

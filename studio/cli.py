@@ -252,7 +252,9 @@ def main(argv: list[str] | None = None) -> int:
     x = s.add_parser("rows"); x.add_argument("import_id"); x.add_argument("file"); x.add_argument("sheet", nargs="?"); x.add_argument("--from", dest="from_row", type=int); x.add_argument("--to", dest="to_row", type=int)
     for n in ("confirm", "abort", "destroy"): s.add_parser(n).add_argument("import_id")
     x = s.add_parser("export"); x.add_argument("import_id"); x.add_argument("dest"); s.add_parser("list").add_argument("--json", action="store_true"); s.add_parser("orphans").add_argument("--json", action="store_true")
-    x = s.add_parser("serve"); x.add_argument("import_id"); x.add_argument("--host", default="127.0.0.1"); x.add_argument("--port", type=int, default=8080); a = p.parse_args(argv)
+    x = s.add_parser("serve"); x.add_argument("import_id"); x.add_argument("--host", default="127.0.0.1"); x.add_argument("--port", type=int, default=8080)
+    x = s.add_parser("serve-app"); x.add_argument("--socket", required=True); x.add_argument("--static", required=True); x.add_argument("--origin", required=True); x.add_argument("--log", default=None); x.add_argument("--must-not-undo", dest="mnu", default=None); x.add_argument("--practice", action="store_true")
+    x = s.add_parser("app"); x.add_argument("app_args", nargs=argparse.REMAINDER); a = p.parse_args(argv)
     sigs = [(sig, signal.getsignal(sig)) for sig, code in ((signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 129)) if sig is not None]
     for sig, code in ((signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 129)):
         if sig is not None: signal.signal(sig, lambda _s, _f, c=code: (_ for _ in ()).throw(SystemExit(c)))
@@ -290,6 +292,18 @@ def main(argv: list[str] | None = None) -> int:
                 elif a.cmd == "confirm": conn.execute("SELECT raw.confirm_import($1::uuid)", [a.import_id]); print(json.dumps({"import_id": a.import_id, "state": "committed"}))
                 else:
                     rep = conn.one("SELECT raw.abort_import($1::uuid)", [a.import_id])[0]; rep["deleted_blobs"] = 0; print(json.dumps(rep, ensure_ascii=False))
+            return 0
+        if a.cmd == "app":
+            from studio.app_host import cmd_app
+            return cmd_app(a.app_args)
+        if a.cmd == "serve-app":
+            from studio.web import create_app_server
+            mnu_val = a.mnu or os.environ.get("STUDIO_MUST_NOT_UNDO") or ""
+            if not mnu_val.strip():
+                raise ValueError("must_not_undo_path_required")
+            srv = create_app_server(socket_path=a.socket, static_dir=a.static, origin=a.origin, dsn=_env("DATABASE_URL"), log_path=a.log, must_not_undo_path=mnu_val, practice=bool(a.practice))
+            try: srv.serve_forever()
+            finally: srv.server_close()
             return 0
         return {"intake": cmd_intake, "header": cmd_header, "look": cmd_look, "destroy": cmd_destroy, "export": cmd_export, "serve": cmd_serve}[a.cmd](a)
     except KeyboardInterrupt:

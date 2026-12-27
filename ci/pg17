@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build tests/pg17.tar.xz from the pinned postgres image in deploy/install.
+# Layout matches tests/pg.py:
+#   pg17/usr/lib/postgresql/17/bin/{initdb,pg_ctl,pg_dump,pg_isready,pg_restore,postgres,psql}
+#   pg17/usr/lib/postgresql/17/lib/
+#   pg17/usr/share/postgresql/17/
+#   pg17/so/<needed shared libraries, dereferenced, excluding glibc core libs>
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${1:-$REPO_ROOT/tests/pg17.tar.xz}"
+
+command -v docker >/dev/null 2>&1 || { echo "docker is required" >&2; exit 1; }
+command -v xz >/dev/null 2>&1 || { echo "xz is required" >&2; exit 1; }
+
+IMAGE="$(sed -n 's/^IMAGE="\([^"]*\)"$/\1/p' "$REPO_ROOT/deploy/install")"
+if [[ ! "$IMAGE" =~ ^postgres@sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected pinned postgres@sha256:... IMAGE in deploy/install, got: ${IMAGE:-<empty>}" >&2
+    exit 1
+fi
+
+OUT_DIR="$(dirname "$OUT")"
+mkdir -p "$OUT_DIR"
+TMP_OUT="$(mktemp "$OUT_DIR/.pg17.XXXXXX.tar.xz")"
+cleanup() {
+    rm -f "$TMP_OUT"
+}
+trap cleanup EXIT
+
+docker run --rm --network none --entrypoint bash "$IMAGE" -euo pipefail -c '
+stage="$(mktemp -d)"
+trap "rm -rf \"$stage\"" EXIT
+
+pg_bin="$stage/pg17/usr/lib/postgresql/17/bin"
+pg_lib="$stage/pg17/usr/lib/postgresql/17/lib"
+pg_share="$stage/pg17/usr/share/postgresql/17"
+pg_so="$stage/pg17/so"
+mkdir -p "$pg_bin" "$pg_lib" "$pg_share" "$pg_so"
+
+for prog in initdb pg_ctl pg_dump pg_isready pg_restore postgres psql; do
+    src="/usr/lib/postgresql/17/bin/$prog"
+    if [ ! -e "$src" ]; then
+        echo "missing PostgreSQL binary in image: $src" >&2
+        exit 1
+    fi
+    cp -L "$src" "$pg_bin/$prog"
+    chmod 0755 "$pg_bin/$prog"
+done
+
+cp -rL /usr/lib/postgresql/17/lib/. "$pg_lib/"
+cp -rL /usr/share/postgresql/17/. "$pg_share/"
+
+for target in "$pg_bin/"* "$pg_lib/"*.so; do
+    [ -f "$target" ] || continue
+    ldd "$target" 2>/dev/null || true
+done | awk '\''$2 == "=>" && $3 ~ /^\// { print $1, $3 }'\'' | sort -u | while read -r soname path; do
+    case "$soname" in
+        libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libresolv.so.*|ld-linux*|linux-vdso*)
+            continue
+            ;;
+    esac
+    if [ ! -e "$pg_so/$soname" ]; then
+        cp -L "$path" "$pg_so/$soname"
+        chmod 0644 "$pg_so/$soname"
+    fi
+done
+
+missing="$(
+    for b in "$pg_bin/"*; do
+        LD_LIBRARY_PATH="$pg_so" ldd "$b" 2>&1 | grep "not found" || true
+    done
+)"
+if [ -n "$missing" ]; then
+    echo "unresolved shared libraries:" >&2
+    echo "$missing" >&2
+    exit 1
+fi
+
+chmod -R a+rX "$stage/pg17"
+tar -C "$stage" -cf - pg17
+' | xz -T0 -c > "$TMP_OUT"
+
+chmod 0644 "$TMP_OUT"
+mv -f "$TMP_OUT" "$OUT"
+trap - EXIT
+echo "wrote $OUT" >&2

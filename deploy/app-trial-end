@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""End a trial database and reset it for real rows (H41).
+
+Without --do: prints tables and row counts that would be dropped, plus file
+names under /var/lib/studio-app that would be cleared (no content).
+With --do:
+- requires root (unless STUDIO_APP_ALLOW_NONROOT_TEST=1)
+- ONLY runs when studio_meta.trial_mark is present,
+  studio_meta.first_load_manifest does NOT exist, and freeze-schema was NOT done
+- stops studio-app.service
+- drops app and api schemas (never touches raw or anything below /var/lib/studio)
+- applies migrations (>= 002_*.sql) anew in order, each in one transaction
+- removes studio_meta.trial_mark (and studio_meta if empty)
+- clears trial files under /var/lib/studio-app (keeps dir marker, re-inits must-not-undo.jsonl)
+- generates a new /etc/studio-app/db-password (0600 root-only) and applies it to studio_app
+- starts studio-app.service
+- reads back from the database: no app rows (beyond migration seeds) and no trial mark
+Everything else is refused with one line.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+DIR_MARKER = ".studio-app-managed"
+APP_USER = "studio-app"
+APP_STATE_DIR = "/var/lib/studio-app"
+PENDING_MARKER = "/etc/studio-app/.trial-end-pending"
+KST = timezone(timedelta(hours=9))
+
+
+class TrialEndError(RuntimeError):
+    """Single-line refusal or failure."""
+
+
+def _one_line(msg: str) -> str:
+    return " ".join(str(msg).splitlines()).strip() or "refused"
+
+
+def _root_path(root: Path, abs_path: str) -> Path:
+    return root / abs_path.lstrip("/")
+
+
+def _psql_run(
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+    sql: str,
+    *,
+    tuples_only: bool = True,
+    timeout: int = 120,
+) -> subprocess.CompletedProcess[str]:
+    argv = [
+        "docker", "exec", "-i", container,
+        "psql", "-X", "-q", "-w",
+        "-v", "ON_ERROR_STOP=1",
+        "-h", db_socket,
+        "-U", db_user,
+        "-d", db_name,
+    ]
+    if tuples_only:
+        argv.extend(["-t", "-A"])
+    return subprocess.run(argv, input=sql, capture_output=True, text=True, timeout=timeout)
+
+
+def _wrap_single_tx(sql: str) -> str:
+    stripped = sql.strip()
+    lines = [ln.strip() for ln in stripped.splitlines() if ln.strip() and not ln.strip().startswith("--")]
+    if lines and re.match(r"^BEGIN\s*;", lines[0], re.IGNORECASE) and re.match(r"^COMMIT\s*;", lines[-1], re.IGNORECASE):
+        return sql
+    return "BEGIN;\n" + sql + "\nCOMMIT;\n"
+
+
+def _parse_now(val: str | None) -> datetime:
+    if not val:
+        return datetime.now(timezone.utc)
+    s = val.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _is_busy_window_kst(now_utc: datetime) -> bool:
+    local = now_utc.astimezone(KST)
+    if local.weekday() >= 5:
+        return False
+    hm = (local.hour, local.minute)
+    return (12, 0) <= hm <= (20, 0)
+
+
+def _installed_container(root: Path) -> str:
+    cfg_path = _root_path(root, "/etc/studio-app/config.json")
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            val = str(cfg.get("container") or "").strip() if isinstance(cfg, dict) else ""
+            if val:
+                return val
+        except (OSError, json.JSONDecodeError):
+            pass
+    copies_path = _root_path(root, "/etc/studio-app/copies.json")
+    if copies_path.is_file():
+        try:
+            cp = json.loads(copies_path.read_text(encoding="utf-8"))
+            val = str(cp.get("container") or "").strip() if isinstance(cp, dict) else ""
+            if val:
+                return val
+        except (OSError, json.JSONDecodeError):
+            pass
+    raise TrialEndError(f"cannot determine installed app container from {cfg_path}")
+
+
+def _check_preconditions(
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+    *,
+    resuming: bool = False,
+) -> bool:
+    """Validate database state. Returns True if trial mark is currently present."""
+    sql = (
+        "SELECT json_build_object("
+        "'has_mark_tbl', to_regclass('studio_meta.trial_mark') IS NOT NULL, "
+        "'has_manifest_tbl', to_regclass('studio_meta.first_load_manifest') IS NOT NULL, "
+        "'has_mig_tbl', to_regclass('app.applied_migration') IS NOT NULL"
+        ")::text;"
+    )
+    res = _psql_run(container, db_user, db_name, db_socket, sql, timeout=30)
+    if res.returncode != 0:
+        raise TrialEndError(f"cannot inspect database: {_one_line(res.stderr or res.stdout)}")
+    try:
+        info = json.loads(res.stdout.strip())
+    except json.JSONDecodeError:
+        raise TrialEndError("unexpected response while inspecting database")
+    if info.get("has_manifest_tbl"):
+        raise TrialEndError("studio_meta.first_load_manifest exists; refusing to end trial")
+
+    if info.get("has_mig_tbl"):
+        res_f = _psql_run(
+            container, db_user, db_name, db_socket,
+            "SELECT count(*) FROM app.applied_migration WHERE sha256 IS NOT NULL AND sha256 <> '';",
+            timeout=15,
+        )
+        if res_f.returncode != 0:
+            raise TrialEndError("cannot inspect app.applied_migration")
+        if int((res_f.stdout or "0").strip() or "0") > 0:
+            raise TrialEndError("freeze-schema was already done; refusing to end trial")
+
+    has_mark = False
+    if info.get("has_mark_tbl"):
+        res_m = _psql_run(container, db_user, db_name, db_socket, "SELECT count(*) FROM studio_meta.trial_mark;", timeout=15)
+        if res_m.returncode != 0:
+            raise TrialEndError("cannot inspect studio_meta.trial_mark")
+        has_mark = int((res_m.stdout or "0").strip() or "0") > 0
+
+    if not has_mark and not resuming:
+        raise TrialEndError("database is not marked as a trial (studio_meta.trial_mark missing)")
+    return has_mark
+
+
+def _table_count_if_exists(container: str, db_user: str, db_name: str, db_socket: str, schema: str, table: str) -> int:
+    sql = (
+        f"SELECT CASE WHEN to_regclass('{schema}.{table}') IS NULL THEN 0 "
+        f"ELSE (SELECT count(*) FROM \"{schema}\".\"{table}\") END;"
+    )
+    res = _psql_run(container, db_user, db_name, db_socket, sql, timeout=15)
+    if res.returncode != 0:
+        raise TrialEndError(f"cannot count rows in {schema}.{table}")
+    return int((res.stdout or "0").strip() or "0")
+
+
+def _app_table_counts(container: str, db_user: str, db_name: str, db_socket: str) -> dict[str, int]:
+    res = _psql_run(
+        container, db_user, db_name, db_socket,
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'app' ORDER BY tablename;",
+        timeout=30,
+    )
+    if res.returncode != 0:
+        raise TrialEndError(f"cannot list app tables: {_one_line(res.stderr or res.stdout)}")
+    tables = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    counts: dict[str, int] = {}
+    for tbl in tables:
+        if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", tbl):
+            continue
+        cr = _psql_run(container, db_user, db_name, db_socket, f'SELECT count(*) FROM app."{tbl}";', timeout=30)
+        if cr.returncode != 0:
+            raise TrialEndError(f"cannot count rows in app.{tbl}")
+        counts[f"app.{tbl}"] = int((cr.stdout or "0").strip() or "0")
+    return counts
+
+
+def _verify_clean_readback(container: str, db_user: str, db_name: str, db_socket: str) -> None:
+    res = _psql_run(
+        container, db_user, db_name, db_socket,
+        "SELECT to_regclass('studio_meta.trial_mark') IS NOT NULL;",
+        timeout=15,
+    )
+    if res.returncode != 0:
+        raise TrialEndError("cannot verify trial mark removal")
+    if res.stdout.strip() == "t":
+        res_c = _psql_run(container, db_user, db_name, db_socket, "SELECT count(*) FROM studio_meta.trial_mark;", timeout=15)
+        if res_c.returncode != 0 or int((res_c.stdout or "0").strip() or "0") > 0:
+            raise TrialEndError("trial mark still present after reset")
+
+    counts = _app_table_counts(container, db_user, db_name, db_socket)
+    for full_tbl, cnt in sorted(counts.items()):
+        if full_tbl == "app.generation":
+            cr = _psql_run(
+                container, db_user, db_name, db_socket,
+                "SELECT count(*) FROM app.generation WHERE id <> 1;",
+                timeout=15,
+            )
+            if cr.returncode != 0 or int((cr.stdout or "0").strip() or "0") != 0:
+                raise TrialEndError(f"unexpected rows remain in {full_tbl}")
+        elif full_tbl == "app.applied_migration":
+            cr = _psql_run(
+                container, db_user, db_name, db_socket,
+                "SELECT count(*) FROM app.applied_migration WHERE sha256 IS NOT NULL AND sha256 <> '';",
+                timeout=15,
+            )
+            if cr.returncode != 0 or int((cr.stdout or "0").strip() or "0") != 0:
+                raise TrialEndError(f"frozen migration remains in {full_tbl}")
+        elif cnt != 0:
+            raise TrialEndError(f"rows remain in {full_tbl} ({cnt})")
+
+
+def _write_atomic(path: Path, content: str | bytes, mode: int) -> None:
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    if path.is_symlink():
+        raise TrialEndError(f"refusing to write through symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.parent / f".{path.name}.tmp.{secrets.token_hex(16)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(tmp), flags, mode)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    else:
+        os.close(fd)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _rotate_db_password(
+    secret_path: Path,
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+) -> None:
+    secret_hex = secrets.token_bytes(32).hex()
+    _write_atomic(secret_path, secret_hex + "\n", 0o600)
+    sql = (
+        "DO $$ BEGIN\n"
+        "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'studio_app') THEN\n"
+        "    CREATE ROLE studio_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;\n"
+        "  END IF;\n"
+        "END $$;\n"
+        f"ALTER ROLE studio_app WITH PASSWORD '{secret_hex}';\n"
+    )
+    res = _psql_run(container, db_user, db_name, db_socket, sql, tuples_only=False, timeout=30)
+    if res.returncode != 0:
+        raise TrialEndError("failed to rotate studio_app database password")
+
+
+def _systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    res = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=60)
+    if check and res.returncode != 0:
+        raise TrialEndError(f"systemctl {' '.join(args)} failed: {_one_line(res.stderr or res.stdout)}")
+    return res
+
+
+def _list_app_state_files(app_data_dir: Path) -> list[str]:
+    if not app_data_dir.is_dir():
+        return []
+    return sorted(p.name for p in app_data_dir.iterdir() if p.name != DIR_MARKER)
+
+
+def _clear_app_state_dir(app_data_dir: Path, source: Path) -> list[str]:
+    removed: list[str] = []
+    if not app_data_dir.is_dir():
+        return removed
+    for p in sorted(app_data_dir.iterdir()):
+        if p.name == DIR_MARKER:
+            continue
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+        removed.append(p.name)
+    if str(source) not in sys.path:
+        sys.path.insert(0, str(source))
+    from studio.undo_list import init_must_not_undo
+
+    mnu_path = app_data_dir / "must-not-undo.jsonl"
+    init_must_not_undo(mnu_path)
+    if os.geteuid() == 0:
+        subprocess.run(["chown", f"{APP_USER}:{APP_USER}", str(mnu_path)], capture_output=True)
+    return removed
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="app-trial-end", allow_abbrev=False)
+    p.add_argument("--do", dest="apply", action="store_true")
+    p.add_argument("--children", type=int, default=None)
+    p.add_argument("--presses", type=int, default=None)
+    p.add_argument("--now", default=None)
+    p.add_argument("--root", default="/")
+    p.add_argument("--source", default=None)
+    p.add_argument("--container", default="studio-pg")
+    p.add_argument("--db-user", default="studio")
+    p.add_argument("--db-name", default="studio")
+    p.add_argument("--db-socket", default="/var/run/postgresql")
+    a = p.parse_args(argv)
+
+    source = Path(a.source).resolve() if a.source else Path(__file__).resolve().parent.parent
+    root = Path(a.root).resolve()
+    app_data_dir = _root_path(root, APP_STATE_DIR)
+    secret_path = _root_path(root, "/etc/studio-app/db-password")
+    pending_path = _root_path(root, PENDING_MARKER)
+
+    try:
+        installed_ct = _installed_container(root)
+        if a.container != installed_ct:
+            raise TrialEndError(
+                f"container '{a.container}' does not match installed app container '{installed_ct}'"
+            )
+
+        resuming = pending_path.exists()
+        has_mark = _check_preconditions(a.container, a.db_user, a.db_name, a.db_socket, resuming=resuming)
+        counts = _app_table_counts(a.container, a.db_user, a.db_name, a.db_socket)
+        actual_children = _table_count_if_exists(a.container, a.db_user, a.db_name, a.db_socket, "app", "child")
+        actual_presses = _table_count_if_exists(a.container, a.db_user, a.db_name, a.db_socket, "app", "press")
+        state_files = _list_app_state_files(app_data_dir)
+
+        if not a.apply:
+            print("DRY RUN (no changes made; pass --do --children N to end trial):")
+            if resuming:
+                print("  state: resuming interrupted app-trial-end run")
+            for tbl, cnt in sorted(counts.items()):
+                print(f"  {tbl}: {cnt}")
+            print(f"  studio_meta.trial_mark: {1 if has_mark else 0} (would remove)")
+            print(f"  app.child: {actual_children}, app.press: {actual_presses}")
+            print(f"  {app_data_dir} entries to clear: {len(state_files)}")
+            for name in state_files:
+                print(f"    - {name}")
+            print(f"  secret to rotate: {secret_path}")
+            return 0
+
+        if os.geteuid() != 0 and os.environ.get("STUDIO_APP_ALLOW_NONROOT_TEST") != "1":
+            raise TrialEndError("app-trial-end --do requires root")
+
+        now_u = _parse_now(a.now)
+        if _is_busy_window_kst(now_u):
+            local = now_u.astimezone(KST)
+            raise TrialEndError(
+                f"inside academy hours 12:00-20:00 KST Mon-Fri (now {local.strftime('%Y-%m-%d %H:%M KST')})"
+            )
+
+        if a.children is None:
+            raise TrialEndError("--do requires --children N matching current app.child count")
+        if a.children < 0:
+            raise TrialEndError("--children must be >= 0")
+        if a.children != actual_children:
+            raise TrialEndError(f"--children mismatch: database has {actual_children}, expected {a.children}")
+
+        if actual_presses > 0:
+            if a.presses is None:
+                raise TrialEndError(f"app.press has {actual_presses} row(s); pass --presses {actual_presses} to confirm")
+            if a.presses != actual_presses:
+                raise TrialEndError(f"--presses mismatch: database has {actual_presses}, expected {a.presses}")
+        elif a.presses is not None and a.presses != 0:
+            raise TrialEndError(f"--presses mismatch: database has 0, expected {a.presses}")
+
+        # Record pending marker before mutating so a run broken after mark removal can be resumed.
+        _write_atomic(pending_path, "pending\n", 0o600)
+
+        # 1. Stop the app service first.
+        _systemctl("stop", "studio-app.service")
+
+        # 2. Drop ONLY app and api schemas (never raw or /var/lib/studio).
+        res_drop = _psql_run(
+            a.container, a.db_user, a.db_name, a.db_socket,
+            "DROP SCHEMA IF EXISTS api CASCADE;\nDROP SCHEMA IF EXISTS app CASCADE;\n",
+            tuples_only=False,
+            timeout=120,
+        )
+        if res_drop.returncode != 0:
+            raise TrialEndError(f"failed to drop app schemas: {_one_line(res_drop.stderr or res_drop.stdout)}")
+
+        # 3. Re-apply app migrations (>= 002_*.sql) in order, each in one transaction.
+        mig_dir = source / "db" / "migrations"
+        mig_files = sorted(f for f in mig_dir.glob("*.sql") if f.is_file() and f.name >= "002_")
+        if not mig_files:
+            raise TrialEndError("no app migrations found (>= 002_*.sql)")
+        for mf in mig_files:
+            sql = _wrap_single_tx(mf.read_text(encoding="utf-8"))
+            res_m = _psql_run(a.container, a.db_user, a.db_name, a.db_socket, sql, tuples_only=False, timeout=180)
+            if res_m.returncode != 0:
+                raise TrialEndError(f"migration failed ({mf.name}): {_one_line(res_m.stderr or res_m.stdout)}")
+
+        # 4. Remove the trial mark (and drop studio_meta if empty).
+        res_rm = _psql_run(
+            a.container, a.db_user, a.db_name, a.db_socket,
+            "DROP TABLE IF EXISTS studio_meta.trial_mark;\n"
+            "DO $$ BEGIN\n"
+            "  IF to_regnamespace('studio_meta') IS NOT NULL AND NOT EXISTS (\n"
+            "    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace\n"
+            "    WHERE n.nspname = 'studio_meta'\n"
+            "  ) THEN\n"
+            "    DROP SCHEMA studio_meta;\n"
+            "  END IF;\n"
+            "END $$;\n",
+            tuples_only=False,
+            timeout=30,
+        )
+        if res_rm.returncode != 0:
+            raise TrialEndError(f"failed to remove trial mark: {_one_line(res_rm.stderr or res_rm.stdout)}")
+
+        # 5. Clear trial files in /var/lib/studio-app and re-init must-not-undo.jsonl.
+        removed_files = _clear_app_state_dir(app_data_dir, source)
+
+        # 6. Rotate DB password secret so old secret is replaced (device cookies already wiped with app schema).
+        _rotate_db_password(secret_path, a.container, a.db_user, a.db_name, a.db_socket)
+
+        # 7. Start studio-app.service.
+        _systemctl("start", "studio-app.service")
+
+        # 8. Read back: no row, no mark.
+        _verify_clean_readback(a.container, a.db_user, a.db_name, a.db_socket)
+
+        try:
+            pending_path.unlink()
+        except OSError:
+            pass
+
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "trial_ended": True,
+                    "rows": 0,
+                    "mark": False,
+                    "secret_rotated": True,
+                    "removed_files": removed_files,
+                    "cleared_tables": counts,
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
+    except TrialEndError as exc:
+        print(f"refused: {_one_line(str(exc))}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,2093 @@
+{
+  "contract": 2,
+  "subject": "offline_rules_11_5",
+  "cases": [
+    {
+      "id": "p2_replay_and_press_conflict",
+      "means": "Sending the same press twice returns the first answer without counting it twice, while reusing its number with different content is refused as a fault.",
+      "design": {
+        "section": "11.5",
+        "point": "point 2 (replay and conflict)"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:40:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:40:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115_dup",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:40:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:40:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115_dup",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:40:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "already"
+            },
+            {
+              "path": "$.first.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Same number, same content with line=false still replays original answer"
+        },
+        {
+          "at": "2027-01-11T12:40:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115_dup",
+            "action": "child_absent",
+            "input": {
+              "child": "c02",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:40:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "press_conflict"
+            }
+          ],
+          "note": "Same number, different content: fault"
+        },
+        {
+          "at": "2027-01-11T12:41:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "absent"
+            },
+            {
+              "path": "$.children[?child=c02].presence",
+              "eq": "expected"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p3_offline_deleted_child_is_gone",
+      "means": "An offline press about a child who was deleted meanwhile ends as gone, never as refused.",
+      "design": {
+        "section": "11.5",
+        "point": "point 3 (gone)"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115g_01",
+            "action": "child_absent",
+            "input": {
+              "child": "c45",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "gone"
+            },
+            {
+              "path": "$.child",
+              "eq": "c45"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115g_del_no_word",
+            "action": "child_delete",
+            "input": {
+              "child": "c45"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:02:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "host_word_required"
+            }
+          ],
+          "as": "keeper",
+          "note": "child_delete refused without host word"
+        },
+        {
+          "at": "2027-01-11T12:03:00+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "word",
+            "action": "child_delete",
+            "target": "c45"
+          },
+          "expect": []
+        },
+        {
+          "at": "2027-01-11T12:03:10+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115g_del",
+            "action": "child_delete",
+            "input": {
+              "child": "c45"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:03:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-01-11T12:10:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p4_fact_waits_for_missing_issue",
+      "means": "A call fact that arrives before the PC's list issue waits safely and joins once that issue arrives.",
+      "design": {
+        "section": "11.5",
+        "point": "point 4 (waiting fact)"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T15:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T15:07:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115w_01",
+            "action": "driver_knows",
+            "input": {
+              "issue": "is_on_pc",
+              "run": "mon-r10",
+              "how": "i_called"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T15:07:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.waiting",
+              "eq": true
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T15:08:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115w_02",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_on_pc",
+              "date": "2027-01-11",
+              "runs": [
+                {
+                  "run": "mon-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c01",
+                  "run": "mon-r10",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c13",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "15:50 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T15:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Issue arrives at 15:08 with earlier press time 15:06"
+        },
+        {
+          "at": "2027-01-11T15:10:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r10].told.issue",
+              "eq": "is_on_pc"
+            },
+            {
+              "path": "$.runs[?run=mon-r10].told.state",
+              "eq": "known"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p6_p7_restore_gen_and_undo",
+      "means": "After a restore the generation rises so old presses compare by was, and undo restores the prior value unless something later changed that aspect.",
+      "design": {
+        "section": "11.5",
+        "point": "points 5, 6, 7 and undo"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/session",
+          "expect": [
+            {
+              "path": "$.generation",
+              "eq": 1
+            }
+          ],
+          "save": [
+            {
+              "name": "gen1",
+              "path": "$.generation"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115u_01",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "save": [
+            {
+              "name": "d1",
+              "path": "$.day"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:03:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115u_02",
+            "action": "undo",
+            "input": {
+              "press": "p115u_01"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "save": [
+            {
+              "name": "d2",
+              "path": "$.day"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen1"
+            },
+            {
+              "to": "$.saw.day",
+              "from": "d1"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:03:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "expected"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:04:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115u_03",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:04:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "save": [
+            {
+              "name": "d3",
+              "path": "$.day"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen1"
+            },
+            {
+              "to": "$.saw.day",
+              "from": "d2"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:05:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115u_04",
+            "action": "child_back",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "absent",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "save": [
+            {
+              "name": "d4",
+              "path": "$.day"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen1"
+            },
+            {
+              "to": "$.saw.day",
+              "from": "d3"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:06:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115u_05",
+            "action": "undo",
+            "input": {
+              "press": "p115u_03"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "changed_since"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen1"
+            },
+            {
+              "to": "$.saw.day",
+              "from": "d4"
+            }
+          ],
+          "note": "Cannot undo after a later change to the same aspect"
+        },
+        {
+          "at": "2027-01-11T12:10:00+09:00",
+          "device": "pc",
+          "kind": "restore",
+          "to": "2027-01-11T12:00:00+09:00",
+          "expect": [],
+          "save": [
+            {
+              "name": "gen2",
+              "path": "$.gen"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:10:30+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "approve_device",
+            "device": "pc"
+          },
+          "expect": []
+        },
+        {
+          "at": "2027-01-11T12:11:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115u_ok",
+            "action": "device_ok",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "waiting",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:11:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper",
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen2"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:11:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/session",
+          "expect": [
+            {
+              "path": "$.generation",
+              "ne": {
+                "$var": "gen1"
+              }
+            },
+            {
+              "path": "$.stop",
+              "eq": null
+            }
+          ],
+          "note": "Restore starts a new generation; outgoing stop is taken out of contract 1"
+        },
+        {
+          "at": "2027-01-11T12:11:45+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/changes?date=2027-01-11&gen={gen1}&after={d1}",
+          "expect": [
+            {
+              "path": "$.changed",
+              "eq": true
+            },
+            {
+              "path": "$.gen",
+              "eq": {
+                "$var": "gen2"
+              }
+            }
+          ],
+          "note": "GET /api/changes answers immediately on generation mismatch"
+        },
+        {
+          "at": "2027-01-11T12:12:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115u_oldgen",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:09:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen1"
+            },
+            {
+              "to": "$.saw.day",
+              "from": "d1"
+            }
+          ],
+          "note": "Old-generation press compares by was, not version, even while outgoing is stopped"
+        }
+      ]
+    },
+    {
+      "id": "cutoff_then_restore",
+      "means": "A device cut off stays cut off even after restoring an earlier backup, and only works again once re-approved.",
+      "design": {
+        "section": "11.5",
+        "point": "check: cut off then restore"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:05:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115c_off",
+            "action": "device_off",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "approved",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-01-11T12:10:00+09:00",
+          "device": "pc",
+          "kind": "restore",
+          "to": "2027-01-11T12:00:00+09:00",
+          "expect": [],
+          "save": [
+            {
+              "name": "gen2",
+              "path": "$.gen"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:10:30+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "approve_device",
+            "device": "pc"
+          },
+          "expect": []
+        },
+        {
+          "at": "2027-01-11T12:11:00+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/devices",
+          "expect": [
+            {
+              "path": "$.devices[?device=phone].state",
+              "eq": "cut_off"
+            }
+          ],
+          "note": "Restore must not undo device cut-off"
+        },
+        {
+          "at": "2027-01-11T12:11:10+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/session",
+          "expect": [
+            {
+              "path": "$.code",
+              "eq": "device_cut_off"
+            }
+          ],
+          "http_status": 403
+        },
+        {
+          "at": "2027-01-11T12:12:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115c_ok",
+            "action": "device_ok",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "cut_off",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:12:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper",
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen2"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:13:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115c_after",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:13:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen2"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "phone_offline_pc_presses_then_restore",
+      "means": "When the phone is offline while the PC presses and an older backup is restored, both devices' presses survive once replayed.",
+      "design": {
+        "section": "11.5",
+        "point": "check: phone offline while PC presses then restore"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115r_ph",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115r_pc",
+            "action": "child_absent",
+            "input": {
+              "child": "c02",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:05:00+09:00",
+          "device": "pc",
+          "kind": "restore",
+          "to": "2027-01-11T12:00:00+09:00",
+          "expect": [],
+          "save": [
+            {
+              "name": "gen2",
+              "path": "$.gen"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:05:30+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "approve_device",
+            "device": "pc"
+          },
+          "expect": []
+        },
+        {
+          "at": "2027-01-11T12:06:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115r_ok_ph",
+            "action": "device_ok",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "waiting",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper",
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen2"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:06:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p115r_pc",
+            "action": "child_absent",
+            "input": {
+              "child": "c02",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Replayed at 12:06:30 with original press time 12:03:00"
+        },
+        {
+          "at": "2027-01-11T12:07:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 1
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:08:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "absent"
+            },
+            {
+              "path": "$.children[?child=c02].presence",
+              "eq": "absent"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "held_in_database_and_in_copy",
+      "means": "POST /api/held reports in_database or in_copy for stored presses and unknown for unsent press numbers.",
+      "design": {
+        "section": "11.4, 11.5",
+        "point": "held reports per press number"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_h_stored",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/held",
+          "body": {
+            "presses": [
+              "p_h_stored",
+              "p_h_unsent"
+            ]
+          },
+          "expect": [
+            {
+              "path": "$.held",
+              "len": 2
+            },
+            {
+              "path": "$.held[?press=p_h_stored].state",
+              "one_of": [
+                "in_database",
+                "in_copy"
+              ]
+            },
+            {
+              "path": "$.held[?press=p_h_unsent].state",
+              "eq": "unknown"
+            }
+          ],
+          "note": "Stored press reports in_database or in_copy; unsent reports unknown"
+        }
+      ]
+    },
+    {
+      "id": "offline_already_new_value_is_done",
+      "means": "An offline press whose target value is already the current value on the server succeeds as done instead of choose.",
+      "design": {
+        "section": "11.5",
+        "point": "point 5: already the new value is done"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_eq_ph",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_eq_pc",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:05:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cutoff_and_waiting_after_restore",
+      "means": "After a restore, a cut-off device stays cut off while a waiting device has its queued presses accepted once approved on the host.",
+      "design": {
+        "section": "11.2, 11.5, 13.2",
+        "point": "decision 34: cut-off vs waiting after restore"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:01:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p34_off",
+            "action": "device_off",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "approved",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-02-08T12:02:00+09:00",
+          "device": "pc",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-02-08T12:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p34_wait",
+            "action": "child_absent",
+            "input": {
+              "child": "c02",
+              "date": "2027-02-08"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:05:00+09:00",
+          "device": "pc",
+          "kind": "restore",
+          "to": "2027-02-08T12:00:00+09:00",
+          "expect": []
+        },
+        {
+          "at": "2027-02-08T12:06:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/session",
+          "expect": [
+            {
+              "path": "$.code",
+              "eq": "device_cut_off"
+            }
+          ],
+          "http_status": 403
+        },
+        {
+          "at": "2027-02-08T12:06:10+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/session",
+          "expect": [
+            {
+              "path": "$.code",
+              "eq": "device_not_approved"
+            }
+          ],
+          "http_status": 403
+        },
+        {
+          "at": "2027-02-08T12:07:00+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "approve_device",
+            "device": "pc"
+          },
+          "expect": []
+        },
+        {
+          "at": "2027-02-08T12:07:10+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/devices",
+          "expect": [
+            {
+              "path": "$.devices[?device=phone].state",
+              "eq": "cut_off"
+            },
+            {
+              "path": "$.devices[?device=pc].state",
+              "eq": "approved"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:08:00+09:00",
+          "device": "pc",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 1
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:08:30+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.children[?child=c02].presence",
+              "eq": "absent"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "waiting_device_cannot_write",
+      "means": "After a restore, a waiting device is refused when posting a press (200 refused device_not_approved) without recording it, and the same press succeeds after approval.",
+      "design": {
+        "section": "11.2, 11.5",
+        "point": "waiting device cannot write until approved"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:01:00+09:00",
+          "device": "pc",
+          "kind": "restore",
+          "to": "2027-02-08T12:00:00+09:00",
+          "expect": [],
+          "save": [
+            {
+              "name": "gen2",
+              "path": "$.gen"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_wait_try",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-02-08"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "device_not_approved"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:20+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "approve_device",
+            "device": "pc"
+          },
+          "expect": []
+        },
+        {
+          "at": "2027-02-08T12:01:30+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "expected"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:40+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_wait_ok",
+            "action": "device_ok",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "waiting",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:40+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper",
+          "put": [
+            {
+              "to": "$.saw.gen",
+              "from": "gen2"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:50+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_wait_try",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-02-08"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "later_during_stop_all",
+      "means": "While all writes are stopped, an offline press arriving returns later so the device keeps it, and resending the same press after resume returns done.",
+      "design": {
+        "section": "11.5, 15.2",
+        "point": "decision 35: later result during stop all"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:01:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p35_stop",
+            "action": "stop",
+            "input": {
+              "level": "all",
+              "reason": "incident"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": false,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-02-08T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p35_abs",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-02-08"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "later"
+            },
+            {
+              "path": "$.reason",
+              "eq": "incident"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p35_go",
+            "action": "go_on",
+            "input": {
+              "level": "all",
+              "reason": "incident"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": true,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-02-08T12:04:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p35_abs",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-02-08"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Same press resent after go_on is taken as done"
+        },
+        {
+          "at": "2027-02-08T12:04:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "absent"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "choice_stays_and_partial_conflict",
+      "means": "In a multi-child offline ride_set only the conflicting child waits in choices on both devices until choice_set settles it, while the non-conflicting child succeeds.",
+      "design": {
+        "section": "11.5, 15.2",
+        "point": "decision 36: persistent choices and partial conflict"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:01:00+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-02-08T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p36_multi",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c02",
+                "c03"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "mon-r10",
+              "scope": "today",
+              "date": "2027-02-08"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c02",
+                "mode": "run",
+                "run": "mon-r08",
+                "stop": "pl02",
+                "receive": {
+                  "kind": "call",
+                  "who": "p02g"
+                }
+              },
+              {
+                "child": "c03",
+                "mode": "run",
+                "run": "mon-r07",
+                "stop": "pl03",
+                "receive": {
+                  "kind": "call",
+                  "who": "p03f"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "choose"
+            },
+            {
+              "path": "$.conflicts",
+              "len": 1
+            },
+            {
+              "path": "$.conflicts[0].child",
+              "eq": "c02"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p36_pc",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c02"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "mon-r11",
+              "scope": "today",
+              "date": "2027-02-08"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c02",
+                "mode": "run",
+                "run": "mon-r08",
+                "stop": "pl02",
+                "receive": {
+                  "kind": "call",
+                  "who": "p02g"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:05:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 1
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:05:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.children[?child=c03].home.run",
+              "eq": "mon-r10"
+            },
+            {
+              "path": "$.choices",
+              "len": 1
+            },
+            {
+              "path": "$.choices[0].press",
+              "eq": "p36_multi"
+            },
+            {
+              "path": "$.choices[0].child",
+              "eq": "c02"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:05:40+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.choices",
+              "len": 1
+            },
+            {
+              "path": "$.choices[0].press",
+              "eq": "p36_multi"
+            },
+            {
+              "path": "$.choices[0].child",
+              "eq": "c02"
+            }
+          ],
+          "note": "Open choice stays visible on both devices"
+        },
+        {
+          "at": "2027-02-08T12:06:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p36_set",
+            "action": "choice_set",
+            "input": {
+              "press": "p36_multi",
+              "child": "c02",
+              "aspect": "way_home",
+              "pick": "mine"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "mode": "run",
+              "run": "mon-r11"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:06:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.choices",
+              "len": 0
+            },
+            {
+              "path": "$.children[?child=c02].home.run",
+              "eq": "mon-r10"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:06:40+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.choices",
+              "len": 0
+            },
+            {
+              "path": "$.children[?child=c02].home.run",
+              "eq": "mon-r10"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

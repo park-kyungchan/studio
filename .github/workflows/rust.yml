@@ -13,24 +13,12 @@ permissions:
   contents: read
 
 jobs:
-  rust:
-    name: rust
+  checks:
+    name: checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    services:
-      postgres:
-        image: postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: studio_ci_password
-          POSTGRES_DB: studio_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U postgres -d studio_test"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_cases tests.test_contract tests.test_deploy tests.test_fake tests.test_faults tests.test_hosted tests.test_replay tests.test_table tests.test_told_again tests.test_unit_cases"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -77,24 +65,49 @@ jobs:
 
           print(f"Top-level entries OK ({len(top_levels)} tracked).")
           PY
+      - name: Check shell script syntax
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+
+          scripts = []
+          for base in ("deploy", "ci", "tests"):
+              root = pathlib.Path(base)
+              if not root.exists():
+                  continue
+              for p in sorted(root.rglob("*")):
+                  if not p.is_file():
+                      continue
+                  if p.suffix == ".sh":
+                      scripts.append(p)
+                      continue
+                  try:
+                      first = p.read_bytes().splitlines()[:1]
+                  except OSError:
+                      first = []
+                  if first and re.match(rb"^#!.*\b(bash|sh)\b", first[0]):
+                      scripts.append(p)
+
+          if not scripts:
+              print("No shell scripts found to check.", file=sys.stderr)
+              sys.exit(1)
+
+          for s in scripts:
+              subprocess.run(["bash", "-n", str(s)], check=True)
+          print(f"bash -n OK ({len(scripts)} script(s)): " + ", ".join(str(s) for s in scripts))
+          PY
+      - name: Check test module partitions
+        run: python3 ci/check_parts.py
       - name: Install verified dependencies
         run: pip install --require-hashes -r requirements.txt
-      - name: Check deploy script syntax
-        run: bash -n deploy/install
-      - name: Run deploy tests
-        run: python3 -m unittest tests.test_deploy -v
       - name: Run tests
-        env:
-          DATABASE_URL: postgres://postgres:studio_ci_password@127.0.0.1:5432/studio_test
         run: |
           set -o pipefail
-          python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
       - name: Verify tests ran
         run: |
           python3 - <<'PY'
-          import os
-          import re
-          import sys
+          import os, re, sys
 
           log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
@@ -111,4 +124,386 @@ jobs:
               sys.exit(1)
 
           print(f"Verified {count} test(s) ran.")
+          PY
+
+  intake:
+    name: intake
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: studio_ci_password
+          POSTGRES_DB: studio_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d studio_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      MODULES: "tests.test_intake"
+      DATABASE_URL: postgres://postgres:studio_ci_password@127.0.0.1:5432/studio_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Run tests
+        run: |
+          set -o pipefail
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1])
+          if count <= 0:
+              print(f"No tests ran (count={count}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {count} test(s) ran.")
+          PY
+
+  store_a:
+    name: store_a
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_store tests.test_store_h30 tests.test_store_h32"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1])
+          if count <= 0:
+              print(f"No tests ran (count={count}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {count} test(s) ran.")
+          PY
+
+  store_b:
+    name: store_b
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_store_h34 tests.test_web"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1])
+          if count <= 0:
+              print(f"No tests ran (count={count}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {count} test(s) ran.")
+          PY
+
+  store_install:
+    name: store_install
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_app_install tests.test_copies"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          # root, as on the host: two of these tests look at files that only root may own
+          sudo env "PATH=$PATH" "HOME=$HOME" python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1])
+          if count <= 0:
+              print(f"No tests ran (count={count}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {count} test(s) ran.")
+          PY
+
+  store_first_load:
+    name: store_first_load
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_first_load tests.test_h39"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1])
+          if count <= 0:
+              print(f"No tests ran (count={count}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {count} test(s) ran.")
+          PY
+
+  store_said_done:
+    name: store_said_done
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_store_said_done"
+      SAID_DONE_FAKE_SEQUENCES: "400"
+      SAID_DONE_REAL_SEQUENCES: "25"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          SAID_DONE_SEED="$(python3 -c 'import os; s = os.environ["GITHUB_SHA"][:8]; print(int(s, 16))')"
+          export SAID_DONE_SEED
+          echo "SAID_DONE_SEED=$SAID_DONE_SEED"
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1])
+          if count <= 0:
+              print(f"No tests ran (count={count}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {count} test(s) ran.")
+          PY
+
+  store_load:
+    name: store_load
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_store_load"
+      STUDIO_LOAD_PRINT_ONLY: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1])
+          if count <= 0:
+              print(f"No tests ran (count={count}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {count} test(s) ran.")
+          PY
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run web tests
+        run: ci/web
+
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - checks
+      - intake
+      - store_a
+      - store_b
+      - store_install
+      - store_first_load
+      - store_said_done
+      - store_load
+      - web
+    steps:
+      - name: Require every part to succeed
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          expected = [
+              "checks",
+              "intake",
+              "store_a",
+              "store_b",
+              "store_install",
+              "store_first_load",
+              "store_said_done",
+              "store_load",
+              "web",
+          ]
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          bad = []
+          for name in expected:
+              result = (needs.get(name) or {}).get("result")
+              print(f"{name}: {result}")
+              if result != "success":
+                  bad.append(f"{name}={result!r}")
+          extra = sorted(set(needs) - set(expected))
+          if extra:
+              bad.append(f"unexpected needs={extra!r}")
+          if bad:
+              print("FAILED: " + ", ".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print(f"All {len(expected)} part(s) succeeded.")
           PY

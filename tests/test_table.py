@@ -1,0 +1,1273 @@
+"""Matrix test: events x place of the van x state of telling (design 4.4).
+
+Every expectation comes solely from `oracle_needs`, a pure function of
+"The table of telling" in design 4.4. It never imports studio.fake.rules
+and never reads `has`, `told`, or `needs` out of any service response.
+
+Run with: python3 -m unittest tests.test_table -v
+"""
+
+from __future__ import annotations
+
+import copy
+import unittest
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+from studio.fake.service import Service
+
+KST = timezone(timedelta(hours=9))
+TODAY = "2027-02-08"      # Monday
+LAST_WEEK = "2027-02-01"  # Previous Monday (same period)
+WEEKDAY = "mon"
+PERIOD = "p1"
+DEVICE = "dev_ph"
+
+EXCLUDED_NEEDS = frozenset({
+    "receiver_unknown",
+    "receiver_not_called",
+    "ready_now",
+    "changed_after_ready",
+})
+
+PLACES: tuple[str, ...] = ("open", "late", "on_the_road", "over")
+PLACE_TIMES: dict[str, str] = {
+    "open": f"{TODAY}T15:00:00+09:00",         # 50m before r1 leaves (15:50)
+    "late": f"{TODAY}T15:35:00+09:00",         # 15m before r1 leaves (15:50)
+    "on_the_road": f"{TODAY}T15:55:00+09:00",  # 5m after r1 leaves, before ends (16:10)
+    "over": f"{TODAY}T16:20:00+09:00",         # 10m after r1 ends (16:10)
+}
+
+STATES: tuple[str, ...] = (
+    "never_told",
+    "given_equal",
+    "known_equal",
+    "copied_fits",
+    "copied_fits_equal",
+    "copied_stale",
+    "differs_no_copy",
+    "usual_told",
+    "exception_told_last_week",
+    "usual_changed_since",
+)
+
+
+def _ts(value: str) -> datetime:
+    norm = value[:-1] + "+00:00" if value.endswith("Z") else value
+    dt = datetime.fromisoformat(norm)
+    return dt.replace(tzinfo=KST) if dt.tzinfo is None else dt
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(KST).replace(microsecond=0).isoformat()
+
+
+def _at_min(date_str: str, hhmm: str) -> datetime:
+    hh, mm = hhmm.split(":")
+    return datetime.fromisoformat(f"{date_str}T{int(hh):02d}:{int(mm):02d}:00+09:00")
+
+
+def _recv_key(rec: dict[str, Any]) -> tuple[str, str | None]:
+    if rec["kind"] == "call":
+        who = rec["who"]
+        return ("call", who["id"] if isinstance(who, dict) else who)
+    return (rec["kind"], None)
+
+
+def _recv_in(rec: dict[str, Any]) -> dict[str, Any]:
+    if rec["kind"] == "call":
+        who = rec["who"]
+        return {"kind": "call", "who": who["id"] if isinstance(who, dict) else who}
+    return {"kind": rec["kind"]}
+
+
+Entry = tuple[str, str | None, tuple[str, str | None], str | None]
+
+
+@dataclass(frozen=True)
+class RunList:
+    van: str
+    leaves: str
+    cancelled: bool
+    entries: frozenset[Entry]
+
+
+@dataclass(frozen=True)
+class ToldIssue:
+    date: str
+    order_at: datetime       # copy/press time (for "last" -> has)
+    first_told_at: datetime  # first press making it given or known (for late/settled)
+    known_at: datetime | None
+    seq: int
+    kind: str  # "given" or "known"
+    run_list: RunList
+    usual_list: RunList | None = None
+
+
+def oracle_needs(
+    computed_now: RunList,
+    computed_at_cutoff: RunList,
+    told_issues: list[ToldIssue],
+    copied: RunList | None,
+    *,
+    usual_now: RunList | None = None,
+    today: str,
+    place: str,
+    cutoff_dt: datetime,
+    has_van_gone: bool = False,
+) -> set[str]:
+    """Pure oracle from 'The table of telling' (design 4.4) alone."""
+    def _same(a: RunList, b: RunList | None, b_date: str | None = None) -> bool:
+        if b is None:
+            return (not a.cancelled) and len(a.entries) == 0
+        if a.cancelled:
+            return b_date == today and len(b.entries) == 0
+        return (not b.cancelled) and a.van == b.van and a.leaves == b.leaves and a.entries == b.entries
+
+    def _eff(t: ToldIssue) -> RunList | None:
+        return t.run_list if t.date == today else t.usual_list
+
+    today_told = sorted((t for t in told_issues if t.date == today), key=lambda t: (t.order_at, t.seq))
+    earlier_told = sorted(
+        (t for t in told_issues if t.date < today and t.usual_list is not None),
+        key=lambda t: (t.date, t.order_at, t.seq),
+    )
+    has = today_told[-1] if today_told else (earlier_told[-1] if earlier_told else None)
+    has_eq = _same(computed_now, _eff(has) if has else None, has.date if has else None)
+    known_all = sorted(
+        (t for t in told_issues if t.kind == "known" and t.known_at is not None and _eff(t) is not None),
+        key=lambda t: (t.date, t.known_at or t.order_at, t.seq),
+    )
+    last_known = known_all[-1] if known_all else None
+    told_before = sorted(
+        (t for t in told_issues if t.first_told_at < cutoff_dt and _eff(t) is not None),
+        key=lambda t: (t.date, t.first_told_at, t.seq),
+    )
+    given_before = told_before[-1] if told_before else None
+    told_since = [t for t in told_issues if t.date == today and t.first_told_at >= cutoff_dt]
+    settled = (last_known is not None and _same(computed_now, _eff(last_known), last_known.date)) or (
+        given_before is not None and _same(computed_now, _eff(given_before), given_before.date) and not told_since
+    )
+    if place == "over":
+        return {"ask_driver"} if (has_van_gone and not settled) else set()
+    copy_state = "none" if copied is None else ("fits" if _same(computed_now, copied, today) else "stale")
+    needs: set[str] = set()
+    if has_eq and copy_state == "stale":
+        needs.add("confirm_pasted")
+    elif not has_eq and copy_state in ("none", "stale"):
+        needs.add("give")
+        if has is not None and has.date < today:
+            if usual_now is None:
+                if has.usual_list is not None and len(has.usual_list.entries) > 0:
+                    needs.add("usual_changed")
+            elif not _same(usual_now, has.usual_list, today):
+                needs.add("usual_changed")
+    elif not has_eq and copy_state == "fits" and place != "open":
+        needs.add("confirm_pasted")
+    late = (not _same(computed_now, computed_at_cutoff, today)) or any(
+        not _same(computed_now, t.run_list, t.date) for t in told_since
+    )
+    if place != "open" and late and not settled:
+        needs.add("ask_driver")
+    return needs
+
+
+def _make_academy(
+    *,
+    g1_may_call: bool = True,
+    mon_state: str = "usual",
+    include_k_dup_on_r1: bool = False,
+) -> dict[str, Any]:
+    """Minimal invented academy for table tests (phone numbers 010-0000-NNNN)."""
+    children = [
+        {"child": "k1", "label": "민수", "tell": None, "birth_year": 2018, "preschool": False, "provisional": False},
+        {"child": "k2", "label": "지우", "tell": None, "birth_year": 2019, "preschool": False, "provisional": False},
+    ]
+    guardians = [
+        {"person": "g1", "label": "민수 어머니", "phone": "010-0000-0001"},
+        {"person": "g1_alt", "label": "민수 이모", "phone": "010-0000-0002"},
+        {"person": "g2", "label": "지우 할머니", "phone": "010-0000-0003"},
+    ]
+    links = [
+        {"child": "k1", "person": "g1", "relation": "mother", "is_contact": True, "may_call": g1_may_call},
+        {"child": "k1", "person": "g1_alt", "relation": "aunt", "is_contact": False, "may_call": True},
+        {"child": "k2", "person": "g2", "relation": "grandmother", "is_contact": True, "may_call": True},
+    ]
+    enrolments = [
+        {
+            "enrolment": "e1", "child": "k1", "subject": "music", "joined": "2027-01-01",
+            "left": None, "leave_reason": None,
+            "terms": [{"from": "2027-01-01", "to": None, "times_per_week": 1, "weekdays": ["mon"]}],
+        },
+        {
+            "enrolment": "e2", "child": "k2", "subject": "art", "joined": "2027-01-01",
+            "left": None, "leave_reason": None,
+            "terms": [{"from": "2027-01-01", "to": None, "times_per_week": 1, "weekdays": ["mon"]}],
+        },
+    ]
+    usual_rides = [
+        {
+            "period": PERIOD, "child": "k1", "weekday": WEEKDAY, "way": "in",
+            "mode": "run", "run": "r_in", "stop": "st1",
+            "receive": {"kind": "call", "who": {"id": "g1", "label": "민수 어머니", "relation": "mother"}, "source": "table"},
+            "from": "2027-01-01", "to": None, "source": "table",
+        },
+        {
+            "period": PERIOD, "child": "k1", "weekday": WEEKDAY, "way": "home",
+            "mode": "run", "run": "r1", "stop": "st1",
+            "receive": {"kind": "call", "who": {"id": "g1", "label": "민수 어머니", "relation": "mother"}, "source": "table"},
+            "from": "2027-01-01", "to": None, "source": "table",
+        },
+        {
+            "period": PERIOD, "child": "k2", "weekday": WEEKDAY, "way": "home",
+            "mode": "run", "run": "r1", "stop": "st2",
+            "receive": {"kind": "call", "who": {"id": "g2", "label": "지우 할머니", "relation": "grandmother"}, "source": "table"},
+            "from": "2027-01-01", "to": None, "source": "table",
+        },
+    ]
+    if include_k_dup_on_r1:
+        children.append(
+            {"child": "k_dup", "label": "민수", "tell": "별칭", "birth_year": 2018, "preschool": False, "provisional": True}
+        )
+        guardians.append({"person": "g_dup", "label": "민수 어머니", "phone": "010-0000-0001"})
+        links.append(
+            {"child": "k_dup", "person": "g_dup", "relation": "mother", "is_contact": True, "may_call": True}
+        )
+        usual_rides.append({
+            "period": PERIOD, "child": "k_dup", "weekday": WEEKDAY, "way": "home",
+            "mode": "run", "run": "r1", "stop": "st2",
+            "receive": {"kind": "call", "who": {"id": "g_dup", "label": "민수 어머니", "relation": "mother"}, "source": "table"},
+            "from": "2027-01-01", "to": None, "source": "table",
+        })
+    return {
+        "contract": 2,
+        "persons": [{"person": "acc_h", "label": "원장", "role": "head"}],
+        "devices": [
+            {"device": DEVICE, "kind": "phone", "state": "approved", "last_seen": "2027-01-01T12:00:00+09:00"},
+        ],
+        "periods": [
+            {
+                "period": PERIOD, "title": "term",
+                "spans": [{"from": "2027-01-01", "to": None}],
+                "active": True, "copied_from": None,
+            }
+        ],
+        "closed_days": [],
+        "vehicles": [
+            {"van": "va", "number": "01가 1001", "seats": 4},
+            {"van": "vb", "number": "01가 1002", "seats": 4},
+        ],
+        "places": [
+            {"place": "st1", "label": "솔밭초 정문"},
+            {"place": "st2", "label": "나무아파트 앞"},
+        ],
+        "guardians": guardians,
+        "children": children,
+        "child_guardians": links,
+        "enrolments": enrolments,
+        "short_names": [],
+        "runs": [
+            {"period": PERIOD, "weekday": WEEKDAY, "run": "r_in", "van": "va", "way": "in", "leaves": "14:10", "ends": "14:30", "from": "2027-01-01", "to": None},
+            {"period": PERIOD, "weekday": WEEKDAY, "run": "r1", "van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "from": "2027-01-01", "to": None},
+            {"period": PERIOD, "weekday": WEEKDAY, "run": "r2", "van": "vb", "way": "home", "leaves": "16:50", "ends": "17:10", "from": "2027-01-01", "to": None},
+        ],
+        "weekday_states": [{"weekday": WEEKDAY, "in": mon_state, "home": mon_state}],
+        "usual_rides": usual_rides,
+    }
+
+
+@dataclass
+class _IssueRec:
+    issue: str
+    date: str
+    seq: int
+    runs: dict[str, tuple[str, str]]  # run_id -> (van, leaves)
+    entries: dict[str, frozenset[Entry]]
+    usual_lists: dict[str, RunList | None] = field(default_factory=dict)
+    handed_at: datetime | None = None
+    given_at: datetime | None = None
+    withdrawn_at: datetime | None = None
+    known: list[tuple[str, datetime, str]] = field(default_factory=list)  # (van, at, press_id)
+
+
+class Tracker:
+    """Keeps the test's own record of computed lists, issues, and presses."""
+
+    def __init__(self, academy: dict[str, Any]) -> None:
+        self.base_academy = copy.deepcopy(academy)
+        self.svc = Service(academy, f"{TODAY}T11:00:00+09:00")
+        self.now_dt = _ts(f"{TODAY}T11:00:00+09:00")
+        self._pseq = 0
+        self._iseq = 0
+        self.day_ver = 0
+        self.issues: dict[str, _IssueRec] = {}
+        self.press_log: list[tuple[str, str, dict[str, Any], Any, datetime]] = []
+        self.press_by_id: dict[str, dict[str, Any]] = {}
+        self.undone: set[str] = set()
+        self.day_is_closed = False
+
+    def set_time(self, time_str: str) -> None:
+        self.now_dt = _ts(time_str)
+        self.svc.at(time_str)
+
+    def next_press_id(self, prefix: str = "p") -> str:
+        self._pseq += 1
+        return f"{prefix}_{self._pseq:04d}"
+
+    def next_issue_id(self, prefix: str = "is") -> str:
+        self._iseq += 1
+        return f"{prefix}_{self._iseq:04d}"
+
+    def send(
+        self,
+        action: str,
+        inp: dict[str, Any],
+        *,
+        was: Any = None,
+        press_id: str | None = None,
+        pressed_at: str | None = None,
+    ) -> dict[str, Any]:
+        pid = press_id or self.next_press_id()
+        t_str = pressed_at or _iso(self.now_dt)
+        t_dt = _ts(t_str)
+        body = {
+            "press": pid,
+            "action": action,
+            "input": inp,
+            "saw": {"gen": 1, "day": self.day_ver},
+            "was": was,
+            "proposal": None,
+            "line": True,
+            "pressed_at": t_str,
+            "clock_off": 0,
+        }
+        st, ans = self.svc.request(DEVICE, "POST", "/api/press", body)
+        if st != 200:
+            raise AssertionError(f"HTTP {st} for {action}: {ans}")
+        if ans.get("result") == "done":
+            if "day" in ans:
+                self.day_ver = ans["day"]
+            self._record(pid, action, inp, was, t_dt)
+        return ans
+
+    def _record(self, pid: str, action: str, inp: dict[str, Any], was: Any, t_dt: datetime) -> None:
+        self.press_by_id[pid] = {"action": action, "input": copy.deepcopy(inp), "was": copy.deepcopy(was), "at": t_dt}
+        if action == "undo":
+            target = inp["press"]
+            self.undone.add(target)
+            # Remove undone press effects by replaying from press_log without it.
+            t_rec = self.press_by_id[target]
+            if t_rec["action"] == "list_given":
+                if "issues" in t_rec["input"]:
+                    for iid in t_rec["input"]["issues"]:
+                        if iid in self.issues:
+                            self.issues[iid].given_at = None
+                elif target in self.issues:
+                    self.issues[target].withdrawn_at = t_dt
+            elif t_rec["action"] == "driver_knows":
+                if "issue" in t_rec["input"]:
+                    iid = t_rec["input"]["issue"]
+                    if iid in self.issues:
+                        self.issues[iid].known = [k for k in self.issues[iid].known if k[2] != target]
+                elif target in self.issues:
+                    self.issues[target].withdrawn_at = t_dt
+            else:
+                self.press_log.append((pid, action, copy.deepcopy(inp), copy.deepcopy(was), t_dt))
+            return
+
+        if action == "list_handed":
+            self._iseq += 1
+            runs = {rt["run"]: (rt["van"], rt["leaves"]) for rt in inp["runs"]}
+            ents: dict[str, frozenset[Entry]] = {rid: frozenset() for rid in runs}
+            by_run: dict[str, list[Entry]] = {rid: [] for rid in runs}
+            for e in inp["entries"]:
+                by_run.setdefault(e["run"], []).append((e["child"], e["stop"], _recv_key(e["receive"]), e.get("at")))
+            for rid, items in by_run.items():
+                ents[rid] = frozenset(items)
+            u_all = self.compute_lists(at_dt=t_dt, target_date=inp["date"], usual_only=True)
+            usual_snaps = {rid: u_all.get(rid) for rid in runs}
+            self.issues[inp["issue"]] = _IssueRec(
+                issue=inp["issue"], date=inp["date"], seq=self._iseq,
+                runs=runs, entries=ents, usual_lists=usual_snaps, handed_at=t_dt,
+            )
+            return
+
+        if action == "list_given":
+            if "issues" in inp:
+                for iid in inp["issues"]:
+                    if iid in self.issues and self.issues[iid].given_at is None:
+                        self.issues[iid].given_at = t_dt
+            else:
+                self._iseq += 1
+                runs = {rt["run"]: (rt["van"], rt["leaves"]) for rt in inp["runs"]}
+                by_run = {rid: [] for rid in runs}
+                for e in inp["entries"]:
+                    by_run.setdefault(e["run"], []).append((e["child"], e["stop"], _recv_key(e["receive"]), e.get("at")))
+                u_all = self.compute_lists(at_dt=t_dt, target_date=inp["date"], usual_only=True)
+                usual_snaps = {rid: u_all.get(rid) for rid in runs}
+                self.issues[pid] = _IssueRec(
+                    issue=pid, date=inp["date"], seq=self._iseq,
+                    runs=runs, entries={rid: frozenset(v) for rid, v in by_run.items()},
+                    usual_lists=usual_snaps, given_at=t_dt,
+                )
+            return
+
+        if action == "list_withdrawn":
+            for iid in inp["issues"]:
+                if iid in self.issues and self.issues[iid].given_at is None and not self.issues[iid].known:
+                    self.issues[iid].withdrawn_at = t_dt
+            return
+
+        if action == "driver_knows":
+            if "issue" in inp:
+                rec = self.issues.get(inp["issue"])
+                if rec is not None:
+                    cur_runs = self.compute_runs(at_dt=t_dt)
+                    van_id = cur_runs[inp["run"]][0] if inp["run"] in cur_runs else rec.runs.get(inp["run"], ("", ""))[0]
+                    rec.known.append((van_id, t_dt, pid))
+            else:
+                self._iseq += 1
+                runs = {rt["run"]: (rt["van"], rt["leaves"]) for rt in inp["runs"]}
+                by_run = {rid: [] for rid in runs}
+                for e in inp["entries"]:
+                    by_run.setdefault(e["run"], []).append((e["child"], e["stop"], _recv_key(e["receive"]), e.get("at")))
+                cur_runs = self.compute_runs(at_dt=t_dt)
+                vans = []
+                for rid in runs:
+                    vid = cur_runs[rid][0] if rid in cur_runs else runs[rid][0]
+                    if vid not in vans:
+                        vans.append(vid)
+                u_all = self.compute_lists(at_dt=t_dt, target_date=inp["date"], usual_only=True)
+                usual_snaps = {rid: u_all.get(rid) for rid in runs}
+                self.issues[pid] = _IssueRec(
+                    issue=pid, date=inp["date"], seq=self._iseq,
+                    runs=runs, entries={rid: frozenset(v) for rid, v in by_run.items()},
+                    usual_lists=usual_snaps,
+                    known=[(v, t_dt, pid) for v in vans],
+                )
+            return
+
+        self.press_log.append((pid, action, copy.deepcopy(inp), copy.deepcopy(was), t_dt))
+
+    def compute_runs(
+        self, *, at_dt: datetime | None = None, target_date: str = TODAY, usual_only: bool = False
+    ) -> dict[str, tuple[str, str, str, bool]]:
+        """Return run_id -> (van, leaves, ends, cancelled) from base academy + presses <= at_dt."""
+        acad = copy.deepcopy(self.base_academy)
+        runs: dict[str, tuple[str, str, str, bool]] = {
+            r["run"]: (r["van"], r["leaves"], r["ends"], False) for r in acad["runs"]
+        }
+        closed = False
+        for pid, action, inp, was, p_dt in self.press_log:
+            if at_dt is not None and p_dt > at_dt:
+                continue
+            if action == "run_set":
+                is_usual = inp["kind"] == "usual"
+                if usual_only and not is_usual:
+                    continue
+                if is_usual:
+                    if inp["date"] <= target_date:
+                        runs[inp["run"]] = (inp["van"], inp["leaves"], inp["ends"] or "16:30", False)
+                elif inp["date"] == target_date:
+                    runs[inp["run"]] = (inp["van"], inp["leaves"], inp["ends"] or "16:30", inp["kind"] == "cancelled")
+            elif action == "day_closed" and not usual_only and inp["date"] == target_date:
+                closed = inp["state"] == "closed"
+            elif action == "undo":
+                t_rec = self.press_by_id[inp["press"]]
+                if t_rec["action"] == "run_set":
+                    t_inp = t_rec["input"]
+                    is_usual = t_inp["kind"] == "usual"
+                    if usual_only and not is_usual:
+                        continue
+                    if not is_usual and t_inp["date"] != target_date:
+                        continue
+                    if is_usual and t_inp["date"] > target_date:
+                        continue
+                    if t_inp["kind"] == "extra_run":
+                        runs.pop(t_inp["run"], None)
+                    elif t_rec["was"] is not None:
+                        wr = t_rec["was"]
+                        runs[t_inp["run"]] = (wr["van"], wr["leaves"], wr["ends"] or "16:30", wr["cancelled"])
+                    else:
+                        orig = next((r for r in acad["runs"] if r["run"] == t_inp["run"]), None)
+                        if orig:
+                            runs[orig["run"]] = (orig["van"], orig["leaves"], orig["ends"], False)
+        if closed:
+            return {}
+        return runs
+
+    def compute_lists(
+        self, *, at_dt: datetime | None = None, target_date: str = TODAY, usual_only: bool = False
+    ) -> dict[str, RunList]:
+        """Compute RunList for every run on target_date from base academy + presses <= at_dt."""
+        acad = copy.deepcopy(self.base_academy)
+        runs = self.compute_runs(at_dt=at_dt, target_date=target_date, usual_only=usual_only)
+        if not runs:
+            return {}
+
+        aliases: dict[str, str] = {}
+        def _res(cid: str) -> str:
+            while cid in aliases:
+                cid = aliases[cid]
+            return cid
+
+        may_call: dict[tuple[str, str], bool] = {
+            (cg["child"], cg["person"]): cg["may_call"] for cg in acad["child_guardians"]
+        }
+        ended_children: set[str] = set()
+        enrol_owner = {en["enrolment"]: en["child"] for en in acad["enrolments"]}
+
+        rides: dict[tuple[str, str], dict[str, Any]] = {}
+        for ur in acad["usual_rides"]:
+            rides[(ur["child"], ur["way"])] = {
+                "mode": ur["mode"], "run": ur["run"], "stop": ur["stop"],
+                "receive": _recv_key(ur["receive"]), "at": ur.get("at"),
+            }
+
+        absent: dict[str, bool] = {}
+        came: set[str] = set()
+        came_presses: dict[str, str] = {}
+        in_changed_after_absent: dict[str, bool] = {}
+        last_absent_dt: dict[str, datetime] = {}
+
+        def _applies(action: str, inp: dict[str, Any]) -> bool:
+            if action in ("child_absent", "child_back", "came", "came_undo"):
+                return (not usual_only) and inp["date"] == target_date
+            if action in ("ride_set", "stop_set", "receiver_set"):
+                if inp["scope"] == "today":
+                    return (not usual_only) and inp["date"] == target_date
+                return inp["date"] <= target_date
+            if action == "enrolment_end":
+                return inp["left"] <= target_date
+            return True
+
+        def _apply_change(action: str, inp: dict[str, Any], was: Any, p_dt: datetime, pid: str) -> None:
+            if action == "undo":
+                t_rec = self.press_by_id[inp["press"]]
+                ta, ti, tw = t_rec["action"], t_rec["input"], t_rec["was"]
+                if not _applies(ta, ti):
+                    return
+                if ta in ("child_absent", "child_back"):
+                    cid = _res(ti["child"])
+                    absent[cid] = (tw == "absent")
+                elif ta == "came":
+                    came.discard(_res(ti["child"]))
+                elif ta == "ride_set":
+                    way = ti["way"]
+                    for w in tw:
+                        cid = _res(w["child"])
+                        rides[(cid, way)] = {
+                            "mode": w["mode"], "run": w["run"], "stop": w["stop"],
+                            "receive": _recv_key(w["receive"]), "at": w.get("at"),
+                        }
+                elif ta == "stop_set":
+                    cid = _res(ti["child"])
+                    rides[(cid, ti["way"])]["stop"] = tw
+                elif ta == "receiver_set":
+                    cid = _res(ti["child"])
+                    rides[(cid, ti["way"])]["receive"] = _recv_key(tw)
+                return
+
+            if not _applies(action, inp):
+                return
+            if action == "child_absent":
+                cid = _res(inp["child"])
+                absent[cid] = True
+                last_absent_dt[cid] = p_dt
+                in_changed_after_absent[cid] = False
+            elif action == "child_back":
+                cid = _res(inp["child"])
+                absent[cid] = False
+            elif action == "came":
+                came.add(_res(inp["child"]))
+                came_presses[pid] = _res(inp["child"])
+            elif action == "came_undo":
+                cid = _res(inp["child"])
+                came.discard(cid)
+            elif action == "ride_set":
+                way = inp["way"]
+                for raw in inp["children"]:
+                    cid = _res(raw)
+                    cur = rides.setdefault((cid, way), {"mode": "none", "run": None, "stop": None, "receive": ("not_known", None), "at": None})
+                    cur["mode"] = inp["mode"]
+                    cur["run"] = inp.get("run")
+                    if "stop" in inp:
+                        cur["stop"] = inp["stop"]
+                    if "receive" in inp:
+                        cur["receive"] = _recv_key(inp["receive"])
+                    if "at" in inp:
+                        cur["at"] = inp["at"]
+                    if way == "in" and cid in last_absent_dt and p_dt > last_absent_dt[cid]:
+                        in_changed_after_absent[cid] = True
+            elif action == "stop_set":
+                cid = _res(inp["child"])
+                cur = rides.setdefault((cid, inp["way"]), {"mode": "none", "run": None, "stop": None, "receive": ("not_known", None), "at": None})
+                cur["stop"] = inp["stop"]
+            elif action == "receiver_set":
+                cid = _res(inp["child"])
+                cur = rides.setdefault((cid, inp["way"]), {"mode": "none", "run": None, "stop": None, "receive": ("not_known", None), "at": None})
+                cur["receive"] = _recv_key(inp["receive"])
+            elif action == "person_set":
+                if inp["child"] is not None:
+                    may_call[(_res(inp["child"]), inp["person"])] = inp["may_call"]
+            elif action == "same_child":
+                keep = _res(inp["keep"])
+                merge = inp["merge"]
+                if keep != merge:
+                    aliases[merge] = keep
+                    for (c, p), mr in list(may_call.items()):
+                        if c == merge and (keep, p) not in may_call:
+                            may_call[(keep, p)] = mr
+                    for (c, w), rv in list(rides.items()):
+                        if c == merge:
+                            rides.pop((c, w))
+                            rides[(keep, w)] = rv
+            elif action == "enrolment_end":
+                cid = _res(enrol_owner[inp["enrolment"]])
+                ended_children.add(cid)
+
+        for pid, action, inp, was, p_dt in self.press_log:
+            if at_dt is not None and p_dt > at_dt:
+                continue
+            if action in ("person_set", "same_child", "enrolment_end"):
+                _apply_change(action, inp, was, p_dt, pid)
+            elif action in ("ride_set", "stop_set", "receiver_set") and inp["scope"] == "from_date":
+                _apply_change(action, inp, was, p_dt, pid)
+            elif action == "undo":
+                t_rec = self.press_by_id[inp["press"]]
+                if t_rec["action"] in ("ride_set", "stop_set", "receiver_set") and t_rec["input"]["scope"] == "from_date":
+                    _apply_change(action, inp, was, p_dt, pid)
+
+        for pid, action, inp, was, p_dt in self.press_log:
+            if at_dt is not None and p_dt > at_dt:
+                continue
+            if action in ("person_set", "same_child", "enrolment_end"):
+                continue
+            if action in ("ride_set", "stop_set", "receiver_set") and inp["scope"] == "from_date":
+                continue
+            if action == "undo":
+                t_rec = self.press_by_id[inp["press"]]
+                if t_rec["action"] in ("ride_set", "stop_set", "receiver_set") and t_rec["input"]["scope"] == "from_date":
+                    continue
+            _apply_change(action, inp, was, p_dt, pid)
+
+        by_run: dict[str, list[Entry]] = {rid: [] for rid in runs}
+        for (cid, way), rv in rides.items():
+            if cid in ended_children or rv["mode"] != "run" or rv["run"] not in runs:
+                continue
+            if way == "in":
+                is_abs = absent.get(cid, False) and not (cid in came and in_changed_after_absent.get(cid, False))
+            else:
+                is_abs = absent.get(cid, False) and (cid not in came)
+            if is_abs:
+                continue
+            rk = rv["receive"]
+            if way == "home" and rk[0] == "call" and may_call.get((cid, rk[1] or ""), True) is False:
+                rk = ("not_known", None)
+            by_run[rv["run"]].append((cid, rv["stop"], rk, rv.get("at")))
+
+        out: dict[str, RunList] = {}
+        for rid, (van, leaves, _ends, cancelled) in runs.items():
+            out[rid] = RunList(
+                van=van,
+                leaves=leaves,
+                cancelled=cancelled,
+                entries=frozenset() if cancelled else frozenset(by_run[rid]),
+            )
+        return out
+
+    def place_of(self, run_id: str, now_dt: datetime) -> str:
+        runs = self.compute_runs(at_dt=now_dt)
+        _, leaves, ends, _ = runs[run_id]
+        leave_dt = _at_min(TODAY, leaves)
+        end_dt = _at_min(TODAY, ends)
+        if now_dt >= end_dt:
+            return "over"
+        if now_dt >= leave_dt:
+            return "on_the_road"
+        if now_dt >= leave_dt - timedelta(minutes=20):
+            return "late"
+        return "open"
+
+    def issue_entries_input(self, run_ids: list[str], *, date_str: str = TODAY) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
+        lists = self.compute_lists(at_dt=self.now_dt, target_date=date_str)
+        run_meta: list[dict[str, str]] = []
+        entries: list[dict[str, Any]] = []
+        for rid in run_ids:
+            rl = lists[rid]
+            run_meta.append({"run": rid, "van": rl.van, "leaves": rl.leaves})
+            for cid, stop, rk, at in sorted(rl.entries):
+                rec = {"kind": "call", "who": rk[1]} if rk[0] == "call" else {"kind": rk[0]}
+                item: dict[str, Any] = {"child": cid, "run": rid, "stop": stop, "receive": rec}
+                if at is not None:
+                    item["at"] = at
+                entries.append(item)
+        return run_meta, entries
+
+    def expected_needs_all(self, now_dt: datetime) -> dict[str, set[str]]:
+        cur_runs = self.compute_runs(at_dt=now_dt)
+        cur_lists = self.compute_lists(at_dt=now_dt)
+        usual_lists = self.compute_lists(at_dt=now_dt, target_date=TODAY, usual_only=True)
+        out: dict[str, set[str]] = {}
+        for rid, (van, leaves, ends, _cancelled) in cur_runs.items():
+            cutoff_dt = _at_min(TODAY, leaves) - timedelta(minutes=20)
+            at_cut_lists = self.compute_lists(at_dt=cutoff_dt)
+            comp_now = cur_lists[rid]
+            comp_cut = at_cut_lists.get(rid, RunList(van=van, leaves=leaves, cancelled=False, entries=frozenset()))
+            place = self.place_of(rid, now_dt)
+
+            active_for_run = [
+                iss for iss in self.issues.values()
+                if iss.withdrawn_at is None and rid in iss.runs and iss.date <= TODAY
+            ]
+            told: list[ToldIssue] = []
+            for iss in active_for_run:
+                r_van, r_leaves = iss.runs[rid]
+                rl = RunList(van=r_van, leaves=r_leaves, cancelled=False, entries=iss.entries[rid])
+                # Use the van of the run as currently planned for van-scoped driver_knows.
+                van_known = [k for k in iss.known if k[0] == van]
+                if not van_known and iss.given_at is None:
+                    continue
+                first_times = []
+                if iss.given_at is not None:
+                    first_times.append(iss.given_at)
+                if van_known:
+                    first_times.append(min(k[1] for k in van_known))
+                first_told_at = min(first_times)
+                order_at = iss.handed_at or iss.given_at or min(k[1] for k in iss.known)
+                known_at = max(k[1] for k in van_known) if van_known else None
+                told.append(ToldIssue(
+                    date=iss.date,
+                    order_at=order_at,
+                    first_told_at=first_told_at,
+                    known_at=known_at,
+                    seq=iss.seq,
+                    kind="known" if van_known else "given",
+                    run_list=rl,
+                    usual_list=iss.usual_lists.get(rid),
+                ))
+
+            today_active = [iss for iss in active_for_run if iss.date == TODAY]
+            def _iss_time(iss: _IssueRec) -> tuple[datetime, int]:
+                t = iss.handed_at or iss.given_at or (iss.known[0][1] if iss.known else _ts("2000-01-01T00:00:00+09:00"))
+                return (t, iss.seq)
+            copied: RunList | None = None
+            if today_active:
+                latest = max(today_active, key=_iss_time)
+                van_known = [k for k in latest.known if k[0] == van]
+                if latest.given_at is None and not van_known and latest.handed_at is not None:
+                    rv, rl_t = latest.runs[rid]
+                    copied = RunList(van=rv, leaves=rl_t, cancelled=False, entries=latest.entries[rid])
+
+            # Design 4.4: van_gone iff child is on computed list now and was not on it at departure.
+            has_vg = False
+            if place in ("on_the_road", "over") and not comp_now.cancelled:
+                leave_dt = _at_min(TODAY, leaves)
+                at_leave = self.compute_lists(at_dt=leave_dt - timedelta(microseconds=1)).get(rid)
+                at_leave_ids = {e[0] for e in at_leave.entries} if at_leave is not None else set()
+                for e in comp_now.entries:
+                    cid = e[0]
+                    if cid in at_leave_ids:
+                        continue
+                    put_on_times = [
+                        p_dt
+                        for _pid, act, p_inp, _was, p_dt in self.press_log
+                        if leave_dt <= p_dt <= now_dt
+                        and (
+                            (act in ("child_absent", "child_back", "came") and p_inp.get("child") == cid)
+                            or (act == "ride_set" and cid in p_inp.get("children", []))
+                            or (act == "undo" and _undo_touches_child(self.press_by_id[p_inp["press"]], cid))
+                        )
+                    ]
+                    since_dt = max(put_on_times) if put_on_times else leave_dt
+                    known_after = any(
+                        iss.date == TODAY
+                        and any(ent[0] == cid for ent in iss.entries[rid])
+                        and any(k[0] == van and k[1] >= since_dt for k in iss.known)
+                        for iss in active_for_run
+                    )
+                    if not known_after:
+                        has_vg = True
+                        break
+            out[rid] = oracle_needs(
+                comp_now, comp_cut, told, copied,
+                usual_now=usual_lists.get(rid),
+                today=TODAY, place=place, cutoff_dt=cutoff_dt, has_van_gone=has_vg,
+            )
+        return out
+
+
+@dataclass(frozen=True)
+class EventSpec:
+    name: str
+    is_undo: bool = False
+    base_name: str = ""
+    undoable: bool = True
+    pre_absent: bool = False
+    pre_came: bool = False
+    pre_not_called: bool = False
+    pre_draft: bool = False
+    pre_k_dup: bool = False
+    pre_old_issue: bool = False
+    needs_copied: bool = False
+    needs_older: bool = False
+    needs_undo_supported: bool = True
+
+
+def _build_events() -> list[EventSpec]:
+    """Every row of the second table (design 4.4), each kind for itself, plus undo."""
+    base_specs = [
+        # Row 1: names
+        EventSpec("child_absent"),
+        EventSpec("child_back", pre_absent=True),
+        EventSpec("ride_set_self"),
+        EventSpec("ride_set_fetched"),
+        EventSpec("ride_set_other_run"),
+        EventSpec("same_child", pre_k_dup=True, undoable=False),
+        EventSpec("enrolment_end", undoable=False),
+        # Row 2: stop, receiver
+        EventSpec("stop_set"),
+        EventSpec("receiver_set"),
+        EventSpec("person_bar", undoable=False),
+        EventSpec("person_allow", pre_not_called=True, undoable=False),
+        # Row 3: time, van, cancelled, extra run
+        EventSpec("run_time"),
+        EventSpec("run_van"),
+        EventSpec("run_cancelled"),
+        EventSpec("run_extra"),
+        # Row 4: "from now on", weekday confirmed, day closed
+        EventSpec("ride_set_from_date"),
+        EventSpec("stop_set_from_date"),
+        EventSpec("receiver_set_from_date"),
+        EventSpec("run_usual"),
+        EventSpec("weekday_confirm", pre_draft=True, undoable=False),
+        EventSpec("day_closed", undoable=False),
+        # Row 5: telling
+        EventSpec("list_handed", undoable=False),
+        EventSpec("list_given_sent", needs_copied=True),
+        EventSpec("list_withdrawn", needs_copied=True, undoable=False),
+        EventSpec("list_given_without_text"),
+        EventSpec("driver_knows_cur_answered", needs_copied=True),
+        EventSpec("driver_knows_cur_called", needs_copied=True),
+        EventSpec("driver_knows_old_answered", needs_older=True, pre_old_issue=True),
+        EventSpec("driver_knows_old_called", needs_older=True, pre_old_issue=True),
+        EventSpec("driver_knows_no_text_called"),
+        # Row 7: arrivals
+        EventSpec("came"),
+        EventSpec("came_undo", pre_came=True, undoable=False),
+    ]
+    events: list[EventSpec] = []
+    for sp in base_specs:
+        events.append(sp)
+        events.append(
+            EventSpec(
+                name=f"undo:{sp.name}",
+                is_undo=True,
+                base_name=sp.name,
+                undoable=sp.undoable,
+                pre_absent=sp.pre_absent,
+                pre_came=sp.pre_came,
+                pre_not_called=sp.pre_not_called,
+                pre_draft=sp.pre_draft,
+                pre_k_dup=sp.pre_k_dup,
+                pre_old_issue=sp.pre_old_issue,
+                needs_copied=sp.needs_copied,
+                needs_older=sp.needs_older,
+                needs_undo_supported=sp.undoable,
+            )
+        )
+    return events
+
+
+def _undo_touches_child(target_rec: dict[str, Any], cid: str) -> bool:
+    t_inp = target_rec["input"]
+    return t_inp.get("child") == cid or cid in t_inp.get("children", [])
+
+
+def _impossibility_reason(ev: EventSpec, state: str, place: str) -> str | None:
+    if ev.is_undo and not ev.needs_undo_supported:
+        return "action is not undoable (undo: false)"
+    if ev.needs_copied and state not in ("copied_fits", "copied_fits_equal", "copied_stale"):
+        return "no unconfirmed copied text"
+    if ev.needs_older and state == "never_told":
+        return "no older issue exists"
+    return None
+
+
+def _setup_tracker(ev: EventSpec, state: str) -> tuple[Tracker, dict[str, Any]]:
+    acad = _make_academy(
+        g1_may_call=not ev.pre_not_called,
+        mon_state="draft" if ev.pre_draft else "usual",
+        include_k_dup_on_r1=ev.pre_k_dup,
+    )
+    tr = Tracker(acad)
+    ctx: dict[str, Any] = {}
+
+    # Pre-event state for actions that require a precondition (k1 absent, k1 came).
+    if ev.pre_absent:
+        tr.set_time(f"{TODAY}T11:40:00+09:00")
+        tr.send("child_absent", {"child": "k1", "date": TODAY}, was="none")
+    if ev.pre_came:
+        tr.set_time(f"{TODAY}T11:41:00+09:00")
+        p_came = tr.next_press_id("pcame")
+        tr.send("came", {"child": "k1", "date": TODAY}, press_id=p_came)
+        ctx["came_press"] = p_came
+
+    if ev.pre_old_issue and state != "never_told":
+        # Seed an older issue (11:50) with k2 at st1 so answering it differs from current (k2 at st2).
+        tr.set_time(f"{TODAY}T11:50:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "today", "date": TODAY}, was="st2")
+        rm, ents = tr.issue_entries_input(["r1"])
+        old_iid = tr.next_issue_id("old")
+        tr.send("list_handed", {"issue": old_iid, "date": TODAY, "runs": rm, "entries": ents, "text": "old"})
+        tr.send("list_given", {"issues": [old_iid]})
+        ctx["old_issue"] = old_iid
+        tr.set_time(f"{TODAY}T11:51:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st2", "scope": "today", "date": TODAY}, was="st1")
+
+    # Build the 9 telling states for r1 (using k2 so k1 stays untouched for events).
+    if state == "never_told":
+        pass
+    elif state == "given_equal":
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+    elif state == "known_equal":
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("driver_knows", {"date": TODAY, "runs": rm, "entries": ents, "how": "i_called"})
+    elif state == "copied_fits":
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "today", "date": TODAY}, was="st2")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:01:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st2", "scope": "today", "date": TODAY}, was="st1")
+        tr.set_time(f"{TODAY}T12:02:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        iid = tr.next_issue_id("cpy")
+        tr.send("list_handed", {"issue": iid, "date": TODAY, "runs": rm, "entries": ents, "text": "fit"})
+        ctx["copied_issue"] = iid
+    elif state == "copied_fits_equal":
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:02:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        iid = tr.next_issue_id("cpy")
+        tr.send("list_handed", {"issue": iid, "date": TODAY, "runs": rm, "entries": ents, "text": "fit_eq"})
+        ctx["copied_issue"] = iid
+    elif state == "copied_stale":
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:01:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "today", "date": TODAY}, was="st2")
+        tr.set_time(f"{TODAY}T12:02:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"])
+        iid = tr.next_issue_id("cpy")
+        tr.send("list_handed", {"issue": iid, "date": TODAY, "runs": rm, "entries": ents, "text": "stale"})
+        ctx["copied_issue"] = iid
+        tr.set_time(f"{TODAY}T12:03:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st2", "scope": "today", "date": TODAY}, was="st1")
+    elif state == "differs_no_copy":
+        tr.set_time(f"{TODAY}T12:00:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "today", "date": TODAY}, was="st2")
+        rm, ents = tr.issue_entries_input(["r1"])
+        tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{TODAY}T12:01:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st2", "scope": "today", "date": TODAY}, was="st1")
+    elif state == "usual_told":
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+    elif state == "exception_told_last_week":
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "today", "date": LAST_WEEK}, was="st2")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+    elif state == "usual_changed_since":
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+        tr.set_time(f"{LAST_WEEK}T12:05:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "from_date", "date": TODAY, "weekdays": [WEEKDAY]}, was="st2")
+
+    return tr, ctx
+
+
+def _fire_event(tr: Tracker, name: str, ctx: dict[str, Any]) -> tuple[str, dict[str, Any], list[str]]:
+    """Press the base event; return (press_id, answer, press_summary)."""
+    pid = tr.next_press_id("ev")
+    t_str = _iso(tr.now_dt)
+
+    if name == "child_absent":
+        ans = tr.send("child_absent", {"child": "k1", "date": TODAY}, was="came" if ctx.get("came_press") else "none", press_id=pid)
+        return pid, ans, [f"{t_str} child_absent(k1)"]
+    if name == "child_back":
+        ans = tr.send("child_back", {"child": "k1", "date": TODAY}, was="absent", press_id=pid)
+        return pid, ans, [f"{t_str} child_back(k1)"]
+    if name == "ride_set_self":
+        was = [{"child": "k1", "mode": "run", "run": "r1", "stop": "st1", "receive": {"kind": "call", "who": "g1"}}]
+        ans = tr.send("ride_set", {"children": ["k1"], "way": "home", "mode": "self", "scope": "today", "date": TODAY}, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} ride_set(k1, self, today)"]
+    if name == "ride_set_fetched":
+        was = [{"child": "k1", "mode": "run", "run": "r1", "stop": "st1", "receive": {"kind": "call", "who": "g1"}}]
+        ans = tr.send("ride_set", {"children": ["k1"], "way": "home", "mode": "fetched", "scope": "today", "date": TODAY}, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} ride_set(k1, fetched, today)"]
+    if name == "ride_set_other_run":
+        was = [{"child": "k1", "mode": "run", "run": "r1", "stop": "st1", "receive": {"kind": "call", "who": "g1"}}]
+        ans = tr.send("ride_set", {"children": ["k1"], "way": "home", "mode": "run", "run": "r2", "scope": "today", "date": TODAY}, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} ride_set(k1, r1->r2, today)"]
+    if name == "same_child":
+        ans = tr.send("same_child", {"keep": "k1", "merge": "k_dup", "decided": True}, press_id=pid)
+        return pid, ans, [f"{t_str} same_child(keep=k1, merge=k_dup)"]
+    if name == "enrolment_end":
+        ans = tr.send("enrolment_end", {"enrolment": "e1", "left": TODAY, "reason": "moved"}, was=None, press_id=pid)
+        return pid, ans, [f"{t_str} enrolment_end(e1, {TODAY})"]
+    if name == "stop_set":
+        ans = tr.send("stop_set", {"child": "k1", "way": "home", "stop": "st2", "scope": "today", "date": TODAY}, was="st1", press_id=pid)
+        return pid, ans, [f"{t_str} stop_set(k1, st1->st2, today)"]
+    if name == "receiver_set":
+        ans = tr.send("receiver_set", {"child": "k1", "way": "home", "receive": {"kind": "call", "who": "g1_alt"}, "scope": "today", "date": TODAY}, was={"kind": "call", "who": "g1"}, press_id=pid)
+        return pid, ans, [f"{t_str} receiver_set(k1, g1->g1_alt, today)"]
+    if name == "person_bar":
+        was = {"label": "민수 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": True, "may_call": True}
+        inp = {"person": "g1", "label": "민수 어머니", "phone": "010-0000-0001", "child": "k1", "relation": "mother", "is_contact": True, "may_call": False}
+        ans = tr.send("person_set", inp, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} person_set(g1, may_call=False)"]
+    if name == "person_allow":
+        was = {"label": "민수 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": True, "may_call": False}
+        inp = {"person": "g1", "label": "민수 어머니", "phone": "010-0000-0001", "child": "k1", "relation": "mother", "is_contact": True, "may_call": True}
+        ans = tr.send("person_set", inp, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} person_set(g1, may_call=True)"]
+    if name == "run_time":
+        was = {"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}
+        inp = {"run": "r1", "kind": "time_today", "date": TODAY, "van": "va", "way": "home", "leaves": "16:05", "ends": "16:25"}
+        ans = tr.send("run_set", inp, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} run_set(r1, time_today 16:05-16:25)"]
+    if name == "run_van":
+        was = {"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}
+        inp = {"run": "r1", "kind": "time_today", "date": TODAY, "van": "vb", "way": "home", "leaves": "15:50", "ends": "16:10"}
+        ans = tr.send("run_set", inp, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} run_set(r1, van va->vb)"]
+    if name == "run_cancelled":
+        was = {"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}
+        inp = {"run": "r1", "kind": "cancelled", "date": TODAY, "van": "va", "way": "home", "leaves": "15:50", "ends": "16:10"}
+        ans = tr.send("run_set", inp, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} run_set(r1, cancelled)"]
+    if name == "run_extra":
+        inp = {"run": "r_extra", "kind": "extra_run", "date": TODAY, "van": "va", "way": "home", "leaves": "16:30", "ends": "16:50"}
+        ans = tr.send("run_set", inp, was=None, press_id=pid)
+        return pid, ans, [f"{t_str} run_set(r_extra, extra_run)"]
+    if name == "ride_set_from_date":
+        was = [{"child": "k1", "mode": "run", "run": "r1", "stop": "st1", "receive": {"kind": "call", "who": "g1"}}]
+        inp = {"children": ["k1"], "way": "home", "mode": "self", "scope": "from_date", "date": TODAY, "weekdays": [WEEKDAY]}
+        ans = tr.send("ride_set", inp, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} ride_set(k1, self, from_date)"]
+    if name == "stop_set_from_date":
+        inp = {"child": "k1", "way": "home", "stop": "st2", "scope": "from_date", "date": TODAY, "weekdays": [WEEKDAY]}
+        ans = tr.send("stop_set", inp, was="st1", press_id=pid)
+        return pid, ans, [f"{t_str} stop_set(k1, st2, from_date)"]
+    if name == "receiver_set_from_date":
+        inp = {"child": "k1", "way": "home", "receive": {"kind": "call", "who": "g1_alt"}, "scope": "from_date", "date": TODAY, "weekdays": [WEEKDAY]}
+        ans = tr.send("receiver_set", inp, was={"kind": "call", "who": "g1"}, press_id=pid)
+        return pid, ans, [f"{t_str} receiver_set(k1, g1_alt, from_date)"]
+    if name == "run_usual":
+        was = {"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}
+        inp = {"run": "r1", "kind": "usual", "date": TODAY, "van": "va", "way": "home", "leaves": "16:05", "ends": "16:25", "period": PERIOD, "weekday": WEEKDAY}
+        ans = tr.send("run_set", inp, was=was, press_id=pid)
+        return pid, ans, [f"{t_str} run_set(r1, usual 16:05-16:25)"]
+    if name == "weekday_confirm":
+        prev = tr.send("weekday_confirm", {"period": PERIOD, "weekday": WEEKDAY, "ways": ["home"], "first_day": TODAY, "moves": [], "preview": True, "digest": None}, was=None)
+        digest = prev["preview"]["digest"]
+        ans = tr.send("weekday_confirm", {"period": PERIOD, "weekday": WEEKDAY, "ways": ["home"], "first_day": TODAY, "moves": [], "preview": False, "digest": digest}, was=None, press_id=pid)
+        return pid, ans, [f"{t_str} weekday_confirm(mon, home)"]
+    if name == "day_closed":
+        ans = tr.send("day_closed", {"date": TODAY, "state": "closed"}, was=None, press_id=pid)
+        return pid, ans, [f"{t_str} day_closed({TODAY}, closed)"]
+    if name == "list_handed":
+        rm, ents = tr.issue_entries_input(["r1"])
+        iid = tr.next_issue_id("ev_cpy")
+        ans = tr.send("list_handed", {"issue": iid, "date": TODAY, "runs": rm, "entries": ents, "text": "hand"}, press_id=pid)
+        return pid, ans, [f"{t_str} list_handed({iid}, r1)"]
+    if name == "list_given_sent":
+        iid = ctx["copied_issue"]
+        ans = tr.send("list_given", {"issues": [iid]}, press_id=pid)
+        return pid, ans, [f"{t_str} list_given([{iid}])"]
+    if name == "list_withdrawn":
+        iid = ctx["copied_issue"]
+        ans = tr.send("list_withdrawn", {"issues": [iid]}, press_id=pid)
+        return pid, ans, [f"{t_str} list_withdrawn([{iid}])"]
+    if name == "list_given_without_text":
+        rm, ents = tr.issue_entries_input(["r1"])
+        ans = tr.send("list_given", {"date": TODAY, "runs": rm, "entries": ents, "without_text": True}, press_id=pid)
+        return pid, ans, [f"{t_str} list_given(without_text, r1)"]
+    if name == "driver_knows_cur_answered":
+        iid = ctx["copied_issue"]
+        ans = tr.send("driver_knows", {"issue": iid, "run": "r1", "how": "he_answered"}, press_id=pid)
+        return pid, ans, [f"{t_str} driver_knows({iid}, r1, he_answered)"]
+    if name == "driver_knows_cur_called":
+        iid = ctx["copied_issue"]
+        ans = tr.send("driver_knows", {"issue": iid, "run": "r1", "how": "i_called"}, press_id=pid)
+        return pid, ans, [f"{t_str} driver_knows({iid}, r1, i_called)"]
+    if name == "driver_knows_old_answered":
+        iid = ctx["old_issue"]
+        ans = tr.send("driver_knows", {"issue": iid, "run": "r1", "how": "he_answered"}, press_id=pid)
+        return pid, ans, [f"{t_str} driver_knows({iid}, r1, he_answered)"]
+    if name == "driver_knows_old_called":
+        iid = ctx["old_issue"]
+        ans = tr.send("driver_knows", {"issue": iid, "run": "r1", "how": "i_called"}, press_id=pid)
+        return pid, ans, [f"{t_str} driver_knows({iid}, r1, i_called)"]
+    if name == "driver_knows_no_text_called":
+        rm, ents = tr.issue_entries_input(["r1"])
+        ans = tr.send("driver_knows", {"date": TODAY, "runs": rm, "entries": ents, "how": "i_called"}, press_id=pid)
+        return pid, ans, [f"{t_str} driver_knows(no_text, r1, i_called)"]
+    if name == "came":
+        ans = tr.send("came", {"child": "k1", "date": TODAY}, press_id=pid)
+        return pid, ans, [f"{t_str} came(k1)"]
+    if name == "came_undo":
+        ans = tr.send("came_undo", {"child": "k1", "date": TODAY, "arrival_press": ctx["came_press"]}, press_id=pid)
+        return pid, ans, [f"{t_str} came_undo(k1)"]
+    raise ValueError(f"unknown event: {name}")
+
+
+def _compare_day(tr: Tracker, check_label: str) -> list[tuple[str, set[str], set[str]]]:
+    st, day = tr.svc.request(DEVICE, "GET", f"/api/day/{TODAY}")
+    if st != 200:
+        raise AssertionError(f"GET /api/day/{TODAY} returned {st}: {day}")
+    expected = tr.expected_needs_all(tr.now_dt)
+    actual: dict[str, set[str]] = {
+        r["run"]: set(r["needs"]) - EXCLUDED_NEEDS for r in day["runs"]
+    }
+    diffs: list[tuple[str, set[str], set[str]]] = []
+    for rid in sorted(set(expected) | set(actual)):
+        exp = expected.get(rid, set())
+        act = actual.get(rid, set())
+        if exp != act:
+            diffs.append((f"{check_label}:{rid}", exp, act))
+    return diffs
+
+
+def _cause_key(diffs: list[tuple[str, set[str], set[str]]]) -> str:
+    parts = []
+    for where, exp, act in diffs:
+        phase, rid = where.split(":", 1)
+        parts.append(f"{phase}:{rid} exp={sorted(exp)} act={sorted(act)}")
+    return " | ".join(parts)
+
+
+class TellingTableTests(unittest.TestCase):
+    def test_every_event_place_and_state(self) -> None:
+        events = _build_events()
+        total_cells = 0
+        impossible_cells: list[tuple[str, str, str, str]] = []
+        passed_cells = 0
+        failed_cells: list[tuple[str, str, str, str, list[str]]] = []
+        stats: dict[tuple[str, str], list[int]] = {}  # (event, state) -> [passed, tested]
+        causes: dict[str, tuple[int, str, list[str]]] = {}  # cause -> (count, label, steps)
+
+        for ev in events:
+            for state in STATES:
+                stats[(ev.name, state)] = [0, 0]
+                for place in PLACES:
+                    total_cells += 1
+                    reason = _impossibility_reason(ev, state, place)
+                    if reason is not None:
+                        impossible_cells.append((ev.name, place, state, reason))
+                        continue
+
+                    tr, ctx = _setup_tracker(ev, state)
+                    ev_time = _ts(PLACE_TIMES[place])
+                    tr.set_time(_iso(ev_time))
+
+                    steps: list[str] = []
+                    counted = False
+                    try:
+                        if ev.is_undo:
+                            base_pid, base_ans, base_steps = _fire_event(tr, ev.base_name, ctx)
+                            steps.extend(base_steps)
+                            if base_ans.get("result") != "done" or not base_ans.get("undo"):
+                                impossible_cells.append((ev.name, place, state, f"base returned result={base_ans.get('result')} undo={base_ans.get('undo')}"))
+                                continue
+                            undo_time = ev_time + timedelta(seconds=10)
+                            tr.set_time(_iso(undo_time))
+                            ev_ans = tr.send("undo", {"press": base_pid})
+                            steps.append(f"{_iso(undo_time)} undo({base_pid})")
+                            check_base_time = undo_time
+                        else:
+                            _, ev_ans, ev_steps = _fire_event(tr, ev.name, ctx)
+                            steps.extend(ev_steps)
+                            check_base_time = ev_time
+
+                        if ev_ans.get("result") != "done":
+                            impossible_cells.append((ev.name, place, state, f"service returned {ev_ans.get('result')}:{ev_ans.get('code', '')}"))
+                            continue
+
+                        stats[(ev.name, state)][1] += 1
+                        counted = True
+                        diffs: list[tuple[str, set[str], set[str]]] = []
+                        diffs.extend(_compare_day(tr, "now"))
+                        diffs.extend(_compare_day(tr, "read2"))
+                        tr.set_time(_iso(check_base_time + timedelta(hours=1)))
+                        diffs.extend(_compare_day(tr, "+1h"))
+                    except Exception as exc:  # noqa: BLE001
+                        if not counted:
+                            stats[(ev.name, state)][1] += 1
+                        ck = f"CRASH {type(exc).__name__}: {exc}"
+                        failed_cells.append((ev.name, place, state, ck, steps))
+                        if ck not in causes:
+                            causes[ck] = (1, f"{ev.name} @ {place} / {state}", steps)
+                        else:
+                            cnt, lbl, stp = causes[ck]
+                            causes[ck] = (cnt + 1, lbl, stp)
+                        continue
+
+                    if not diffs:
+                        passed_cells += 1
+                        stats[(ev.name, state)][0] += 1
+                    else:
+                        failed_cells.append((ev.name, place, state, _cause_key(diffs), steps))
+                        ck = _cause_key(diffs)
+                        if ck not in causes:
+                            causes[ck] = (1, f"{ev.name} @ {place} / {state}", steps)
+                        else:
+                            cnt, lbl, stp = causes[ck]
+                            causes[ck] = (cnt + 1, lbl, stp)
+
+        # Print summary table: event by state, passed of all
+        print(f"\nTotal cells: {total_cells}")
+        print(f"Impossible cells: {len(impossible_cells)}")
+        print(f"Tested cells: {passed_cells + len(failed_cells)}")
+        print(f"Passed cells: {passed_cells}")
+        print(f"Failed cells: {len(failed_cells)}")
+
+        header = f"{'event':<30}" + "".join(f"{st[:10]:>12}" for st in STATES)
+        print("\n" + header)
+        print("-" * len(header))
+        for ev in events:
+            row = f"{ev.name:<30}"
+            for st in STATES:
+                p, t = stats[(ev.name, st)]
+                row += f"{'-':>12}" if t == 0 else f"{p}/{t}".rjust(12)
+            print(row)
+
+        if impossible_cells:
+            imp_reasons: dict[str, int] = {}
+            for _, _, _, r in impossible_cells:
+                imp_reasons[r] = imp_reasons.get(r, 0) + 1
+            print("\nImpossible reasons:")
+            for r, cnt in sorted(imp_reasons.items(), key=lambda kv: -kv[1]):
+                print(f"  {cnt:4d}x {r}")
+
+        if failed_cells:
+            print(f"\nFailure groups ({len(causes)}):")
+            for ck, (cnt, lbl, stp) in sorted(causes.items(), key=lambda kv: -kv[1][0]):
+                print(f"  {cnt:4d}x [{lbl}] {ck}")
+                print(f"         presses: {' ; '.join(stp)}")
+            self.fail(f"{len(failed_cells)} failing cells in {len(causes)} cause groups")
+
+
+if __name__ == "__main__":
+    unittest.main()

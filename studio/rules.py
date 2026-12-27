@@ -1,0 +1,2736 @@
+"""Pure functions for the Studio van schedule rules (no mutable state).
+
+Implements day lists, driver-has state, late-window list comparison, run needs,
+attention warnings, ready lists, weekday confirmation previews, enrolment
+previews, and rule proposals directly from the design specification.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any
+
+CONTRACT_VERSION = 2
+KST = timezone(timedelta(hours=9))
+WEEKDAYS: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+CONFIRM_PART_ORDER: tuple[str, ...] = (
+    "only_today",
+    "not_known",
+    "new_from_corrections",
+    "rest",
+)
+
+
+def parse_ts(value: str) -> datetime:
+    """Parse an RFC 3339 timestamp string into a timezone-aware datetime."""
+    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+    dt = datetime.fromisoformat(normalized)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=KST)
+    return dt
+
+
+def format_ts(dt: datetime) -> str:
+    """Format a datetime as an RFC 3339 timestamp in Korean time (+09:00)."""
+    return dt.astimezone(KST).replace(microsecond=0).isoformat()
+
+
+def has_control_char(obj: Any, *, allow_lf: bool = False) -> bool:
+    """Return True if any string key or value contains U+0000..U+001F or U+007F.
+
+    Line feed (U+000A) is allowed only when allow_lf=True (for list_handed.text).
+    """
+    if isinstance(obj, str):
+        return any(
+            (ord(ch) < 0x20 and not (allow_lf and ch == "\n")) or ord(ch) == 0x7F
+            for ch in obj
+        )
+    if isinstance(obj, dict):
+        return any(has_control_char(k) or has_control_char(v) for k, v in obj.items())
+    if isinstance(obj, list):
+        return any(has_control_char(v) for v in obj)
+    return False
+
+
+def request_has_control_char(base_path: str, req_body: Any) -> bool:
+    """Check one POST body for control chars, allowing LF only in list_handed.text."""
+    if (
+        base_path == "/api/press"
+        and isinstance(req_body, dict)
+        and req_body.get("action") == "list_handed"
+        and isinstance(req_body.get("input"), dict)
+    ):
+        for k, v in req_body.items():
+            if has_control_char(k):
+                return True
+            if k == "input":
+                for ik, iv in v.items():
+                    if has_control_char(ik):
+                        return True
+                    if has_control_char(iv, allow_lf=(ik == "text" and isinstance(iv, str))):
+                        return True
+            elif has_control_char(v):
+                return True
+        return False
+    return has_control_char(req_body)
+
+
+def true_moment(pressed_at: str, clock_off: int) -> datetime:
+    """Return the true server moment of a press: pressed_at + clock_off seconds."""
+    return parse_ts(pressed_at) + timedelta(seconds=clock_off)
+
+
+def to_kst_date(dt: datetime) -> str:
+    """Return YYYY-MM-DD in Korean time for a datetime."""
+    return dt.astimezone(KST).date().isoformat()
+
+
+def date_add_days(date_str: str, days: int) -> str:
+    """Return YYYY-MM-DD shifted by the given number of days."""
+    return (date.fromisoformat(date_str) + timedelta(days=days)).isoformat()
+
+
+def weekday_of(date_str: str) -> str:
+    """Return the contract weekday name (mon..sun) for YYYY-MM-DD."""
+    return WEEKDAYS[date.fromisoformat(date_str).weekday()]
+
+
+def at_kst_minute(date_str: str, hhmm: str) -> datetime:
+    """Combine YYYY-MM-DD and HH:MM into a KST datetime."""
+    d = date.fromisoformat(date_str)
+    hh, mm = hhmm.split(":")
+    return datetime.combine(d, time(int(hh), int(mm)), tzinfo=KST)
+
+
+def in_date_range(target: str, start: str, end: str | None) -> bool:
+    """Return True if start <= target <= end (None means open-ended)."""
+    if target < start:
+        return False
+    if end is not None and target > end:
+        return False
+    return True
+
+
+def spans_overlap(
+    start_a: str,
+    end_a: str | None,
+    start_b: str,
+    end_b: str | None,
+) -> bool:
+    """Return True if two inclusive date spans overlap (None means unbounded)."""
+    if end_a is not None and start_b > end_a:
+        return False
+    if end_b is not None and start_a > end_b:
+        return False
+    return True
+
+
+def resolve_alias(child_id: str, aliases: dict[str, str] | None) -> str:
+    """Follow same_child alias chains to the kept child identifier."""
+    if not aliases:
+        return child_id
+    seen: set[str] = set()
+    curr = child_id
+    while curr in aliases and curr not in seen:
+        seen.add(curr)
+        curr = aliases[curr]
+    return curr
+
+
+def _rec_to_input_value(rec: dict[str, Any] | None) -> dict[str, Any]:
+    if not rec:
+        return {"kind": "not_known"}
+    if rec.get("kind") == "call":
+        who = rec.get("who")
+        return {"kind": "call", "who": who["id"] if isinstance(who, dict) else who}
+    return {"kind": rec["kind"]}
+
+
+def pressed_presence_for_child(
+    day_changes: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    child_id: str,
+    date_str: str,
+    aliases: dict[str, str] | None = None,
+) -> str:
+    """Return 'absent', 'came', or 'none' matching was_presence."""
+    cid = resolve_alias(child_id, aliases) if aliases else child_id
+    c_arrivals = [
+        ar
+        for ar in arrivals
+        if ar["date"] == date_str and (resolve_alias(ar["child"], aliases) if aliases else ar["child"]) == cid
+    ]
+    c_arrivals.sort(key=lambda a: (a["at"], a["seq"]))
+    undone = {a["arrival_press"] for a in c_arrivals if a["kind"] == "came_undo"}
+    active_came = [a for a in c_arrivals if a["kind"] == "came" and a["press"] not in undone]
+
+    c_pres = [
+        ch
+        for ch in day_changes
+        if ch["date"] == date_str
+        and (resolve_alias(ch["child"], aliases) if aliases else ch["child"]) == cid
+        and ch["aspect"] == "presence"
+    ]
+    c_pres.sort(key=lambda c: (c["at"], c["seq"]))
+    latest_pres = c_pres[-1] if c_pres else None
+
+    if active_came and (latest_pres is None or active_came[-1]["at"] >= latest_pres["at"]):
+        return "came"
+    if latest_pres is not None:
+        return "absent" if latest_pres["value"] == "absent" else "none"
+    return "none"
+
+
+def live_choice_current(
+    choice: dict[str, Any],
+    *,
+    child_states: dict[str, dict[str, Any]],
+    usual_rides: list[dict[str, Any]],
+    period_id: str | None,
+    date_str: str,
+    day_changes: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    aliases: dict[str, str] | None = None,
+    ride_index: dict[tuple[str, str, str, str], list[dict[str, Any]]] | None = None,
+    children_by_id: dict[str, dict[str, Any]] | None = None,
+) -> Any:
+    """Compute what currently holds for an open choice (never trusts stored snapshot)."""
+    raw_cid = choice.get("child")
+    if raw_cid is None:
+        return choice.get("current")
+    cid = resolve_alias(raw_cid, aliases) if aliases else raw_cid
+    aspect = choice["aspect"]
+    way = choice.get("way")
+    scope = choice.get("scope") or "today"
+    wd = choice.get("weekday")
+
+    if aspect == "presence":
+        return pressed_presence_for_child(day_changes, arrivals, cid, date_str, aliases)
+
+    if aspect == "tell":
+        if children_by_id is not None:
+            c = children_by_id.get(cid)
+            raw_t = c.get("tell") if c is not None else None
+            return raw_t if (isinstance(raw_t, str) and raw_t != "") else None
+        return choice.get("current")
+
+    if scope == "from_date" and wd is not None:
+        ur = (
+            _active_usual_ride(usual_rides, period_id, wd, way, cid, date_str, ride_index)
+            if period_id is not None and way is not None
+            else None
+        )
+        if aspect == "receiver":
+            return _rec_to_input_value(ur["receive"]) if ur is not None else {"kind": "not_known"}
+        if aspect == "stop":
+            return ur["stop"] if ur is not None else None
+        out: dict[str, Any] = {
+            "mode": ur["mode"] if ur is not None else "none",
+            "run": ur["run"] if ur is not None else None,
+        }
+        mine = choice.get("mine") if isinstance(choice.get("mine"), dict) else {}
+        cur = choice.get("current") if isinstance(choice.get("current"), dict) else {}
+        if "stop" in mine or "stop" in cur:
+            out["stop"] = ur["stop"] if ur is not None else None
+        if "receive" in mine or "receive" in cur:
+            out["receive"] = _rec_to_input_value(ur["receive"]) if ur is not None else {"kind": "not_known"}
+        if "at" in mine or "at" in cur:
+            out["at"] = ur.get("at") if ur is not None else None
+        return out
+
+    st = child_states.get(cid)
+    wkey = "way_home" if way == "home" else "way_in"
+    wstate = st[wkey] if st is not None else None
+    if aspect == "receiver":
+        return _rec_to_input_value(wstate["receive"]) if wstate is not None else {"kind": "not_known"}
+    if aspect == "stop":
+        return wstate["stop"] if wstate is not None else None
+    disp = (st["home"] if way == "home" else st["in"]) if st is not None else {"mode": "none", "run": None}
+    out = {"mode": disp["mode"], "run": disp["run"]}
+    mine = choice.get("mine") if isinstance(choice.get("mine"), dict) else {}
+    cur = choice.get("current") if isinstance(choice.get("current"), dict) else {}
+    if "stop" in mine or "stop" in cur:
+        out["stop"] = wstate["stop"] if wstate is not None else None
+    if "receive" in mine or "receive" in cur:
+        out["receive"] = _rec_to_input_value(wstate["receive"]) if wstate is not None else {"kind": "not_known"}
+    if "at" in mine or "at" in cur:
+        out["at"] = wstate.get("at") if wstate is not None else None
+    return out
+
+
+def same_queue_writer(
+    writer: dict[str, Any] | None,
+    cur_device: str | None,
+    online: bool,
+    cur_saw: dict[str, Any] | None,
+) -> bool:
+    """True when the newest decision on a field came from the same offline device queue."""
+    if online or writer is None or not cur_device:
+        return False
+    if writer.get("device") != cur_device:
+        return False
+    if writer.get("line", True):
+        return False
+    if (
+        cur_saw is not None
+        and writer.get("saw_gen") is not None
+        and writer.get("saw_day") is not None
+    ):
+        return (
+            writer.get("saw_gen") == cur_saw.get("gen")
+            and writer.get("saw_day") == cur_saw.get("day")
+        )
+    return True
+
+
+def _writer_from_row(row: dict[str, Any]) -> dict[str, Any] | None:
+    if row.get("device") is None:
+        return None
+    return {
+        "device": row.get("device"),
+        "line": bool(row.get("line", True)),
+        "saw_gen": row.get("saw_gen"),
+        "saw_day": row.get("saw_day"),
+    }
+
+
+def _candidate_field_value(row: dict[str, Any], field: str) -> Any:
+    if field == "presence":
+        if row.get("kind") == "came":
+            return "came"
+        return "absent" if row.get("value") == "absent" else "none"
+    val = row.get("value")
+    if field == "ride":
+        return {"mode": val.get("mode"), "run": val.get("run")} if isinstance(val, dict) else val
+    if field == "stop":
+        if row.get("aspect") == "stop":
+            return val
+        return val.get("stop") if isinstance(val, dict) else None
+    if field == "receive":
+        raw = val if row.get("aspect") == "receiver" else (val.get("receive") if isinstance(val, dict) else None)
+        return _rec_to_input_value(raw) if isinstance(raw, dict) else {"kind": "not_known"}
+    if field == "at":
+        return val.get("at") if isinstance(val, dict) else None
+    return val
+
+
+def newest_field_writer(
+    day_changes: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    date_str: str,
+    child_id: str,
+    way: str | None,
+    field: str,
+    aliases: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Return writer metadata of the newest decision that established the current value for one field."""
+    cid = resolve_alias(child_id, aliases) if aliases else child_id
+    candidates: list[tuple[datetime, int, dict[str, Any]]] = []
+    if field == "presence":
+        c_arrivals = [
+            ar
+            for ar in arrivals
+            if ar["date"] == date_str
+            and (resolve_alias(ar["child"], aliases) if aliases else ar["child"]) == cid
+        ]
+        undone = {a["arrival_press"] for a in c_arrivals if a["kind"] == "came_undo"}
+        for a in c_arrivals:
+            if a["kind"] == "came" and a["press"] not in undone:
+                candidates.append((a["at"], int(a.get("seq", 0)), a))
+        for ch in day_changes:
+            if (
+                ch["date"] == date_str
+                and (resolve_alias(ch["child"], aliases) if aliases else ch["child"]) == cid
+                and ch["aspect"] == "presence"
+            ):
+                candidates.append((ch["at"], int(ch.get("seq", 0)), ch))
+    else:
+        way_aspect = "way_in" if way == "in" else "way_home"
+        for ch in day_changes:
+            if ch["date"] != date_str:
+                continue
+            if (resolve_alias(ch["child"], aliases) if aliases else ch["child"]) != cid:
+                continue
+            asp = ch["aspect"]
+            val = ch.get("value")
+            match = False
+            if field == "ride":
+                match = asp == way_aspect
+            elif field == "stop":
+                match = (asp == "stop" and ch.get("way", "home") == way) or (
+                    asp == way_aspect and isinstance(val, dict) and "stop" in val
+                )
+            elif field == "receive":
+                match = (asp == "receiver" and ch.get("way", "home") == way) or (
+                    asp == way_aspect and isinstance(val, dict) and "receive" in val
+                )
+            elif field == "at":
+                match = asp == way_aspect and isinstance(val, dict) and "at" in val
+            if match:
+                candidates.append((ch["at"], int(ch.get("seq", 0)), ch))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    # Walk backwards so a no-op press that echoed an already-set value cannot launder ownership.
+    last_val = _candidate_field_value(candidates[-1][2], field)
+    owner_row = candidates[-1][2]
+    for _, _, row in reversed(candidates[:-1]):
+        if _candidate_field_value(row, field) == last_val:
+            owner_row = row
+        else:
+            break
+    return _writer_from_row(owner_row)
+
+
+def usual_ride_field_writer(
+    existing_ride: dict[str, Any] | None,
+    field: str,
+) -> dict[str, Any] | None:
+    """Return writer metadata if existing usual ride's last press wrote the named field."""
+    if existing_ride is None:
+        return None
+    pa = existing_ride.get("press_action")
+    pi = existing_ride.get("press_input") or {}
+    if pa is None:
+        return None
+    match = False
+    if field == "ride":
+        match = pa == "ride_set"
+    elif field == "stop":
+        match = pa == "stop_set" or (pa == "ride_set" and "stop" in pi)
+    elif field == "receive":
+        match = pa == "receiver_set" or (pa == "ride_set" and "receive" in pi)
+    elif field == "at":
+        match = pa == "ride_set" and "at" in pi
+    if not match:
+        return None
+    return _writer_from_row(existing_ride)
+
+
+def _change_touches_field(
+    ch: dict[str, Any],
+    way: str | None,
+    field: str,
+) -> bool:
+    asp = ch["aspect"]
+    val = ch.get("value")
+    way_aspect = "way_in" if way == "in" else "way_home"
+    if field == "presence":
+        return asp == "presence"
+    if field == "ride":
+        return asp == way_aspect
+    if field == "stop":
+        return (asp == "stop" and ch.get("way", "home") == way) or (
+            asp == way_aspect and isinstance(val, dict) and "stop" in val
+        )
+    if field == "receive":
+        return (asp == "receiver" and ch.get("way", "home") == way) or (
+            asp == way_aspect and isinstance(val, dict) and "receive" in val
+        )
+    if field == "at":
+        return asp == way_aspect and isinstance(val, dict) and "at" in val
+    return False
+
+
+def later_field_decisions(
+    day_changes: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    date_str: str,
+    child_id: str,
+    way: str | None,
+    field: str,
+    target_press: str,
+    target_eff: datetime,
+    aliases: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return every decision on one field written after target_press, whatever action made it."""
+    cids = child_ids(child_id, aliases)
+    target_rows: list[tuple[datetime, int]] = []
+    candidates: list[tuple[datetime, int, dict[str, Any]]] = []
+    for ch in day_changes:
+        if ch["date"] != date_str or ch["child"] not in cids:
+            continue
+        if not _change_touches_field(ch, way, field):
+            continue
+        at_dt = ch["at"]
+        seq_i = int(ch.get("seq", 0))
+        if ch["press"] == target_press:
+            target_rows.append((at_dt, seq_i))
+        else:
+            candidates.append((at_dt, seq_i, ch))
+    if field == "presence":
+        c_arrs = [ar for ar in arrivals if ar["date"] == date_str and ar["child"] in cids]
+        undone = {a["arrival_press"] for a in c_arrs if a["kind"] == "came_undo"}
+        for a in c_arrs:
+            if a["kind"] == "came" and a["press"] not in undone:
+                at_dt = a["at"]
+                seq_i = int(a.get("seq", 0))
+                if a["press"] == target_press:
+                    target_rows.append((at_dt, seq_i))
+                else:
+                    candidates.append((at_dt, seq_i, a))
+    if target_rows:
+        cut_at, cut_seq = max(target_rows)
+        later = [row for at_dt, seq_i, row in candidates if (at_dt > cut_at) or (at_dt == cut_at and seq_i > cut_seq)]
+    else:
+        later = [row for at_dt, _seq_i, row in candidates if at_dt >= target_eff]
+    return later
+
+
+def resolve_child_day_states(
+    *,
+    date_str: str,
+    period_id: str | None,
+    weekday: str,
+    now_dt: datetime,
+    cutoff_ts: datetime | None,
+    children: list[dict[str, Any]],
+    deleted_children: set[str],
+    usual_runs: list[dict[str, Any]],
+    run_day_overrides: list[dict[str, Any]],
+    usual_rides: list[dict[str, Any]],
+    day_changes: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    enrolments: list[dict[str, Any]],
+    places_by_id: dict[str, dict[str, Any]],
+    guardians_by_id: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    fresh_rides: dict[tuple[str, str, str, str], datetime],
+    reference_today: str | None = None,
+    aliases: dict[str, str] | None = None,
+    ride_index: dict[tuple[str, str, str, str], list[dict[str, Any]]] | None = None,
+    enrolments_by_child: dict[str, list[dict[str, Any]]] | None = None,
+    changes_by_child: dict[str, list[dict[str, Any]]] | None = None,
+    arrivals_by_child: dict[str, list[dict[str, Any]]] | None = None,
+    runs_map: dict[str, dict[str, Any]] | None = None,
+    only_children: set[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Single shared resolver for child day states (used by day reads, closed days, and press checks)."""
+    eff_runs = (
+        runs_map
+        if runs_map is not None
+        else _day_runs_for_date(period_id, weekday, usual_runs, run_day_overrides, date_str, cutoff_ts)
+    )
+    eff_ride_idx = ride_index if ride_index is not None else _build_ride_index(usual_rides, aliases)
+    out: dict[str, dict[str, Any]] = {}
+    for c_rec in children:
+        cid = c_rec["child"]
+        if cid in deleted_children or (aliases and cid in aliases):
+            continue
+        if only_children is not None and cid not in only_children:
+            continue
+        st = _resolve_child_day_state(
+            cid,
+            date_str,
+            period_id,
+            weekday,
+            now_dt,
+            cutoff_ts,
+            usual_rides,
+            day_changes,
+            arrivals,
+            enrolments,
+            places_by_id,
+            guardians_by_id,
+            link_map,
+            eff_runs,
+            fresh_rides,
+            reference_today=reference_today,
+            is_provisional=bool(c_rec.get("provisional")),
+            ride_index=eff_ride_idx,
+            enrolments_by_child=enrolments_by_child,
+            changes_by_child=changes_by_child,
+            arrivals_by_child=arrivals_by_child,
+        )
+        if st is not None:
+            out[cid] = st
+    return out
+
+
+def _format_day_choice(
+    c: dict[str, Any],
+    *,
+    child_states: dict[str, dict[str, Any]],
+    usual_rides: list[dict[str, Any]],
+    period_id: str | None,
+    date_str: str,
+    day_changes: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    aliases: dict[str, str] | None,
+    ride_index: dict[tuple[str, str, str, str], list[dict[str, Any]]] | None,
+    children_by_id: dict[str, dict[str, Any]] | None,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "press": c["press"],
+        "child": resolve_alias(c["child"], aliases) if c["child"] is not None else None,
+        "way": c["way"],
+        "aspect": c["aspect"],
+        "mine": c["mine"],
+        "current": live_choice_current(
+            c,
+            child_states=child_states,
+            usual_rides=usual_rides,
+            period_id=period_id,
+            date_str=date_str,
+            day_changes=day_changes,
+            arrivals=arrivals,
+            aliases=aliases,
+            ride_index=ride_index,
+            children_by_id=children_by_id,
+        ),
+        "since": c["since"],
+    }
+    if c.get("weekday") is not None:
+        item["weekday"] = c["weekday"]
+    return item
+
+
+def child_ids(child_id: str, aliases: dict[str, str] | None) -> frozenset[str]:
+    """Return the canonical child id and every merged alias that resolves to it."""
+    root = resolve_alias(child_id, aliases)
+    if not aliases:
+        return frozenset({root})
+    ids = {child_id, root}
+    for merged in aliases:
+        if resolve_alias(merged, aliases) == root:
+            ids.add(merged)
+    return frozenset(ids)
+
+
+def period_for_date(periods: list[dict[str, Any]], date_str: str) -> dict[str, Any] | None:
+    """Find the period whose span covers date_str, or None."""
+    for period in periods:
+        for span in period["spans"]:
+            if in_date_range(date_str, span["from"], span["to"]):
+                return period
+    return None
+
+
+def compute_run_phase(
+    date_str: str,
+    leaves: str,
+    ends: str | None,
+    now_dt: datetime,
+    *,
+    way: str,
+    late_minutes: int = 20,
+    ready_minutes: int = 10,
+) -> str:
+    """Return open, late, ready, gone, or over for a run at now_dt.
+
+    Per design 4.5, the 10-minute ready phase applies to the way home only.
+    """
+    leave_dt = at_kst_minute(date_str, leaves)
+    end_dt = at_kst_minute(date_str, ends) if ends is not None else leave_dt + timedelta(minutes=20)
+    if now_dt >= end_dt:
+        return "over"
+    if now_dt >= leave_dt:
+        return "gone"
+    if way == "home" and now_dt >= leave_dt - timedelta(minutes=ready_minutes):
+        return "ready"
+    if now_dt >= leave_dt - timedelta(minutes=late_minutes):
+        return "late"
+    return "open"
+
+
+def _guardian_link_map(
+    child_guardians: list[dict[str, Any]],
+    aliases: dict[str, str] | None = None,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    links: dict[tuple[str, str], dict[str, Any]] = {}
+    for cg in child_guardians:
+        cid = resolve_alias(cg["child"], aliases)
+        key = (cid, cg["person"])
+        # Prefer direct link on the kept child over an aliased one.
+        if key not in links or cg["child"] == cid:
+            links[key] = cg
+    return links
+
+
+def _is_not_called_receiver(
+    child_id: str,
+    receive: dict[str, Any],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+) -> bool:
+    if receive.get("kind") != "call":
+        return False
+    who = receive.get("who")
+    who_id = who["id"] if isinstance(who, dict) else who
+    link = link_map.get((child_id, who_id))
+    return link is not None and not link["may_call"]
+
+
+def _expand_receiver(
+    child_id: str,
+    receive: dict[str, Any],
+    guardians_by_id: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    *,
+    source: str | None = None,
+) -> dict[str, Any]:
+    """Expand a receiver_input or receiver dict into full contract receiver shape."""
+    kind = receive["kind"]
+    src = source if source is not None else receive.get("source", "manual")
+    if kind == "call":
+        who = receive["who"]
+        who_id = who["id"] if isinstance(who, dict) else who
+        g = guardians_by_id.get(who_id)
+        link = link_map.get((child_id, who_id))
+        label = g["label"] if g is not None else (who.get("label") if isinstance(who, dict) else None)
+        relation = (
+            link["relation"]
+            if link is not None
+            else (who.get("relation") if isinstance(who, dict) else "other")
+        )
+        return {
+            "kind": "call",
+            "who": {"id": who_id, "label": label, "relation": relation},
+            "source": src,
+        }
+    return {"kind": kind, "source": src}
+
+
+def _receiver_key(receive: dict[str, Any]) -> tuple[str, str | None]:
+    if receive["kind"] == "call":
+        who = receive["who"]
+        return ("call", who["id"] if isinstance(who, dict) else who)
+    return (receive["kind"], None)
+
+
+def _mask_not_called_receiver(
+    child_id: str,
+    receive: dict[str, Any],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+) -> dict[str, Any]:
+    """Mask a receiver marked not to be called as not_known for computed run entries only (never told lists)."""
+    if _is_not_called_receiver(child_id, receive, link_map):
+        return {"kind": "not_known", "source": receive.get("source", "manual")}
+    return receive
+
+
+def _entry_key(entry: dict[str, Any]) -> tuple[str, str | None, tuple[str, str | None], str | None]:
+    stop = entry["stop"]
+    stop_id = stop["id"] if isinstance(stop, dict) else stop
+    return (entry["child"], stop_id, _receiver_key(entry["receive"]), entry.get("at"))
+
+
+def entries_differ(
+    computed_entries: list[dict[str, Any]],
+    computed_leaves: str,
+    has: dict[str, Any] | None,
+    *,
+    computed_van: str | None = None,
+    cancelled: bool = False,
+    date_str: str | None = None,
+) -> bool:
+    """Return True if the computed list differs from what the driver has."""
+    if has is None:
+        return True if cancelled else len(computed_entries) > 0
+    if cancelled:
+        if "from_date" in has:
+            return not (
+                date_str is not None and has["from_date"] == date_str and len(has["entries"]) == 0
+            )
+        return not (has.get("cancelled") is True and len(has["entries"]) == 0)
+    if has.get("cancelled"):
+        return True
+    if computed_van is not None and has.get("van") != computed_van:
+        return True
+    if has["leaves"] != computed_leaves:
+        return True
+    comp_set = sorted(_entry_key(e) for e in computed_entries)
+    has_set = sorted(_entry_key(e) for e in has["entries"])
+    return comp_set != has_set
+
+
+def compute_run_needs(
+    *,
+    has_differs: bool,
+    copy_state: str,
+    late: bool,
+    settled: bool,
+    phase: str,
+    van_gone: bool,
+    usual_changed: bool = False,
+) -> list[str]:
+    """Return table-of-telling needs from list comparisons and phase only (design 4.4)."""
+    if phase == "over":
+        return ["ask_driver"] if (van_gone and not settled) else []
+    needs: list[str] = []
+    if has_differs:
+        if copy_state == "fits":
+            if phase != "open":
+                needs.append("confirm_pasted")
+        else:
+            needs.append("give")
+            if usual_changed:
+                needs.append("usual_changed")
+    elif copy_state == "stale":
+        needs.append("confirm_pasted")
+    if phase != "open" and late and not settled:
+        needs.append("ask_driver")
+    return needs
+
+
+def _issue_sort_key(issue: dict[str, Any]) -> tuple[datetime, int]:
+    """Order issues by press time (handed_at -> given_at -> earliest known.at)."""
+    t_str = issue.get("handed_at") or issue.get("given_at")
+    if t_str is None and issue.get("known"):
+        t_str = issue["known"][0]["at"]
+    if t_str is None:
+        return (datetime.min.replace(tzinfo=KST), issue.get("_seq", 0))
+    return (parse_ts(t_str), issue.get("_seq", 0))
+
+
+def _issue_known_for_van(issue: dict[str, Any], van_id: str) -> dict[str, Any] | None:
+    best: dict[str, Any] | None = None
+    best_ts: datetime | None = None
+    for k in issue.get("known", []):
+        if k["van"] == van_id:
+            kt = parse_ts(k["at"])
+            if best_ts is None or kt >= best_ts:
+                best = k
+                best_ts = kt
+    return best
+
+
+def _issue_run_meta(issue: dict[str, Any], run_id: str) -> dict[str, str] | None:
+    for rt in issue["runs"]:
+        if rt["run"] == run_id:
+            return rt
+    return None
+
+
+def _child_van_gone_known_after(
+    child_id: str,
+    run_id: str,
+    van_id: str,
+    date_str: str,
+    since_dt: datetime,
+    issues: list[dict[str, Any]],
+    aliases: dict[str, str] | None = None,
+) -> bool:
+    """Return True if a non-withdrawn issue on date_str with (run_id, child_id) is known by van_id at >= since_dt."""
+    for iss in issues:
+        if iss["date"] != date_str or iss.get("withdrawn_at") is not None:
+            continue
+        if _issue_run_meta(iss, run_id) is None:
+            continue
+        if not any(
+            e["run"] == run_id and resolve_alias(e["child"], aliases) == child_id
+            for e in iss["entries"]
+        ):
+            continue
+        known_k = _issue_known_for_van(iss, van_id)
+        if known_k is not None and parse_ts(known_k["at"]) >= since_dt:
+            return True
+    return False
+
+
+def _issue_to_run_entries(
+    issue: dict[str, Any],
+    run_id: str,
+    places_by_id: dict[str, dict[str, Any]],
+    guardians_by_id: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    deleted_children: set[str],
+    aliases: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Build run_entry snapshots for what was told (never masks receivers marked not to be called)."""
+    out: list[dict[str, Any]] = []
+    for e in issue["entries"]:
+        if e["run"] != run_id:
+            continue
+        cid = resolve_alias(e["child"], aliases)
+        if cid in deleted_children:
+            continue
+        stop_id = e["stop"]
+        stop_obj = (
+            {"id": stop_id, "label": places_by_id[stop_id]["label"]}
+            if stop_id is not None and stop_id in places_by_id
+            else ({"id": stop_id, "label": stop_id} if stop_id is not None else None)
+        )
+        rec = _expand_receiver(cid, e["receive"], guardians_by_id, link_map, source="manual")
+        item: dict[str, Any] = {
+            "child": cid,
+            "stop": stop_obj,
+            "receive": rec,
+            "source": "manual",
+            "fresh": False,
+        }
+        if e.get("at") is not None:
+            item["at"] = e["at"]
+        out.append(item)
+    return out
+
+
+def _build_has_from_issue(
+    iss: dict[str, Any],
+    run_id: str,
+    fallback_van: str,
+    known_k: dict[str, Any] | None,
+    places_by_id: dict[str, dict[str, Any]],
+    guardians_by_id: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    deleted_children: set[str],
+    aliases: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    rt = _issue_run_meta(iss, run_id)
+    leaves = rt["leaves"] if rt is not None else "00:00"
+    van = rt["van"] if rt is not None else fallback_van
+    t_val = known_k["at"] if known_k is not None else (iss["given_at"] or iss["handed_at"])
+    return {
+        "issue": iss["issue"],
+        "van": van,
+        "leaves": leaves,
+        "entries": _issue_to_run_entries(
+            iss, run_id, places_by_id, guardians_by_id, link_map, deleted_children, aliases
+        ),
+        "time": t_val,
+        "from_date": iss["date"],
+    }
+
+
+def _build_has_from_usual_snapshot(
+    iss: dict[str, Any],
+    usual_snap: dict[str, Any],
+    known_k: dict[str, Any] | None,
+    places_by_id: dict[str, dict[str, Any]],
+    guardians_by_id: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    deleted_children: set[str],
+    aliases: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Build run_has from the usual list captured when an earlier issue was created (never masks)."""
+    t_val = known_k["at"] if known_k is not None else (iss["given_at"] or iss["handed_at"])
+    out: list[dict[str, Any]] = []
+    for e in usual_snap["entries"]:
+        cid = resolve_alias(e["child"], aliases)
+        if cid in deleted_children:
+            continue
+        stop = e["stop"]
+        stop_id = stop["id"] if isinstance(stop, dict) else stop
+        stop_obj = (
+            {"id": stop_id, "label": places_by_id[stop_id]["label"]}
+            if stop_id is not None and stop_id in places_by_id
+            else ({"id": stop_id, "label": stop_id} if stop_id is not None else None)
+        )
+        rec = _expand_receiver(cid, e["receive"], guardians_by_id, link_map, source=e.get("source", "manual"))
+        item: dict[str, Any] = {
+            "child": cid,
+            "stop": stop_obj,
+            "receive": rec,
+            "source": e.get("source", "manual"),
+            "fresh": False,
+        }
+        if e.get("at") is not None:
+            item["at"] = e["at"]
+        out.append(item)
+    return {
+        "issue": iss["issue"],
+        "van": usual_snap["van"],
+        "leaves": usual_snap["leaves"],
+        "entries": out,
+        "time": t_val,
+        "from_date": iss["date"],
+    }
+
+
+def _issue_first_told_at(issue: dict[str, Any], van_id: str) -> datetime | None:
+    """Return the first press timestamp that made issue given or known for van_id."""
+    times: list[datetime] = []
+    if issue.get("given_at") is not None:
+        times.append(parse_ts(issue["given_at"]))
+    known_times = [parse_ts(k["at"]) for k in issue.get("known", []) if k["van"] == van_id]
+    if known_times:
+        times.append(min(known_times))
+    return min(times) if times else None
+
+
+def _latest_eligible_issue_before(
+    run_id: str,
+    van_id: str,
+    date_str: str,
+    period_id: str | None,
+    weekday: str,
+    issues: list[dict[str, Any]],
+    periods: list[dict[str, Any]],
+    places_by_id: dict[str, dict[str, Any]],
+    guardians_by_id: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    deleted_children: set[str],
+    aliases: dict[str, str] | None,
+    before_dt: datetime,
+) -> dict[str, Any] | None:
+    """Return latest given-or-known issue for run_id strictly before before_dt."""
+    best: dict[str, Any] | None = None
+    best_ts: datetime | None = None
+    for iss in issues:
+        if iss.get("withdrawn_at") is not None or _issue_run_meta(iss, run_id) is None:
+            continue
+        if iss["date"] > date_str:
+            continue
+        if iss["date"] < date_str:
+            if weekday_of(iss["date"]) != weekday:
+                continue
+            p = period_for_date(periods, iss["date"])
+            if p is None or p["period"] != period_id:
+                continue
+            if "usual_runs" in iss and iss["usual_runs"].get(run_id) is None:
+                continue
+        t_dt = _issue_first_told_at(iss, van_id)
+        if t_dt is None or t_dt >= before_dt:
+            continue
+        if best_ts is None or t_dt >= best_ts:
+            best_ts = t_dt
+            known_k = _issue_known_for_van(iss, van_id)
+            if iss["date"] < date_str and "usual_runs" in iss:
+                best = _build_has_from_usual_snapshot(
+                    iss, iss["usual_runs"][run_id], known_k, places_by_id, guardians_by_id, link_map, deleted_children, aliases
+                )
+            else:
+                best = _build_has_from_issue(
+                    iss, run_id, van_id, known_k, places_by_id, guardians_by_id, link_map, deleted_children, aliases
+                )
+    return best
+
+
+def compute_run_has_and_told(
+    run_id: str,
+    van_id: str,
+    date_str: str,
+    period_id: str | None,
+    weekday: str,
+    issues: list[dict[str, Any]],
+    periods: list[dict[str, Any]],
+    places_by_id: dict[str, dict[str, Any]],
+    guardians_by_id: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    deleted_children: set[str],
+    *,
+    aliases: dict[str, str] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, datetime | None]:
+    """Compute (run_has, run_told, last_known_has, last_known_at) for a run on date_str.
+
+    Per design 4.4:
+    - 'has' is the last non-withdrawn issue for this run today that is given or known;
+      if there is none today, it is the usual list as he knows it (captured when a list
+      of this run was last told on this weekday in this period, without its exceptions).
+    - 'told' is the latest non-withdrawn issue for this run today (even if only handed_over).
+    - 'last' goes by time of the press, not arrival at the server.
+    """
+    active_issues = [iss for iss in issues if iss.get("withdrawn_at") is None]
+    today_issues = [
+        iss for iss in active_issues if iss["date"] == date_str and _issue_run_meta(iss, run_id) is not None
+    ]
+    today_issues.sort(key=_issue_sort_key)
+
+    told: dict[str, Any] | None = None
+    if today_issues:
+        latest = today_issues[-1]
+        known_k = _issue_known_for_van(latest, van_id)
+        if known_k is not None:
+            told = {"issue": latest["issue"], "state": "known", "time": known_k["at"]}
+        elif latest["given_at"] is not None:
+            told = {"issue": latest["issue"], "state": "given", "time": latest["given_at"]}
+        elif latest["handed_at"] is not None:
+            told = {"issue": latest["issue"], "state": "handed_over", "time": latest["handed_at"]}
+
+    today_eligible = []
+    for iss in today_issues:
+        known_k = _issue_known_for_van(iss, van_id)
+        if iss["given_at"] is not None or known_k is not None:
+            today_eligible.append((iss, known_k))
+
+    has: dict[str, Any] | None = None
+    if today_eligible:
+        best_iss, best_k = today_eligible[-1]
+        has = _build_has_from_issue(
+            best_iss, run_id, van_id, best_k, places_by_id, guardians_by_id, link_map, deleted_children, aliases
+        )
+    elif period_id is not None:
+        earlier_by_date: dict[str, list[tuple[dict[str, Any], dict[str, Any] | None]]] = {}
+        for iss in active_issues:
+            if iss["date"] >= date_str:
+                continue
+            if weekday_of(iss["date"]) != weekday:
+                continue
+            p = period_for_date(periods, iss["date"])
+            if p is None or p["period"] != period_id:
+                continue
+            if _issue_run_meta(iss, run_id) is None:
+                continue
+            if "usual_runs" in iss and iss["usual_runs"].get(run_id) is None:
+                continue
+            known_k = _issue_known_for_van(iss, van_id)
+            if iss["given_at"] is not None or known_k is not None:
+                earlier_by_date.setdefault(iss["date"], []).append((iss, known_k))
+        if earlier_by_date:
+            latest_date = max(earlier_by_date.keys())
+            candidates = sorted(earlier_by_date[latest_date], key=lambda pair: _issue_sort_key(pair[0]))
+            best_iss, best_k = candidates[-1]
+            if "usual_runs" in best_iss:
+                has = _build_has_from_usual_snapshot(
+                    best_iss, best_iss["usual_runs"][run_id], best_k, places_by_id, guardians_by_id, link_map, deleted_children, aliases
+                )
+            else:
+                has = _build_has_from_issue(
+                    best_iss, run_id, van_id, best_k, places_by_id, guardians_by_id, link_map, deleted_children, aliases
+                )
+
+    last_known_has: dict[str, Any] | None = None
+    last_known_at: datetime | None = None
+    today_known = [
+        (iss, _issue_known_for_van(iss, van_id))
+        for iss in today_issues
+        if _issue_known_for_van(iss, van_id) is not None
+    ]
+    if today_known:
+        today_known.sort(key=lambda pair: parse_ts(pair[1]["at"]))
+        best_iss, best_k = today_known[-1]
+        assert best_k is not None
+        last_known_has = _build_has_from_issue(
+            best_iss, run_id, van_id, best_k, places_by_id, guardians_by_id, link_map, deleted_children, aliases
+        )
+        last_known_at = parse_ts(best_k["at"])
+    elif has is not None and has["from_date"] < date_str:
+        last_known_has = has
+        last_known_at = parse_ts(has["time"])
+
+    return has, told, last_known_has, last_known_at
+
+
+def _child_is_enrolled_on(
+    child_id: str,
+    date_str: str,
+    enrolments: list[dict[str, Any]],
+    enrolments_by_child: dict[str, list[dict[str, Any]]] | None = None,
+) -> tuple[bool, set[str], bool]:
+    """Return (is_enrolled, known_weekdays, has_unknown_weekdays_term) for child on date_str."""
+    enrolled = False
+    known_wds: set[str] = set()
+    unknown_wd = False
+    pool = enrolments_by_child.get(child_id, ()) if enrolments_by_child is not None else enrolments
+    for en in pool:
+        if en["child"] != child_id:
+            continue
+        if not in_date_range(date_str, en["joined"], en["left"]):
+            continue
+        for term in en["terms"]:
+            if in_date_range(date_str, term["from"], term["to"]):
+                enrolled = True
+                if term["weekdays"] is None:
+                    unknown_wd = True
+                else:
+                    known_wds.update(term["weekdays"])
+    return enrolled, known_wds, unknown_wd
+
+
+def _active_usual_ride(
+    usual_rides: list[dict[str, Any]],
+    period_id: str | None,
+    weekday: str,
+    way: str,
+    child_id: str,
+    date_str: str,
+    ride_index: dict[tuple[str, str, str, str], list[dict[str, Any]]] | None = None,
+) -> dict[str, Any] | None:
+    if period_id is None:
+        return None
+    if ride_index is not None:
+        pool = ride_index.get((period_id, weekday, way, child_id), ())
+    else:
+        pool = [
+            r
+            for r in usual_rides
+            if r["period"] == period_id
+            and r["weekday"] == weekday
+            and r["way"] == way
+            and r["child"] == child_id
+        ]
+    best: dict[str, Any] | None = None
+    for r in pool:
+        if in_date_range(date_str, r["from"], r["to"]):
+            if best is None or r["from"] >= best["from"]:
+                best = r
+    return best
+
+
+def _build_ride_index(
+    usual_rides: list[dict[str, Any]],
+    aliases: dict[str, str] | None = None,
+) -> dict[tuple[str, str, str, str], list[dict[str, Any]]]:
+    idx: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    for r in usual_rides:
+        cid = resolve_alias(r["child"], aliases)
+        key = (r["period"], r["weekday"], r["way"], cid)
+        idx.setdefault(key, []).append(r)
+    return idx
+
+
+def _day_runs_for_date(
+    period_id: str | None,
+    weekday: str,
+    usual_runs: list[dict[str, Any]],
+    run_day_overrides: list[dict[str, Any]],
+    date_str: str,
+    cutoff_ts: datetime | None,
+) -> dict[str, dict[str, Any]]:
+    """Build the map of run_id -> run definition for date_str with dated usual runs and overrides."""
+    runs: dict[str, dict[str, Any]] = {}
+    if period_id is not None:
+        best_from: dict[str, str] = {}
+        for ur in usual_runs:
+            if ur["period"] != period_id or ur["weekday"] != weekday:
+                continue
+            r_from = ur.get("from", "0001-01-01")
+            r_to = ur.get("to")
+            if not in_date_range(date_str, r_from, r_to):
+                continue
+            rid = ur["run"]
+            if rid not in best_from or r_from >= best_from[rid]:
+                best_from[rid] = r_from
+                runs[rid] = {
+                    "run": rid,
+                    "van": ur["van"],
+                    "way": ur["way"],
+                    "leaves": ur["leaves"],
+                    "ends": ur["ends"],
+                    "cancelled": False,
+                }
+    overrides = [ov for ov in run_day_overrides if ov["date"] == date_str and not ov.get("undone")]
+    if cutoff_ts is not None:
+        overrides = [ov for ov in overrides if ov["at"] <= cutoff_ts]
+    overrides.sort(key=lambda ov: (ov["at"], ov["seq"]))
+    for ov in overrides:
+        rid = ov["run"]
+        kind = ov["kind"]
+        runs[rid] = {
+            "run": rid,
+            "van": ov["van"],
+            "way": ov["way"],
+            "leaves": ov["leaves"],
+            "ends": ov["ends"],
+            "cancelled": kind == "cancelled",
+        }
+    return runs
+
+
+def _resolve_child_day_state(
+    child_id: str,
+    date_str: str,
+    period_id: str | None,
+    weekday: str,
+    now_dt: datetime,
+    cutoff_ts: datetime | None,
+    usual_rides: list[dict[str, Any]],
+    day_changes: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    enrolments: list[dict[str, Any]],
+    places_by_id: dict[str, dict[str, Any]],
+    guardians_by_id: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    runs_map: dict[str, dict[str, Any]],
+    fresh_rides: dict[tuple[str, str, str, str], datetime],
+    reference_today: str | None = None,
+    is_provisional: bool = False,
+    ride_index: dict[tuple[str, str, str, str], list[dict[str, Any]]] | None = None,
+    enrolments_by_child: dict[str, list[dict[str, Any]]] | None = None,
+    changes_by_child: dict[str, list[dict[str, Any]]] | None = None,
+    arrivals_by_child: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any] | None:
+    """Compute one child's resolved day state (or None if not part of this day)."""
+    enrolled, known_wds, _ = _child_is_enrolled_on(child_id, date_str, enrolments, enrolments_by_child)
+    has_any_enrolment = (
+        bool(enrolments_by_child.get(child_id))
+        if enrolments_by_child is not None
+        else any(en["child"] == child_id for en in enrolments)
+    )
+    usual_in = _active_usual_ride(usual_rides, period_id, weekday, "in", child_id, date_str, ride_index)
+    usual_home = _active_usual_ride(usual_rides, period_id, weekday, "home", child_id, date_str, ride_index)
+
+    raw_changes = (
+        changes_by_child.get(child_id, [])
+        if changes_by_child is not None
+        else [ch for ch in day_changes if ch["date"] == date_str and ch["child"] == child_id]
+    )
+    c_changes = [ch for ch in raw_changes if cutoff_ts is None or ch["at"] <= cutoff_ts]
+    c_changes.sort(key=lambda ch: (ch["at"], ch["seq"]))
+
+    raw_arrivals = (
+        arrivals_by_child.get(child_id, [])
+        if arrivals_by_child is not None
+        else [ar for ar in arrivals if ar["date"] == date_str and ar["child"] == child_id]
+    )
+    c_arrivals = [ar for ar in raw_arrivals if cutoff_ts is None or ar["at"] <= cutoff_ts]
+    c_arrivals.sort(key=lambda ar: (ar["at"], ar["seq"]))
+    undone_arrival_ids = {ar["arrival_press"] for ar in c_arrivals if ar["kind"] == "came_undo"}
+    active_came = [ar for ar in c_arrivals if ar["kind"] == "came" and ar["press"] not in undone_arrival_ids]
+    latest_came = active_came[-1] if active_came else None
+
+    has_ride_on_day = (usual_in is not None) or (usual_home is not None)
+    has_wd_enrolment = weekday in known_wds
+    has_day_activity = bool(c_changes) or (latest_came is not None)
+
+    if not (enrolled or has_day_activity or is_provisional or not has_any_enrolment):
+        return None
+
+    def _init_way(ur: dict[str, Any] | None) -> dict[str, Any]:
+        if ur is None:
+            return {
+                "mode": "none",
+                "run": None,
+                "stop": None,
+                "receive": {"kind": "not_known", "source": "none"},
+                "source": "none",
+                "fresh": False,
+                "changed_at": None,
+                "at": None,
+            }
+        fresh = period_id is not None and (period_id, weekday, ur["way"], child_id) in fresh_rides
+        return {
+            "mode": ur["mode"],
+            "run": ur["run"],
+            "stop": ur["stop"],
+            "receive": _expand_receiver(child_id, ur["receive"], guardians_by_id, link_map),
+            "source": ur["source"],
+            "fresh": fresh,
+            "changed_at": None,
+            "at": ur.get("at"),
+        }
+
+    way_in = _init_way(usual_in)
+    way_home = _init_way(usual_home)
+
+    pressed_absent = False
+    absent_at: datetime | None = None
+    today_only: set[str] = set()
+
+    for ch in c_changes:
+        aspect = ch["aspect"]
+        if aspect == "presence":
+            if ch["value"] == "absent":
+                pressed_absent = True
+                absent_at = ch["at"]
+            else:
+                pressed_absent = False
+                absent_at = None
+            today_only.add("presence")
+        elif aspect in ("way_in", "way_home"):
+            target = way_in if aspect == "way_in" else way_home
+            val = ch["value"]
+            target["mode"] = val["mode"]
+            target["run"] = val.get("run")
+            if "stop" in val:
+                target["stop"] = val["stop"]
+            if "receive" in val:
+                target["receive"] = _expand_receiver(
+                    child_id, val["receive"], guardians_by_id, link_map, source="today_correction"
+                )
+            if "at" in val:
+                target["at"] = val["at"]
+            target["source"] = "today_correction"
+            target["fresh"] = False
+            target["changed_at"] = ch["at"]
+            today_only.add(aspect)
+        elif aspect == "receiver":
+            target = way_home if ch.get("way", "home") == "home" else way_in
+            target["receive"] = _expand_receiver(
+                child_id, ch["value"], guardians_by_id, link_map, source="today_correction"
+            )
+            target["changed_at"] = ch["at"]
+            today_only.add("receiver")
+        elif aspect == "stop":
+            target = way_home if ch.get("way", "home") == "home" else way_in
+            target["stop"] = ch["value"]
+            target["changed_at"] = ch["at"]
+            today_only.add("stop")
+
+    here_but_absent = False
+    if pressed_absent and latest_came is not None:
+        here_but_absent = True
+        presence = "came"
+        effective_absent = False
+        effective_in_absent = True
+        if way_in["changed_at"] is not None and absent_at is not None and way_in["changed_at"] > absent_at:
+            effective_in_absent = False
+    elif pressed_absent:
+        presence = "absent"
+        effective_absent = True
+        effective_in_absent = True
+    elif latest_came is not None:
+        presence = "came"
+        effective_absent = False
+        effective_in_absent = False
+    else:
+        effective_absent = False
+        effective_in_absent = False
+        in_run_info = runs_map.get(way_in["run"]) if way_in["mode"] == "run" and way_in["run"] else None
+        today_ref = reference_today if reference_today is not None else to_kst_date(now_dt)
+        if in_run_info is not None and not in_run_info["cancelled"]:
+            in_phase = compute_run_phase(
+                date_str, in_run_info["leaves"], in_run_info["ends"], now_dt, way="in"
+            )
+            if in_phase == "gone":
+                presence = "on_the_way"
+            elif in_phase == "over":
+                presence = "not_known_yet"
+            else:
+                presence = "expected"
+        elif date_str < today_ref and (has_ride_on_day or has_wd_enrolment):
+            presence = "not_known_yet"
+        else:
+            presence = "expected"
+
+    in_cancelled = (
+        way_in["mode"] == "run"
+        and way_in["run"] is not None
+        and way_in["run"] in runs_map
+        and runs_map[way_in["run"]]["cancelled"]
+    )
+    home_cancelled = (
+        way_home["mode"] == "run"
+        and way_home["run"] is not None
+        and way_home["run"] in runs_map
+        and runs_map[way_home["run"]]["cancelled"]
+    )
+
+    display_in = {"mode": "none", "run": None} if in_cancelled else {"mode": way_in["mode"], "run": way_in["run"]}
+    display_home = {"mode": "none", "run": None} if home_cancelled else {"mode": way_home["mode"], "run": way_home["run"]}
+
+    active_in_run = None if (effective_in_absent or in_cancelled or display_in["mode"] != "run") else display_in["run"]
+    active_home_run = None if (effective_absent or home_cancelled or display_home["mode"] != "run") else display_home["run"]
+
+    stop_id = way_home["stop"]
+    stop_obj = (
+        {"id": stop_id, "label": places_by_id[stop_id]["label"]}
+        if stop_id is not None and stop_id in places_by_id
+        else None
+    )
+
+    return {
+        "child": child_id,
+        "presence": presence,
+        "came_at": format_ts(latest_came["at"]) if latest_came is not None else None,
+        "came_press": latest_came["press"] if latest_came is not None else None,
+        "in": display_in,
+        "home": display_home,
+        "way_in": way_in,
+        "way_home": way_home,
+        "active_in_run": active_in_run,
+        "active_home_run": active_home_run,
+        "stop": stop_obj,
+        "receive": way_home["receive"],
+        "today_only": sorted(today_only),
+        "fresh": bool(way_in["fresh"] or way_home["fresh"]),
+        "here_but_absent": here_but_absent,
+        "effective_absent": effective_absent,
+        "expected_today": has_ride_on_day or has_wd_enrolment or has_day_activity,
+    }
+
+
+def compute_usual_run_view(
+    *,
+    run_id: str,
+    date_str: str,
+    academy: dict[str, Any],
+    usual_runs: list[dict[str, Any]],
+    usual_rides: list[dict[str, Any]],
+    deleted_children: set[str],
+    aliases: dict[str, str] | None = None,
+    mask_not_called: bool = True,
+) -> dict[str, Any] | None:
+    """Compute the usual list of run_id on date_str without exceptions or overrides."""
+    period = period_for_date(academy["periods"], date_str)
+    period_id = period["period"] if period is not None else None
+    if period_id is None:
+        return None
+    weekday = weekday_of(date_str)
+    runs_map = _day_runs_for_date(period_id, weekday, usual_runs, [], date_str, None)
+    rinfo = runs_map.get(run_id)
+    if rinfo is None:
+        return None
+    way = rinfo["way"]
+    guardians_by_id = {g["person"]: g for g in academy["guardians"]}
+    places_by_id = {p["place"]: p for p in academy["places"]}
+    link_map = _guardian_link_map(academy["child_guardians"], aliases)
+    ride_index = _build_ride_index(usual_rides, aliases)
+    entries: list[dict[str, Any]] = []
+    for c in sorted(academy["children"], key=lambda x: x["child"]):
+        cid = c["child"]
+        if cid in deleted_children or (aliases and cid in aliases):
+            continue
+        ur = _active_usual_ride(usual_rides, period_id, weekday, way, cid, date_str, ride_index)
+        if ur is None or ur["mode"] != "run" or ur["run"] != run_id:
+            continue
+        stop_id = ur["stop"]
+        stop_obj = (
+            {"id": stop_id, "label": places_by_id[stop_id]["label"]}
+            if stop_id is not None and stop_id in places_by_id
+            else None
+        )
+        rec = _expand_receiver(cid, ur["receive"], guardians_by_id, link_map)
+        if mask_not_called and way == "home":
+            rec = _mask_not_called_receiver(cid, rec, link_map)
+        item: dict[str, Any] = {
+            "child": cid,
+            "stop": stop_obj,
+            "receive": rec,
+            "source": ur["source"],
+            "fresh": False,
+        }
+        if ur.get("at") is not None:
+            item["at"] = ur["at"]
+        entries.append(item)
+    return {
+        "run": run_id,
+        "van": rinfo["van"],
+        "leaves": rinfo["leaves"],
+        "entries": entries,
+    }
+
+
+def _compute_run_entries_from_states(
+    run_info: dict[str, Any],
+    child_states: dict[str, dict[str, Any]],
+    link_map: dict[tuple[str, str], dict[str, Any]],
+    places_by_id: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Pure function: list(run, day) from resolved child states (masks not-called receivers on way home)."""
+    if run_info["cancelled"]:
+        return []
+    rid = run_info["run"]
+    way = run_info["way"]
+    entries: list[dict[str, Any]] = []
+    for cid in sorted(child_states.keys()):
+        st = child_states[cid]
+        if way == "in" and st["active_in_run"] == rid:
+            w = st["way_in"]
+        elif way == "home" and st["active_home_run"] == rid:
+            w = st["way_home"]
+        else:
+            continue
+        stop_id = w["stop"]
+        stop_obj = (
+            {"id": stop_id, "label": places_by_id[stop_id]["label"]}
+            if stop_id is not None and stop_id in places_by_id
+            else None
+        )
+        receive = _mask_not_called_receiver(cid, w["receive"], link_map) if way == "home" else w["receive"]
+        entry: dict[str, Any] = {
+            "child": cid,
+            "stop": stop_obj,
+            "receive": receive,
+            "source": w["source"],
+            "fresh": w["fresh"],
+        }
+        if w.get("at") is not None:
+            entry["at"] = w["at"]
+        entries.append(entry)
+    return entries
+
+
+def _build_ready_run(
+    run_info: dict[str, Any],
+    van_number: str,
+    ready_at_dt: datetime,
+    phase: str,
+    snapshot_entries: list[dict[str, Any]],
+    current_entries: list[dict[str, Any]],
+    children_by_id: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    snap_ids = [e["child"] for e in snapshot_entries]
+    curr_ids = [e["child"] for e in current_entries]
+    snap_set = set(snap_ids)
+    curr_set = set(curr_ids)
+
+    changed_since: list[dict[str, Any]] = []
+    for cid in snap_ids:
+        if cid not in curr_set and cid in children_by_id:
+            c = children_by_id[cid]
+            changed_since.append({"child": cid, "label": c["label"], "tell": c["tell"], "change": "out"})
+    for cid in curr_ids:
+        if cid not in snap_set and cid in children_by_id:
+            c = children_by_id[cid]
+            changed_since.append({"child": cid, "label": c["label"], "tell": c["tell"], "change": "in"})
+
+    return {
+        "run": run_info["run"],
+        "van": run_info["van"],
+        "number": van_number,
+        "leaves": run_info["leaves"],
+        "phase": phase,
+        "ready_at": format_ts(ready_at_dt),
+        "children": [
+            {
+                "child": e["child"],
+                "label": children_by_id[e["child"]]["label"],
+                "tell": children_by_id[e["child"]]["tell"],
+            }
+            for e in snapshot_entries
+            if e["child"] in children_by_id
+        ],
+        "changed_since": changed_since,
+    }
+
+
+def compute_same_child_proposals(
+    children: list[dict[str, Any]],
+    guardians_by_id: dict[str, dict[str, Any]],
+    child_guardians: list[dict[str, Any]],
+    deleted_children: set[str],
+    now_dt: datetime,
+    *,
+    aliases: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Propose same_child/1 when name AND guardian phone both agree with exactly one child."""
+    phones_by_child: dict[str, set[str]] = {}
+    for cg in child_guardians:
+        cid = resolve_alias(cg["child"], aliases)
+        g = guardians_by_id.get(cg["person"])
+        if g is not None and g["phone"]:
+            phones_by_child.setdefault(cid, set()).add(g["phone"])
+
+    active = [
+        c
+        for c in children
+        if c["child"] not in deleted_children and (not aliases or c["child"] not in aliases)
+    ]
+    proposals: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for c1 in active:
+        if not c1["provisional"]:
+            continue
+        p1 = phones_by_child.get(c1["child"], set())
+        if not p1:
+            continue
+        matches = [
+            c2
+            for c2 in active
+            if c2["child"] != c1["child"]
+            and c2["label"] == c1["label"]
+            and (p1 & phones_by_child.get(c2["child"], set()))
+        ]
+        if len(matches) == 1:
+            other = matches[0]
+            pair = tuple(sorted((c1["child"], other["child"])))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            proposals.append(
+                {
+                    "proposal": f"prop_sc_{pair[0]}_{pair[1]}",
+                    "kind": "same_child",
+                    "child": c1["child"],
+                    "other_child": other["child"],
+                    "created_at": format_ts(now_dt),
+                    "outcome": None,
+                }
+            )
+    return proposals
+
+
+def compute_day(
+    *,
+    date_str: str,
+    now_dt: datetime,
+    gen: int,
+    version: int,
+    academy: dict[str, Any],
+    day_changes: list[dict[str, Any]],
+    run_day_overrides: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    issues: list[dict[str, Any]],
+    choices: list[dict[str, Any]],
+    weekday_states: dict[tuple[str, str], dict[str, str]],
+    usual_rides: list[dict[str, Any]],
+    usual_runs: list[dict[str, Any]],
+    enrolments: list[dict[str, Any]],
+    deleted_children: set[str],
+    fresh_rides: dict[tuple[str, str, str, str], datetime],
+    late_minutes: int = 20,
+    ready_minutes: int = 10,
+    reference_today: str | None = None,
+    arrivals_used: bool = False,
+    aliases: dict[str, str] | None = None,
+    day_presses: list[dict[str, Any]] | None = None,
+    snapshot_at_fn: Any = None,
+    cutoff_ts: datetime | None = None,
+) -> dict[str, Any]:
+    """Compute the full day_answer purely from facts and plan rows."""
+    weekday = weekday_of(date_str)
+    periods = academy["periods"]
+    period = period_for_date(periods, date_str)
+    period_id = period["period"] if period is not None else None
+
+    closed = None
+    for cd in academy["closed_days"]:
+        if cd["date"] == date_str:
+            closed = dict(cd)
+            break
+
+    plan = {"in": "draft", "home": "draft"}
+    if period_id is not None and (period_id, weekday) in weekday_states:
+        ws = weekday_states[(period_id, weekday)]
+        plan = {"in": ws["in"], "home": ws["home"]}
+
+    # Filter day's issues (strip internal fields like _seq, withdrawn_at, _press)
+    day_issues: list[dict[str, Any]] = []
+    for iss in issues:
+        if iss["date"] != date_str or iss.get("withdrawn_at") is not None:
+            continue
+        day_issues.append(
+            {
+                "issue": iss["issue"],
+                "runs": iss["runs"],
+                "date": iss["date"],
+                "entries": iss["entries"],
+                "text": iss["text"],
+                "handed_at": iss["handed_at"],
+                "given_at": iss["given_at"],
+                "known": [
+                    {"van": k["van"], "at": k["at"], "how": k["how"]}
+                    for k in iss["known"]
+                ],
+                "by": iss["by"],
+                "out": iss["out"],
+                "in": iss["in"],
+            }
+        )
+
+    open_choices_raw = [c for c in choices if c["date"] == date_str and not c["settled"]]
+    children_by_id = {
+        c["child"]: c
+        for c in academy["children"]
+        if c["child"] not in deleted_children and (not aliases or c["child"] not in aliases)
+    }
+    guardians_by_id = {g["person"]: g for g in academy["guardians"]}
+    places_by_id = {p["place"]: p for p in academy["places"]}
+    vehicles_by_id = {v["van"]: v for v in academy["vehicles"]}
+    link_map = _guardian_link_map(academy["child_guardians"], aliases)
+
+    eff_cutoff = cutoff_ts
+    ride_index = _build_ride_index(usual_rides, aliases)
+    enrolments_by_child: dict[str, list[dict[str, Any]]] = {}
+    for en in enrolments:
+        cid = resolve_alias(en["child"], aliases)
+        enrolments_by_child.setdefault(cid, []).append(
+            dict(en, child=cid) if cid != en["child"] else en
+        )
+    changes_by_child: dict[str, list[dict[str, Any]]] = {}
+    today_changes: list[dict[str, Any]] = []
+    for ch in day_changes:
+        if ch["date"] == date_str and (eff_cutoff is None or ch["at"] <= eff_cutoff):
+            cid = resolve_alias(ch["child"], aliases)
+            item = dict(ch, child=cid) if cid != ch["child"] else ch
+            today_changes.append(item)
+            changes_by_child.setdefault(cid, []).append(item)
+    arrivals_by_child: dict[str, list[dict[str, Any]]] = {}
+    today_arrivals: list[dict[str, Any]] = []
+    for ar in arrivals:
+        if ar["date"] == date_str and (eff_cutoff is None or ar["at"] <= eff_cutoff):
+            cid = resolve_alias(ar["child"], aliases)
+            item = dict(ar, child=cid) if cid != ar["child"] else ar
+            today_arrivals.append(item)
+            arrivals_by_child.setdefault(cid, []).append(item)
+
+    runs_map = _day_runs_for_date(
+        period_id, weekday, usual_runs, run_day_overrides, date_str, eff_cutoff
+    )
+
+    # Confirmed closed day: nobody is expected, no list stands, nothing asks (DESIGN 3.1).
+    if closed is not None and closed["state"] == "closed":
+        wanted_cids = {
+            resolve_alias(c["child"], aliases)
+            for c in open_choices_raw
+            if c.get("child") is not None
+        }
+        closed_states = resolve_child_day_states(
+            date_str=date_str,
+            period_id=period_id,
+            weekday=weekday,
+            now_dt=now_dt,
+            cutoff_ts=eff_cutoff,
+            children=[children_by_id[k] for k in sorted(children_by_id.keys())],
+            deleted_children=deleted_children,
+            usual_runs=usual_runs,
+            run_day_overrides=run_day_overrides,
+            usual_rides=usual_rides,
+            day_changes=today_changes,
+            arrivals=today_arrivals,
+            enrolments=enrolments,
+            places_by_id=places_by_id,
+            guardians_by_id=guardians_by_id,
+            link_map=link_map,
+            fresh_rides=fresh_rides,
+            reference_today=reference_today,
+            aliases=aliases,
+            ride_index=ride_index,
+            enrolments_by_child=enrolments_by_child,
+            changes_by_child=changes_by_child,
+            arrivals_by_child=arrivals_by_child,
+            runs_map=runs_map,
+            only_children=wanted_cids,
+        )
+        day_choices = [
+            _format_day_choice(
+                c,
+                child_states=closed_states,
+                usual_rides=usual_rides,
+                period_id=period_id,
+                date_str=date_str,
+                day_changes=today_changes,
+                arrivals=today_arrivals,
+                aliases=aliases,
+                ride_index=ride_index,
+                children_by_id=children_by_id,
+            )
+            for c in open_choices_raw
+        ]
+        return {
+            "contract": CONTRACT_VERSION,
+            "date": date_str,
+            "weekday": weekday,
+            "period": period_id,
+            "closed": closed,
+            "plan": plan,
+            "gen": gen,
+            "version": version,
+            "runs": [],
+            "children": [],
+            "attention": [],
+            "issues": day_issues,
+            "proposals": [],
+            "choices": day_choices,
+            "unknown_self_count": 0,
+            "ready_now": [],
+            "presses": list(day_presses) if day_presses is not None else [],
+        }
+
+    today_overrides = [ov for ov in run_day_overrides if ov["date"] == date_str and (eff_cutoff is None or ov["at"] <= eff_cutoff)]
+
+    child_states = resolve_child_day_states(
+        date_str=date_str,
+        period_id=period_id,
+        weekday=weekday,
+        now_dt=now_dt,
+        cutoff_ts=eff_cutoff,
+        children=[children_by_id[k] for k in sorted(children_by_id.keys())],
+        deleted_children=deleted_children,
+        usual_runs=usual_runs,
+        run_day_overrides=run_day_overrides,
+        usual_rides=usual_rides,
+        day_changes=today_changes,
+        arrivals=today_arrivals,
+        enrolments=enrolments,
+        places_by_id=places_by_id,
+        guardians_by_id=guardians_by_id,
+        link_map=link_map,
+        fresh_rides=fresh_rides,
+        reference_today=reference_today,
+        aliases=aliases,
+        ride_index=ride_index,
+        enrolments_by_child=enrolments_by_child,
+        changes_by_child=changes_by_child,
+        arrivals_by_child=arrivals_by_child,
+        runs_map=runs_map,
+    )
+
+    day_choices = [
+        _format_day_choice(
+            c,
+            child_states=child_states,
+            usual_rides=usual_rides,
+            period_id=period_id,
+            date_str=date_str,
+            day_changes=today_changes,
+            arrivals=today_arrivals,
+            aliases=aliases,
+            ride_index=ride_index,
+            children_by_id=children_by_id,
+        )
+        for c in open_choices_raw
+    ]
+
+    day_arrivals_used = arrivals_used or bool(today_arrivals)
+
+    # Cache historical run views computed via snapshot_at_fn (keyed by cutoff datetime)
+    snap_cache: dict[datetime, dict[str, dict[str, Any]]] = {}
+
+    def _run_views_at(target_dt: datetime) -> dict[str, dict[str, Any]]:
+        cached = snap_cache.get(target_dt)
+        if cached is not None:
+            return cached
+        if snapshot_at_fn is not None:
+            views = snapshot_at_fn(date_str, target_dt)
+        else:
+            s_runs_map = _day_runs_for_date(
+                period_id, weekday, usual_runs, today_overrides, date_str, target_dt
+            )
+            s_states: dict[str, dict[str, Any]] = {}
+            for cid in sorted(children_by_id.keys()):
+                sst = _resolve_child_day_state(
+                    cid,
+                    date_str,
+                    period_id,
+                    weekday,
+                    target_dt,
+                    target_dt,
+                    usual_rides,
+                    today_changes,
+                    today_arrivals,
+                    enrolments,
+                    places_by_id,
+                    guardians_by_id,
+                    link_map,
+                    s_runs_map,
+                    fresh_rides,
+                    reference_today=reference_today,
+                    is_provisional=bool(children_by_id[cid]["provisional"]),
+                    ride_index=ride_index,
+                    enrolments_by_child=enrolments_by_child,
+                    changes_by_child=changes_by_child,
+                    arrivals_by_child=arrivals_by_child,
+                )
+                if sst is not None:
+                    s_states[cid] = sst
+            views = {}
+            for srid, srinfo in s_runs_map.items():
+                views[srid] = {
+                    "run": srid,
+                    "van": srinfo["van"],
+                    "way": srinfo["way"],
+                    "leaves": srinfo["leaves"],
+                    "ends": srinfo["ends"],
+                    "cancelled": srinfo["cancelled"],
+                    "entries": _compute_run_entries_from_states(
+                        srinfo, s_states, link_map, places_by_id
+                    ),
+                }
+        snap_cache[target_dt] = views
+        return views
+
+    def _run_view_at(rid: str, target_dt: datetime, fallback_way: str) -> dict[str, Any]:
+        views = _run_views_at(target_dt)
+        return views.get(
+            rid,
+            {
+                "run": rid,
+                "van": "",
+                "way": fallback_way,
+                "leaves": "00:00",
+                "ends": None,
+                "cancelled": False,
+                "entries": [],
+            },
+        )
+
+    # Compute runs
+    run_objs: list[dict[str, Any]] = []
+    ready_now: list[dict[str, Any]] = []
+    child_home_run_phases: dict[str, str] = {}
+    van_gone_pairs: list[tuple[str, str]] = []
+
+    for rid in sorted(runs_map.keys(), key=lambda r: (runs_map[r]["leaves"], r)):
+        rinfo = runs_map[rid]
+        way = rinfo["way"]
+        van_id = rinfo["van"]
+        van_obj = vehicles_by_id.get(van_id, {"van": van_id, "number": van_id, "seats": None})
+        phase = compute_run_phase(
+            date_str,
+            rinfo["leaves"],
+            rinfo["ends"],
+            now_dt,
+            way=way,
+            late_minutes=late_minutes,
+            ready_minutes=ready_minutes,
+        )
+        entries = _compute_run_entries_from_states(rinfo, child_states, link_map, places_by_id)
+        if way == "home":
+            for e in entries:
+                child_home_run_phases[e["child"]] = phase
+
+        has, told, last_known_has, last_known_at = compute_run_has_and_told(
+            rid,
+            van_id,
+            date_str,
+            period_id,
+            weekday,
+            issues,
+            periods,
+            places_by_id,
+            guardians_by_id,
+            link_map,
+            deleted_children,
+            aliases=aliases,
+        )
+        has_time_dt = parse_ts(has["time"]) if has is not None else None
+        for e in entries:
+            if e["fresh"] and period_id is not None:
+                conf_dt = fresh_rides.get((period_id, weekday, way, e["child"]))
+                if conf_dt is not None and has_time_dt is not None and has_time_dt >= conf_dt:
+                    e["fresh"] = False
+
+        def _differs_from(target: dict[str, Any] | None) -> bool:
+            return entries_differ(
+                entries,
+                rinfo["leaves"],
+                target,
+                computed_van=van_id,
+                cancelled=rinfo["cancelled"],
+                date_str=date_str,
+            )
+
+        differs = _differs_from(has)
+        leave_dt = at_kst_minute(date_str, rinfo["leaves"])
+        late_window_start = leave_dt - timedelta(minutes=late_minutes)
+
+        computed_at_cutoff = _run_views_at(late_window_start).get(rid)
+        given_before_cutoff = _latest_eligible_issue_before(
+            rid, van_id, date_str, period_id, weekday, issues, periods,
+            places_by_id, guardians_by_id, link_map, deleted_children, aliases,
+            late_window_start,
+        )
+        told_since = [
+            (ft, _build_has_from_issue(
+                iss, rid, van_id, _issue_known_for_van(iss, van_id),
+                places_by_id, guardians_by_id, link_map, deleted_children, aliases,
+            ))
+            for iss in issues
+            if iss["date"] == date_str
+            and iss.get("withdrawn_at") is None
+            and _issue_run_meta(iss, rid) is not None
+            and (ft := _issue_first_told_at(iss, van_id)) is not None
+            and ft >= late_window_start
+        ]
+        other_told_at = [ft for ft, text in told_since if _differs_from(text)]
+        late = _differs_from(computed_at_cutoff) or bool(other_told_at)
+        # What he was known to know holds only until he is told something else.
+        settled = (
+            last_known_has is not None
+            and not _differs_from(last_known_has)
+            and not any(ft > last_known_at for ft in other_told_at)
+        ) or (
+            given_before_cutoff is not None and not _differs_from(given_before_cutoff) and not told_since
+        )
+
+        copy_state = "none"
+        if told is not None and told["state"] == "handed_over":
+            told_iss = next(
+                (iss for iss in issues if iss["issue"] == told["issue"] and iss.get("withdrawn_at") is None),
+                None,
+            )
+            if told_iss is not None:
+                handed_view = _build_has_from_issue(
+                    told_iss, rid, van_id, None, places_by_id, guardians_by_id, link_map, deleted_children, aliases
+                )
+                copy_state = "stale" if _differs_from(handed_view) else "fits"
+
+        # Ready snapshot (homeward only, at leaves - ready_minutes)
+        ready_snapshot = None
+        ready_at_dt = leave_dt - timedelta(minutes=ready_minutes)
+        if way == "home" and not rinfo["cancelled"] and now_dt >= ready_at_dt:
+            snap_entries = _run_view_at(rid, ready_at_dt, way)["entries"]
+            ready_snapshot = _build_ready_run(
+                rinfo,
+                van_obj["number"],
+                ready_at_dt,
+                phase,
+                snap_entries,
+                entries,
+                children_by_id,
+            )
+            if phase == "ready":
+                ready_now.append(ready_snapshot)
+
+        # Missed and van_gone compare against the moment the van actually left.
+        missed = False
+        run_van_gone_children: list[str] = []
+        if phase in ("gone", "over"):
+            leave_check_dt = leave_dt - timedelta(microseconds=1)
+            leave_view = _run_view_at(rid, leave_check_dt, way)
+            has_at_leave = _latest_eligible_issue_before(
+                rid,
+                leave_view["van"] or van_id,
+                date_str,
+                period_id,
+                weekday,
+                issues,
+                periods,
+                places_by_id,
+                guardians_by_id,
+                link_map,
+                deleted_children,
+                aliases,
+                leave_dt,
+            )
+            missed = entries_differ(
+                leave_view["entries"],
+                leave_view["leaves"],
+                has_at_leave,
+                computed_van=leave_view["van"] or van_id,
+                cancelled=leave_view["cancelled"],
+                date_str=date_str,
+            )
+            if not rinfo["cancelled"]:
+                at_leave_ids = {e["child"] for e in leave_view["entries"]}
+                way_aspect = "way_in" if way == "in" else "way_home"
+                for e in entries:
+                    cid = e["child"]
+                    if cid in at_leave_ids:
+                        continue
+                    put_on_times = [
+                        ch["at"]
+                        for ch in changes_by_child.get(cid, ())
+                        if ch["at"] >= leave_dt and ch["aspect"] in (way_aspect, "presence")
+                    ]
+                    if way == "home":
+                        put_on_times.extend(
+                            ar["at"]
+                            for ar in arrivals_by_child.get(cid, ())
+                            if ar["at"] >= leave_dt and ar["kind"] == "came"
+                        )
+                    since_dt = max(put_on_times) if put_on_times else leave_dt
+                    if not _child_van_gone_known_after(
+                        cid, rid, van_id, date_str, since_dt, issues, aliases
+                    ):
+                        run_van_gone_children.append(cid)
+                        van_gone_pairs.append((cid, rid))
+
+        usual_changed = False
+        if has is not None and has["from_date"] < date_str:
+            usual_view_now = compute_usual_run_view(
+                run_id=rid,
+                date_str=date_str,
+                academy=academy,
+                usual_runs=usual_runs,
+                usual_rides=usual_rides,
+                deleted_children=deleted_children,
+                aliases=aliases,
+                mask_not_called=True,
+            )
+            if usual_view_now is None:
+                usual_changed = len(has["entries"]) > 0
+            else:
+                usual_changed = entries_differ(
+                    usual_view_now["entries"],
+                    usual_view_now["leaves"],
+                    has,
+                    computed_van=usual_view_now["van"],
+                    cancelled=False,
+                    date_str=date_str,
+                )
+
+        needs = compute_run_needs(
+            has_differs=differs,
+            copy_state=copy_state,
+            late=late,
+            settled=settled,
+            phase=phase,
+            van_gone=bool(run_van_gone_children),
+            usual_changed=usual_changed,
+        )
+        if phase != "over":
+            if phase == "ready":
+                needs.append("ready_now")
+                if ready_snapshot is not None and ready_snapshot["changed_since"]:
+                    needs.append("changed_after_ready")
+            if way == "home":
+                if any(
+                    e["receive"]["kind"] == "not_known"
+                    and not _is_not_called_receiver(e["child"], child_states[e["child"]]["receive"], link_map)
+                    for e in entries
+                    if e["child"] in child_states
+                ):
+                    needs.append("receiver_unknown")
+                if any(
+                    _is_not_called_receiver(e["child"], child_states[e["child"]]["receive"], link_map)
+                    for e in entries
+                    if e["child"] in child_states
+                ):
+                    needs.append("receiver_not_called")
+
+        run_ver = 1 + sum(
+            1
+            for ov in today_overrides
+            if ov["run"] == rid
+        ) + sum(
+            1
+            for ch in today_changes
+            if ch["child"] in {e["child"] for e in entries}
+        ) + sum(
+            1 for iss in issues if iss["date"] == date_str and iss.get("withdrawn_at") is None and _issue_run_meta(iss, rid) is not None
+        )
+
+        run_proposal = None
+        if plan[way] == "draft":
+            run_proposal = {
+                "proposal": f"prop_hd_{rid}_{date_str}",
+                "kind": "home_draft",
+                "run": rid,
+                "date": date_str,
+                "created_at": format_ts(at_kst_minute(date_str, "08:00")),
+                "outcome": None,
+            }
+
+        run_objs.append(
+            {
+                "run": rid,
+                "van": van_id,
+                "way": way,
+                "leaves": rinfo["leaves"],
+                "ends": rinfo["ends"],
+                "cancelled": rinfo["cancelled"],
+                "missed": missed,
+                "state": plan[way],
+                "phase": phase,
+                "version": run_ver,
+                "entries": entries,
+                "needs": needs,
+                "proposal": run_proposal,
+                "told": told,
+                "has": has,
+                "ready_snapshot": ready_snapshot,
+            }
+        )
+
+    # Attention items (hard first, soft second)
+    hard_attention: list[dict[str, Any]] = []
+    soft_attention: list[dict[str, Any]] = []
+    child_att_codes: dict[str, list[str]] = {cid: [] for cid in child_states}
+
+    def _add_att(code: str, kind: str, cid: str | None, rid: str | None) -> None:
+        item = {"code": code, "kind": kind, "child": cid, "run": rid}
+        if kind == "hard":
+            hard_attention.append(item)
+        else:
+            soft_attention.append(item)
+        if cid is not None and cid in child_att_codes and code not in child_att_codes[cid]:
+            child_att_codes[cid].append(code)
+
+    for cid in sorted(child_states.keys()):
+        st = child_states[cid]
+        if st["here_but_absent"]:
+            _add_att("here_but_absent", "hard", cid, st["active_home_run"])
+        if not st["effective_absent"] and (st["expected_today"] or st["presence"] == "came"):
+            if st["home"]["mode"] == "none":
+                _add_att("no_way_home", "hard", cid, None)
+        # receiver_not_called and receiver_unknown concern the way home by van only.
+        if not st["effective_absent"] and st["active_home_run"] is not None:
+            if _is_not_called_receiver(cid, st["receive"], link_map):
+                _add_att("receiver_not_called", "hard", cid, st["active_home_run"])
+            elif st["receive"]["kind"] == "not_known":
+                _add_att("receiver_unknown", "hard", cid, st["active_home_run"])
+        if not st["effective_absent"] and st["active_home_run"] is not None:
+            if (
+                day_arrivals_used
+                and st["presence"] not in ("came", "absent")
+                and child_home_run_phases.get(cid) == "ready"
+            ):
+                _add_att("not_arrived_for_van", "soft", cid, st["active_home_run"])
+
+    for cid, rid in van_gone_pairs:
+        _add_att("van_gone", "hard", cid, rid)
+
+    # Hard: same_name when two or more children on one day share a name without a tell word.
+    by_label: dict[str, list[str]] = {}
+    for cid in sorted(child_states.keys()):
+        label = children_by_id[cid]["label"].strip()
+        by_label.setdefault(label, []).append(cid)
+    for label, cids in sorted(by_label.items()):
+        without_tell = [
+            cid
+            for cid in cids
+            if not (children_by_id[cid]["tell"] and children_by_id[cid]["tell"].strip())
+        ]
+        if len(without_tell) >= 2:
+            for cid in without_tell:
+                st = child_states[cid]
+                _add_att("same_name", "hard", cid, st["active_home_run"] or st["active_in_run"])
+
+    # Soft: over_capacity
+    for robj in run_objs:
+        if robj["cancelled"]:
+            continue
+        van_obj = vehicles_by_id.get(robj["van"])
+        if van_obj is not None and van_obj["seats"] is not None:
+            if len(robj["entries"]) > van_obj["seats"]:
+                _add_att("over_capacity", "soft", None, robj["run"])
+
+    # Soft: run_overlap
+    runs_by_van: dict[str, list[dict[str, Any]]] = {}
+    for robj in run_objs:
+        if not robj["cancelled"]:
+            runs_by_van.setdefault(robj["van"], []).append(robj)
+    for _, vruns in sorted(runs_by_van.items()):
+        vruns_sorted = sorted(vruns, key=lambda r: (r["leaves"], r["run"]))
+        for i in range(len(vruns_sorted) - 1):
+            a = vruns_sorted[i]
+            b = vruns_sorted[i + 1]
+            if a["ends"] is not None and a["ends"] > b["leaves"]:
+                _add_att("run_overlap", "soft", None, a["run"])
+                _add_att("run_overlap", "soft", None, b["run"])
+
+    day_children: list[dict[str, Any]] = []
+    for cid in sorted(child_states.keys()):
+        st = child_states[cid]
+        c_rec = children_by_id[cid]
+        day_children.append(
+            {
+                "child": cid,
+                "label": c_rec["label"],
+                "tell": c_rec["tell"],
+                "presence": st["presence"],
+                "came_at": st["came_at"],
+                "came_press": st["came_press"],
+                "in": st["in"],
+                "home": st["home"],
+                "stop": st["stop"],
+                "receive": st["receive"],
+                "today_only": st["today_only"],
+                "fresh": st["fresh"],
+                "attention": child_att_codes[cid],
+                "provisional": c_rec["provisional"],
+            }
+        )
+
+    proposals: list[dict[str, Any]] = []
+    proposals.extend(
+        compute_same_child_proposals(
+            academy["children"],
+            guardians_by_id,
+            academy["child_guardians"],
+            deleted_children,
+            now_dt,
+            aliases=aliases,
+        )
+    )
+    for robj in run_objs:
+        if robj["proposal"] is not None:
+            proposals.append(robj["proposal"])
+
+    ridden_children = {
+        resolve_alias(r["child"], aliases)
+        for r in usual_rides
+        if period_id is not None and r["period"] == period_id and in_date_range(date_str, r["from"], r["to"])
+    }
+    unknown_self_count = 0
+    for cid in children_by_id:
+        if cid in ridden_children:
+            continue
+        enrolled, _, unknown_wd = _child_is_enrolled_on(cid, date_str, enrolments, enrolments_by_child)
+        if enrolled and unknown_wd:
+            unknown_self_count += 1
+
+    return {
+        "contract": CONTRACT_VERSION,
+        "date": date_str,
+        "weekday": weekday,
+        "period": period_id,
+        "closed": closed,
+        "plan": plan,
+        "gen": gen,
+        "version": version,
+        "runs": run_objs,
+        "children": day_children,
+        "attention": hard_attention + soft_attention,
+        "issues": day_issues,
+        "proposals": proposals,
+        "choices": day_choices,
+        "unknown_self_count": unknown_self_count,
+        "ready_now": ready_now,
+        "presses": list(day_presses) if day_presses is not None else [],
+    }
+
+
+def compute_usual(
+    *,
+    period_id: str,
+    weekday: str,
+    academy: dict[str, Any],
+    usual_runs: list[dict[str, Any]],
+    usual_rides: list[dict[str, Any]],
+    weekday_states: dict[tuple[str, str], dict[str, str]],
+    enrolments: list[dict[str, Any]],
+    deleted_children: set[str],
+    ref_date: str | None = None,
+    aliases: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Compute GET /api/usual/{period}/{weekday}."""
+    ws = weekday_states.get((period_id, weekday), {"in": "draft", "home": "draft"})
+    runs = [
+        r
+        for r in usual_runs
+        if r["period"] == period_id
+        and r["weekday"] == weekday
+        and (ref_date is None or r.get("to") is None or r["to"] >= ref_date)
+    ]
+    _INTERNAL_RIDE_KEYS = ("press_action", "press_input", "device", "line", "saw_gen", "saw_day", "press_id", "seq")
+    rides = [
+        {k: v for k, v in r.items() if k not in _INTERNAL_RIDE_KEYS}
+        for r in usual_rides
+        if r["period"] == period_id
+        and r["weekday"] == weekday
+        and resolve_alias(r["child"], aliases) not in deleted_children
+        and (ref_date is None or r["to"] is None or r["to"] >= ref_date)
+    ]
+    ridden_in_period = {
+        resolve_alias(r["child"], aliases)
+        for r in usual_rides
+        if r["period"] == period_id and resolve_alias(r["child"], aliases) not in deleted_children
+    }
+    enrolled_children = {resolve_alias(en["child"], aliases) for en in enrolments if en["left"] is None}
+    unassigned = [
+        {"child": c["child"], "label": c["label"], "tell": c["tell"]}
+        for c in academy["children"]
+        if c["child"] not in deleted_children
+        and (not aliases or c["child"] not in aliases)
+        and c["child"] in enrolled_children
+        and c["child"] not in ridden_in_period
+    ]
+    return {
+        "contract": CONTRACT_VERSION,
+        "period": period_id,
+        "weekday": weekday,
+        "state": {"in": ws["in"], "home": ws["home"]},
+        "runs": runs,
+        "rides": rides,
+        "unassigned_children": unassigned,
+    }
+
+
+def compute_confirm_preview(
+    *,
+    period_id: str,
+    weekday: str,
+    ways: list[str],
+    first_day: str,
+    moves: list[dict[str, Any]],
+    academy: dict[str, Any],
+    usual_rides: list[dict[str, Any]],
+    usual_runs: list[dict[str, Any]],
+    day_changes: list[dict[str, Any]],
+    arrivals: list[dict[str, Any]],
+    run_day_overrides: list[dict[str, Any]],
+    enrolments: list[dict[str, Any]],
+    deleted_children: set[str],
+    now_dt: datetime,
+    aliases: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Compute weekday_confirm preview and its deterministic digest (design 3.2)."""
+    guardians_by_id = {g["person"]: g for g in academy["guardians"]}
+    link_map = _guardian_link_map(academy["child_guardians"], aliases)
+    places_by_id = {p["place"]: p for p in academy["places"]}
+    runs_map = _day_runs_for_date(
+        period_id, weekday, usual_runs, run_day_overrides, first_day, now_dt
+    )
+    ride_index = _build_ride_index(usual_rides, aliases)
+    enrolments_by_child: dict[str, list[dict[str, Any]]] = {}
+    for en in enrolments:
+        cid = resolve_alias(en["child"], aliases)
+        enrolments_by_child.setdefault(cid, []).append(dict(en, child=cid) if cid != en["child"] else en)
+    changes_by_child: dict[str, list[dict[str, Any]]] = {}
+    for ch in day_changes:
+        if ch["date"] == first_day:
+            cid = resolve_alias(ch["child"], aliases)
+            changes_by_child.setdefault(cid, []).append(dict(ch, child=cid) if cid != ch["child"] else ch)
+    arrivals_by_child: dict[str, list[dict[str, Any]]] = {}
+    for ar in arrivals:
+        if ar["date"] == first_day:
+            cid = resolve_alias(ar["child"], aliases)
+            arrivals_by_child.setdefault(cid, []).append(dict(ar, child=cid) if cid != ar["child"] else ar)
+    move_map = {(resolve_alias(m["child"], aliases), m["way"]): m["to"] for m in moves}
+
+    def _to_preview_val(
+        mode: str,
+        run_id: str | None,
+        stop_id: str | None,
+        receive: dict[str, Any],
+    ) -> dict[str, Any]:
+        return {"mode": mode, "run": run_id, "stop": stop_id, "receive": receive}
+
+    items: list[dict[str, Any]] = []
+    for c in sorted(academy["children"], key=lambda x: x["child"]):
+        cid = c["child"]
+        if cid in deleted_children or (aliases and cid in aliases):
+            continue
+        enrolled, known_wds, _ = _child_is_enrolled_on(cid, first_day, enrolments, enrolments_by_child)
+        st = _resolve_child_day_state(
+            cid,
+            first_day,
+            period_id,
+            weekday,
+            now_dt,
+            now_dt,
+            usual_rides,
+            day_changes,
+            arrivals,
+            enrolments,
+            places_by_id,
+            guardians_by_id,
+            link_map,
+            runs_map,
+            {},
+            ride_index=ride_index,
+            enrolments_by_child=enrolments_by_child,
+            changes_by_child=changes_by_child,
+            arrivals_by_child=arrivals_by_child,
+        )
+        for way in ways:
+            ur = _active_usual_ride(usual_rides, period_id, weekday, way, cid, first_day, ride_index)
+            if ur is None and not (
+                st is not None
+                and (
+                    (way == "in" and (st["way_in"]["mode"] != "none" or "way_in" in st["today_only"]))
+                    or (way == "home" and (st["way_home"]["mode"] != "none" or "way_home" in st["today_only"]))
+                    or (weekday in known_wds and enrolled)
+                )
+            ):
+                if (cid, way) not in move_map:
+                    continue
+
+            usual_val = (
+                _to_preview_val(
+                    ur["mode"],
+                    ur["run"],
+                    ur["stop"],
+                    _expand_receiver(cid, ur["receive"], guardians_by_id, link_map),
+                )
+                if ur is not None
+                else None
+            )
+
+            w_state = (st["way_in"] if way == "in" else st["way_home"]) if st is not None else None
+            today_val = None
+            source = ur["source"] if ur is not None else "none"
+            if st is not None and w_state is not None:
+                if w_state["mode"] != "none" and not st["effective_absent"]:
+                    today_val = _to_preview_val(
+                        w_state["mode"],
+                        w_state["run"],
+                        w_state["stop"],
+                        w_state["receive"],
+                    )
+                source = w_state["source"]
+
+            aspect_key = "way_in" if way == "in" else "way_home"
+            is_only_today = False
+            is_not_known = False
+            is_new_corr = False
+            if st is not None:
+                if st["effective_absent"]:
+                    is_only_today = True
+                elif w_state is not None and ur is not None:
+                    if w_state["mode"] in ("self", "fetched") and w_state["mode"] != ur["mode"]:
+                        is_only_today = True
+                    elif (
+                        "receiver" in st["today_only"]
+                        and way == "home"
+                        and _receiver_key(w_state["receive"]) != _receiver_key(ur["receive"])
+                    ):
+                        is_only_today = True
+                    elif (
+                        "stop" in st["today_only"]
+                        and way == "home"
+                        and w_state["stop"] != ur["stop"]
+                    ):
+                        is_only_today = True
+                    elif aspect_key in st["today_only"] and ur["mode"] == "run" and w_state["run"] != ur["run"]:
+                        is_only_today = True
+                elif ur is None and w_state is not None and aspect_key in st["today_only"] and w_state["mode"] == "run":
+                    is_new_corr = True
+
+                if w_state is None or w_state["mode"] == "none":
+                    is_not_known = True
+                elif way == "home" and w_state["receive"]["kind"] == "not_known":
+                    is_not_known = True
+                elif ur is not None and ur.get("please_look"):
+                    is_not_known = True
+                elif way == "home" and ur is None and "receiver" in st["today_only"]:
+                    is_not_known = True
+                elif way == "home" and ur is not None and w_state["mode"] == "run" and _is_not_called_receiver(cid, w_state["receive"], link_map):
+                    is_not_known = True
+
+            move_to = move_map.get((cid, way))
+            if move_to == "leave_out":
+                continue
+            elif move_to == "only_today":
+                part = "only_today"
+            elif move_to == "not_known":
+                part = "not_known"
+            elif move_to == "usual":
+                part = "new_from_corrections"
+            elif is_only_today:
+                part = "only_today"
+            elif is_not_known:
+                part = "not_known"
+            elif is_new_corr:
+                part = "new_from_corrections"
+            else:
+                part = "rest"
+
+            items.append(
+                {
+                    "part": part,
+                    "child": cid,
+                    "way": way,
+                    "today": today_val,
+                    "usual": usual_val,
+                    "source": source,
+                }
+            )
+
+    part_rank = {p: i for i, p in enumerate(CONFIRM_PART_ORDER)}
+    items.sort(key=lambda it: (part_rank[it["part"]], it["child"], it["way"]))
+
+    digest_payload = json.dumps(
+        {
+            "period": period_id,
+            "weekday": weekday,
+            "ways": sorted(ways),
+            "first_day": first_day,
+            "moves": sorted(moves, key=lambda m: (m["child"], m["way"], m["to"])),
+            "items": items,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    digest = hashlib.sha256(digest_payload).hexdigest()[:32]
+    return {"digest": digest, "items": items}
+
+
+def compute_enrolment_preview(
+    *,
+    enrolment_id: str,
+    child_id: str,
+    times_per_week: int,
+    weekdays: list[str] | None,
+    from_date: str,
+    enrolments: list[dict[str, Any]],
+    usual_rides: list[dict[str, Any]],
+    aliases: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Compute enrolment_preview showing usual rides ended by dropping weekdays (design 5.5)."""
+    resolved_cid = resolve_alias(child_id, aliases)
+    existing = next((en for en in enrolments if en["enrolment"] == enrolment_id), None)
+    old_wds: set[str] = set()
+    if existing is not None:
+        for term in existing["terms"]:
+            if in_date_range(from_date, term["from"], term["to"]) and term["weekdays"] is not None:
+                old_wds.update(term["weekdays"])
+    dropped = (old_wds - set(weekdays)) if weekdays is not None else set()
+
+    ends: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str | None]] = set()
+    for r in usual_rides:
+        if resolve_alias(r["child"], aliases) != resolved_cid:
+            continue
+        if r["weekday"] not in dropped:
+            continue
+        if r["to"] is not None and r["to"] < from_date:
+            continue
+        key = (r["weekday"], r["way"], r["run"])
+        if key not in seen:
+            seen.add(key)
+            ends.append({"weekday": r["weekday"], "way": r["way"], "run": r["run"]})
+    ends.sort(key=lambda e: (WEEKDAYS.index(e["weekday"]), e["way"], e["run"] or ""))
+
+    return {
+        "from": from_date,
+        "times_per_week": times_per_week,
+        "weekdays": weekdays,
+        "ends": ends,
+    }
+
+
+def compute_keep(
+    *,
+    today_date: str,
+    now_dt: datetime,
+    gen: int,
+    academy: dict[str, Any],
+    day_fn: Any,
+    usual_fn: Any,
+    deleted_children: set[str],
+    late_minutes: int = 20,
+    ready_minutes: int = 10,
+    aliases: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Compute GET /api/keep with today and next 3 lesson days, guardians, and places."""
+    closed_dates = {
+        cd["date"] for cd in academy["closed_days"] if cd.get("state") == "closed"
+    }
+    periods = academy["periods"]
+    days: list[dict[str, Any]] = [day_fn(today_date)]
+    offset = 1
+    while len(days) < 4 and offset <= 30:
+        cand = date_add_days(today_date, offset)
+        offset += 1
+        if cand in closed_dates:
+            continue
+        wd = weekday_of(cand)
+        p = period_for_date(periods, cand)
+        if p is None or wd in ("sat", "sun"):
+            continue
+        days.append(day_fn(cand))
+
+    guardians_by_id = {g["person"]: g for g in academy["guardians"]}
+    links_by_child: dict[str, list[dict[str, Any]]] = {}
+    for cg in academy["child_guardians"]:
+        cid = resolve_alias(cg["child"], aliases)
+        links_by_child.setdefault(cid, []).append(cg)
+
+    keep_children: list[dict[str, Any]] = []
+    for c in academy["children"]:
+        cid = c["child"]
+        if cid in deleted_children or (aliases and cid in aliases):
+            continue
+        gs = []
+        for cg in links_by_child.get(cid, []):
+            g = guardians_by_id.get(cg["person"])
+            if g is None:
+                continue
+            gs.append(
+                {
+                    "person": g["person"],
+                    "label": g["label"],
+                    "relation": cg["relation"],
+                    "phone": g["phone"],
+                    "is_contact": cg["is_contact"],
+                    "may_call": cg["may_call"],
+                }
+            )
+        keep_children.append(
+            {
+                "child": cid,
+                "label": c["label"],
+                "tell": c["tell"],
+                "provisional": c["provisional"],
+                "guardians": gs,
+            }
+        )
+
+    active_period = period_for_date(periods, today_date)
+    usual_list: list[dict[str, Any]] = []
+    if active_period is not None:
+        pid = active_period["period"]
+        for wd in ("mon", "tue", "wed", "thu", "fri"):
+            usual_list.append(usual_fn(pid, wd))
+
+    return {
+        "contract": CONTRACT_VERSION,
+        "generated_at": format_ts(now_dt),
+        "valid_until": date_add_days(today_date, 4),
+        "gen": gen,
+        "late_minutes": late_minutes,
+        "ready_minutes": ready_minutes,
+        "days": days,
+        "children": keep_children,
+        "places": list(academy["places"]),
+        "vehicles": list(academy["vehicles"]),
+        "periods": list(periods),
+        "usual": usual_list,
+    }

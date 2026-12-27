@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Remover for studio-app host services (H35).
+
+Removes ONLY the units, slice, helper binaries, config/secret, versioned app
+files, and studio-app user created by deploy/app-install.
+Leaves the database, /var/lib/studio data/files/inbox/export, Tailscale state,
+and copies completely untouched, and says so.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+MARKER = "# Managed by studio app-install"
+DIR_MARKER = ".studio-app-managed"
+APP_USER = "studio-app"
+APP_GECOS = "studio-app service"
+UNIT_NAMES = (
+    "studio-copies.timer",
+    "studio-copies.service",
+    "studio-tailscale.service",
+    "studio-app.service",
+)
+BIN_NAMES = ("studio-app-serve",)
+
+
+def _root_path(root: Path, abs_path: str) -> Path:
+    return root / abs_path.lstrip("/")
+
+
+def _is_managed_file(path: Path) -> bool:
+    try:
+        head = path.read_text(encoding="utf-8", errors="replace")[:256]
+    except OSError:
+        return False
+    return MARKER in head
+
+
+def _is_managed_dir(path: Path) -> bool:
+    return (path / DIR_MARKER).is_file()
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="app-remove", allow_abbrev=False)
+    p.add_argument("--do", dest="apply", action="store_true")
+    p.add_argument("--root", default="/")
+    a = p.parse_args(argv)
+
+    root = Path(a.root).resolve()
+    unit_dir = _root_path(root, "/etc/systemd/system")
+    bin_dir = _root_path(root, "/usr/local/bin")
+    etc_dir = _root_path(root, "/etc/studio-app")
+    opt_dir = _root_path(root, "/opt/studio-app")
+
+    targets = [
+        *[unit_dir / u for u in UNIT_NAMES],
+        *[bin_dir / b for b in BIN_NAMES],
+        etc_dir,
+        opt_dir,
+    ]
+    if not a.apply:
+        print("DRY RUN (no changes made; pass --do to remove):")
+        for t in targets:
+            print(f"  would remove (if managed): {t}")
+        print(f"  would remove user (if managed): {APP_USER}")
+        print("  would LEAVE intact: database (studio-pg), /var/lib/studio/*, /var/lib/studio-app, /var/lib/studio-tailscale, /etc/studio-copies, copies")
+        return 0
+
+    if os.geteuid() != 0 and os.environ.get("STUDIO_APP_ALLOW_NONROOT_TEST") != "1":
+        print("app-remove --do requires root", file=sys.stderr)
+        return 1
+
+    # Stop and disable managed units first; abort before deleting anything if a stop fails.
+    for u in UNIT_NAMES:
+        up = unit_dir / u
+        if up.exists() and _is_managed_file(up):
+            res = subprocess.run(["systemctl", "disable", "--now", u], capture_output=True, text=True)
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout).strip()
+                print(f"refused: failed to stop/disable {u}: {detail}; nothing removed", file=sys.stderr)
+                return 1
+
+    removed: list[str] = []
+    skipped: list[str] = []
+    for u in UNIT_NAMES:
+        up = unit_dir / u
+        if not up.exists():
+            continue
+        if _is_managed_file(up):
+            up.unlink()
+            removed.append(str(up))
+        else:
+            skipped.append(str(up))
+
+    subprocess.run(["systemctl", "daemon-reload"], capture_output=True, text=True)
+
+    for b in BIN_NAMES:
+        bp = bin_dir / b
+        if not bp.exists():
+            continue
+        if _is_managed_file(bp):
+            bp.unlink()
+            removed.append(str(bp))
+        else:
+            skipped.append(str(bp))
+
+    for d in (etc_dir, opt_dir):
+        if not d.exists():
+            continue
+        if _is_managed_dir(d):
+            shutil.rmtree(d)
+            removed.append(str(d))
+        else:
+            skipped.append(str(d))
+
+    # Remove studio-app user only if its passwd entry matches our gecos.
+    res = subprocess.run(["getent", "passwd", APP_USER], capture_output=True, text=True)
+    if res.returncode == 0:
+        parts = res.stdout.strip().split(":")
+        if len(parts) >= 5 and parts[4] == APP_GECOS:
+            subprocess.run(["userdel", APP_USER], capture_output=True, text=True)
+            removed.append(f"user:{APP_USER}")
+        else:
+            skipped.append(f"user:{APP_USER}")
+
+    print("Removed:")
+    for item in removed:
+        print(f"  - {item}")
+    if skipped:
+        print("Skipped (not managed by studio app-install):")
+        for item in skipped:
+            print(f"  - {item}")
+    print("Left intact:")
+    print("  - database (studio-pg container and /var/lib/studio/pg)")
+    print("  - files and inbox (/var/lib/studio/files, /var/lib/studio/inbox, /var/lib/studio/export)")
+    print("  - must-not-undo list and app log (/var/lib/studio-app)")
+    print("  - Tailscale state (/var/lib/studio-tailscale)")
+    print("  - copy settings and keys (/etc/studio-copies)")
+    print("  - encrypted copies (copy place)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

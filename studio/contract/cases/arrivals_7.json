@@ -1,0 +1,194 @@
+{
+  "contract": 2,
+  "subject": "arrivals_7",
+  "cases": [
+    {
+      "id": "not_pressed_never_becomes_absent",
+      "means": "A child not pressed as arrived stays expected or not_known_yet and never turns into absent on its own.",
+      "design": {
+        "section": "7",
+        "point": "not pressed for days"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T19:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T19:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c17].presence",
+              "ne": "absent"
+            },
+            {
+              "path": "$.children[?child=c17].presence",
+              "one_of": [
+                "expected",
+                "not_known_yet"
+              ]
+            }
+          ]
+        },
+        {
+          "at": "2027-01-13T19:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-13",
+          "expect": [
+            {
+              "path": "$.children[?child=c17].presence",
+              "ne": "absent"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "came_1525_arrives_2010_and_undo",
+      "means": "An arrival pressed at 15:25 and received at 20:10 keeps 15:25 as the arrival time, and taking it back leaves a readable record.",
+      "design": {
+        "section": "7",
+        "point": "15:25 received at 20:10"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T15:20:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T15:22:00+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-01-11T15:25:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p7_01",
+            "action": "came",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T15:25:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T20:10:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 1
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T20:10:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "came"
+            },
+            {
+              "path": "$.children[?child=c01].came_at",
+              "eq": "2027-01-11T15:25:00+09:00"
+            },
+            {
+              "path": "$.children[?child=c01].came_press",
+              "eq": "p7_01"
+            }
+          ],
+          "save": [
+            {
+              "name": "arr_p",
+              "path": "$.children[?child=c01].came_press"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T20:11:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p7_02",
+            "action": "came_undo",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11",
+              "arrival_press": "p7_01"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T20:11:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.input.arrival_press",
+              "from": "arr_p"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T20:11:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "ne": "came"
+            },
+            {
+              "path": "$.children[?child=c01].presence",
+              "ne": "absent"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

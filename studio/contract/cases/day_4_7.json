@@ -1,0 +1,3319 @@
+{
+  "contract": 2,
+  "subject": "day_4_7",
+  "cases": [
+    {
+      "id": "c9_late_call_1655",
+      "means": "When the 17:00 run is changed at 16:55, handing over and pressing pasted leave ask_driver open until she calls and records the exact answer time.",
+      "design": {
+        "section": "4.5, 4.7",
+        "point": "C9: pasted does not close late question"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T16:54:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_r14",
+              "action": "list_given",
+              "input": {
+                "date": "2027-01-04",
+                "runs": [
+                  {
+                    "run": "mon-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c08",
+                    "run": "mon-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-01-04T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T16:55:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47c9_01",
+            "action": "child_absent",
+            "input": {
+              "child": "c08",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T16:55:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "contains": "ask_driver"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T16:55:20+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47c9_hand",
+            "action": "list_handed",
+            "input": {
+              "issue": "is47c9_01",
+              "date": "2027-01-11",
+              "runs": [
+                {
+                  "run": "mon-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c16",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 오늘만 / 빠짐: 별이"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T16:55:20+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T16:55:30+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47c9_given",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is47c9_01"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T16:55:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T16:55:40+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r14].told.state",
+              "eq": "given"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "contains": "ask_driver"
+            }
+          ],
+          "note": "Pasted does not close ask_driver inside the 20-minute window"
+        },
+        {
+          "at": "2027-01-11T16:56:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47c9_02",
+            "action": "driver_knows",
+            "input": {
+              "issue": "is47c9_01",
+              "run": "mon-r14",
+              "how": "i_called"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T16:56:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Phone call closes ask_driver and keeps exact answer time"
+        },
+        {
+          "at": "2027-01-11T16:56:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r14].told.state",
+              "eq": "known"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].told.time",
+              "eq": "2027-01-11T16:56:00+09:00"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "not_contains": "ask_driver"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c10_grandmother_new_not_called",
+      "means": "Grandmother can be called, a new child without a receiver stands out as unknown without blocking the list, and a not-called person triggers a hard warning.",
+      "design": {
+        "section": "4.7",
+        "point": "C10"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02g"
+            },
+            {
+              "path": "$.children[?child=c45].receive.kind",
+              "eq": "not_known"
+            },
+            {
+              "path": "$.children[?child=c45].attention",
+              "contains": "receiver_unknown"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47c10_01",
+            "action": "list_handed",
+            "input": {
+              "issue": "is47c10_01",
+              "date": "2027-01-11",
+              "runs": [
+                {
+                  "run": "mon-r15",
+                  "leaves": "17:25",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c07",
+                  "run": "mon-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c27",
+                  "run": "mon-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p27"
+                  }
+                },
+                {
+                  "child": "c37",
+                  "run": "mon-r15",
+                  "stop": "pl07",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p37"
+                  }
+                },
+                {
+                  "child": "c45",
+                  "run": "mon-r15",
+                  "stop": "pl05",
+                  "receive": {
+                    "kind": "not_known"
+                  }
+                }
+              ],
+              "text": "17:25 / 새롬: 모름"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Unknown receiver does not hold back the rest of the list"
+        },
+        {
+          "at": "2027-01-11T12:03:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47c10_02",
+            "action": "receiver_set",
+            "input": {
+              "child": "c16",
+              "way": "home",
+              "receive": {
+                "kind": "call",
+                "who": "p16x"
+              },
+              "scope": "today",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p16"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:03:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c16].attention",
+              "contains": "receiver_not_called"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "contains": "receiver_not_called"
+            },
+            {
+              "path": "$.children[?child=c16].receive.who.id",
+              "eq": "p16x"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].entries[?child=c16].receive.kind",
+              "eq": "not_known"
+            },
+            {
+              "path": "$.children[?child=c24].receive.who.label",
+              "eq": null
+            },
+            {
+              "path": "$.children[?child=c24].receive.who.relation",
+              "eq": "mother"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "r2_c2_late_window_2001_1959",
+      "means": "A change 20:01 before departure stays open, while a change 19:59 before departure asks whether the driver knows.",
+      "design": {
+        "section": "4.7",
+        "point": "20:01 and 19:59 before departure"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T16:39:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_r14_win",
+              "action": "list_given",
+              "input": {
+                "date": "2027-01-04",
+                "runs": [
+                  {
+                    "run": "mon-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c08",
+                    "run": "mon-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-01-04T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T16:39:59+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47w_01",
+            "action": "child_absent",
+            "input": {
+              "child": "c26",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T16:39:59+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "not_contains": "ask_driver"
+            }
+          ],
+          "note": "20:01 before 17:00: not yet in the 20-minute late window"
+        },
+        {
+          "at": "2027-01-11T16:40:01+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47w_02",
+            "action": "child_absent",
+            "input": {
+              "child": "c36",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T16:40:01+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "contains": "ask_driver"
+            }
+          ],
+          "note": "19:59 before 17:00: inside the 20-minute late window"
+        }
+      ]
+    },
+    {
+      "id": "run_moved_into_late_line",
+      "means": "Moving a previously given 17:00 run forward to 16:40 at 16:25 flips it to late phase and asks whether the driver knows.",
+      "design": {
+        "section": "4.4, 4.5, 4.7",
+        "point": "run moved forward into late line"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T16:25:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_r14_move",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-01",
+                "runs": [
+                  {
+                    "run": "mon-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c08",
+                    "run": "mon-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-01T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T16:25:30+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47m_01",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r14",
+              "kind": "time_today",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "16:40",
+              "ends": "17:00"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "van": "v2",
+              "way": "home",
+              "leaves": "17:00",
+              "ends": "17:20",
+              "cancelled": false
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T16:25:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T16:26:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r14].leaves",
+              "eq": "16:40"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].phase",
+              "eq": "late"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "contains": "ask_driver"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "copied_never_pasted_week_later",
+      "means": "When a two-run text was copied but never pasted and no prior list was given, a week later both runs still ask.",
+      "design": {
+        "section": "4.7",
+        "point": "copied but never pasted, week later both runs ask"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:40:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:41:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47cp_01",
+            "action": "list_handed",
+            "input": {
+              "issue": "is47cp_01",
+              "date": "2027-02-08",
+              "runs": [
+                {
+                  "run": "mon-r04",
+                  "leaves": "14:10",
+                  "van": "v2"
+                },
+                {
+                  "run": "mon-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c01",
+                  "run": "mon-r04",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c12",
+                  "run": "mon-r04",
+                  "stop": "pl02",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c20",
+                  "run": "mon-r04",
+                  "stop": "pl10",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p20"
+                  }
+                },
+                {
+                  "child": "c28",
+                  "run": "mon-r04",
+                  "stop": "pl08",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p28"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "mon-r04",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                },
+                {
+                  "child": "c44",
+                  "run": "mon-r04",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p44"
+                  }
+                },
+                {
+                  "child": "c01",
+                  "run": "mon-r10",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c13",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "14:10, 15:50 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:41:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-15T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-15",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r04].needs",
+              "contains": "give"
+            },
+            {
+              "path": "$.runs[?run=mon-r10].needs",
+              "contains": "give"
+            }
+          ],
+          "note": "Both runs still ask a week later because nothing was pasted or given"
+        }
+      ]
+    },
+    {
+      "id": "issue_1506_arrives_after_1510",
+      "means": "What the driver has follows press time, so an issue pressed at 15:06 with different entries that arrives at 15:12 does not overwrite the 15:10 issue.",
+      "design": {
+        "section": "4.4, 4.7",
+        "point": "15:06 arrives after 15:10 with different entries"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T15:05:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T15:08:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47ord_abs",
+            "action": "child_absent",
+            "input": {
+              "child": "c08",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T15:08:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T15:10:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47ord_01",
+            "action": "list_handed",
+            "input": {
+              "issue": "is47_1510",
+              "date": "2027-01-11",
+              "runs": [
+                {
+                  "run": "mon-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c16",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 명단 (15:10, 별이 빠짐)"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T15:10:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T15:10:30+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47ord_02",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is47_1510"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T15:10:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T15:12:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47ord_03",
+            "action": "list_handed",
+            "input": {
+              "issue": "is47_1506",
+              "date": "2027-01-11",
+              "runs": [
+                {
+                  "run": "mon-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c08",
+                  "run": "mon-r14",
+                  "stop": "pl08",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p08"
+                  }
+                },
+                {
+                  "child": "c16",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 명단 (15:06, 별이 포함)"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T15:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Arrives at 15:12 with older press time 15:06 and different entries"
+        },
+        {
+          "at": "2027-01-11T15:12:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47ord_04",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is47_1506"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T15:06:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T15:13:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r14].has.issue",
+              "eq": "is47_1510"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].told.issue",
+              "eq": "is47_1510"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].has.entries[*].child",
+              "not_contains": "c08"
+            }
+          ],
+          "note": "Newer press time (15:10 without c08) wins over later arrival (15:06 with c08)"
+        }
+      ]
+    },
+    {
+      "id": "list_handed_stale_entries",
+      "means": "An online hand-over whose entries no longer match the computed list is returned as stale so she never copies an outdated list.",
+      "design": {
+        "section": "15.2",
+        "point": "list_handed stale when entries differ"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:40:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:41:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p47st_01",
+            "action": "list_handed",
+            "input": {
+              "issue": "is47st_01",
+              "date": "2027-01-11",
+              "runs": [
+                {
+                  "run": "mon-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c13",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "오래된 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:41:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "stale"
+            },
+            {
+              "path": "$.reason",
+              "eq": "entries_changed"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run_moved_and_cancelled",
+      "means": "Moving a run's departure time asks give even with identical names, and cancelling a run keeps it visible, asks give, and marks its children no_way_home.",
+      "design": {
+        "section": "4.4, 2.1",
+        "point": "a list differs by time or cancellation; V2"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_mc_runs",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-01",
+                "runs": [
+                  {
+                    "run": "mon-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "mon-r15",
+                    "leaves": "17:25",
+                    "van": "v1"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c08",
+                    "run": "mon-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  },
+                  {
+                    "child": "c07",
+                    "run": "mon-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c27",
+                    "run": "mon-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p27"
+                    }
+                  },
+                  {
+                    "child": "c37",
+                    "run": "mon-r15",
+                    "stop": "pl07",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p37"
+                    }
+                  },
+                  {
+                    "child": "c45",
+                    "run": "mon-r15",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "not_known"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-01T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:05:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p44mc_01",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r14",
+              "kind": "time_today",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "16:40",
+              "ends": "17:00"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "van": "v2",
+              "way": "home",
+              "leaves": "17:00",
+              "ends": "17:20",
+              "cancelled": false
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:06:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p44mc_02",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r15",
+              "kind": "cancelled",
+              "date": "2027-02-08",
+              "van": "v1",
+              "way": "home",
+              "leaves": "17:25",
+              "ends": "17:45"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "van": "v1",
+              "way": "home",
+              "leaves": "17:25",
+              "ends": "17:45",
+              "cancelled": false
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:07:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r14].leaves",
+              "eq": "16:40"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "contains": "give"
+            },
+            {
+              "path": "$.runs[?run=mon-r15].cancelled",
+              "eq": true
+            },
+            {
+              "path": "$.runs[?run=mon-r15].needs",
+              "contains": "give"
+            },
+            {
+              "path": "$.children[?child=c07].attention",
+              "contains": "no_way_home"
+            },
+            {
+              "path": "$.attention[?code=no_way_home].kind",
+              "eq": "hard"
+            }
+          ],
+          "note": "Moved run asks give; cancelled run stays visible, asks give, and warns no_way_home"
+        }
+      ]
+    },
+    {
+      "id": "two_runs_two_vans_one_text",
+      "means": "When one text covers two runs on different vans, driver_knows for one van marks only that van's run known.",
+      "design": {
+        "section": "4.4, 4.7",
+        "point": "two runs in one text, known is per van"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_2v_runs",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-01",
+                "runs": [
+                  {
+                    "run": "mon-r10",
+                    "leaves": "15:50",
+                    "van": "v2"
+                  },
+                  {
+                    "run": "mon-r11",
+                    "leaves": "16:15",
+                    "van": "v1"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c01",
+                    "run": "mon-r10",
+                    "stop": "pl01",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p01"
+                    }
+                  },
+                  {
+                    "child": "c13",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c23",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p23"
+                    }
+                  },
+                  {
+                    "child": "c33",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p33"
+                    }
+                  },
+                  {
+                    "child": "c43",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p43"
+                    }
+                  },
+                  {
+                    "child": "c05",
+                    "run": "mon-r11",
+                    "stop": "pl05",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p05a"
+                    }
+                  },
+                  {
+                    "child": "c14",
+                    "run": "mon-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c24",
+                    "run": "mon-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p24"
+                    }
+                  },
+                  {
+                    "child": "c44",
+                    "run": "mon-r11",
+                    "stop": "pl04",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p44"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-01T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:01:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p442v_01",
+            "action": "child_absent",
+            "input": {
+              "child": "c13",
+              "date": "2027-02-08",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:30+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p442v_02",
+            "action": "child_absent",
+            "input": {
+              "child": "c05",
+              "date": "2027-02-08",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p442v_03",
+            "action": "list_handed",
+            "input": {
+              "issue": "is442v_01",
+              "date": "2027-02-08",
+              "runs": [
+                {
+                  "run": "mon-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                },
+                {
+                  "run": "mon-r11",
+                  "leaves": "16:15",
+                  "van": "v1"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c01",
+                  "run": "mon-r10",
+                  "stop": "pl01",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p01"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                },
+                {
+                  "child": "c14",
+                  "run": "mon-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c24",
+                  "run": "mon-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p24"
+                  }
+                },
+                {
+                  "child": "c44",
+                  "run": "mon-r11",
+                  "stop": "pl04",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p44"
+                  }
+                }
+              ],
+              "text": "15:50(2호), 16:15(1호) 명단"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:02:30+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p442v_04",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is442v_01"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:02:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:03:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p442v_05",
+            "action": "driver_knows",
+            "input": {
+              "issue": "is442v_01",
+              "run": "mon-r10",
+              "how": "he_answered"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:03:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r10].told.state",
+              "eq": "known"
+            },
+            {
+              "path": "$.runs[?run=mon-r11].told.state",
+              "eq": "given"
+            },
+            {
+              "path": "$.issues[?issue=is442v_01].known",
+              "len": 1
+            },
+            {
+              "path": "$.issues[?issue=is442v_01].known[0].van",
+              "eq": "v2"
+            }
+          ],
+          "note": "Van 2 driver answering covers mon-r10 (v2) only, never mon-r11 (v1)"
+        }
+      ]
+    },
+    {
+      "id": "clock_off_changes_order",
+      "means": "True press time is pressed_at plus clock_off (server minus device), so a device five minutes fast (-300) yields to an earlier-looking raw timestamp.",
+      "design": {
+        "section": "11.5, 4.4, 15.2",
+        "point": "clock_off sign determines last issue"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T15:04:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_clk_r14",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-01",
+                "runs": [
+                  {
+                    "run": "mon-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c08",
+                    "run": "mon-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-01T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T15:04:30+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-02-08T15:05:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_clk_ph1",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_clk_ph",
+              "date": "2027-02-08",
+              "runs": [
+                {
+                  "run": "mon-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c08",
+                  "run": "mon-r14",
+                  "stop": "pl08",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p08"
+                  }
+                },
+                {
+                  "child": "c16",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 명단 (폰, 실제 15:05)"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T15:10:00+09:00",
+            "clock_off": -300
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Raw device time 15:10 + (-300s) = true time 15:05"
+        },
+        {
+          "at": "2027-02-08T15:05:20+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_clk_ph2",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_clk_ph"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T15:10:20+09:00",
+            "clock_off": -300
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Raw device time 15:10:20 + (-300s) = true time 15:05:20"
+        },
+        {
+          "at": "2027-02-08T15:05:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_clk_pc0",
+            "action": "child_absent",
+            "input": {
+              "child": "c08",
+              "date": "2027-02-08",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T15:05:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T15:06:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_clk_pc1",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_clk_pc",
+              "date": "2027-02-08",
+              "runs": [
+                {
+                  "run": "mon-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c16",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 명단 (PC, 실제 15:06)"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T15:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T15:06:10+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_clk_pc2",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_clk_pc"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T15:06:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T15:12:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 2
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T15:12:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r14].has.issue",
+              "eq": "is_clk_pc"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].has.entries[*].child",
+              "not_contains": "c08"
+            }
+          ],
+          "note": "PC true time 15:06:10 beats phone true time 15:05:20 even though phone raw time was 15:10:20"
+        }
+      ]
+    },
+    {
+      "id": "ready_list_window_and_changes",
+      "means": "The day's ready_now shows only homeward runs inside 10 minutes without stop/receiver/phone, and tracks both removed and newly added children after 15:40.",
+      "design": {
+        "section": "2.1, 4.5, 4.6, 15.2",
+        "point": "V6 ready window, no inbound runs, changed_since, keep minutes"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T15:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T15:31:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/keep",
+          "expect": [
+            {
+              "path": "$.late_minutes",
+              "eq": 20
+            },
+            {
+              "path": "$.ready_minutes",
+              "eq": 10
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T15:31:30+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/keep",
+          "expect": [
+            {
+              "path": "$.late_minutes",
+              "eq": 20
+            },
+            {
+              "path": "$.ready_minutes",
+              "eq": 10
+            }
+          ],
+          "note": "PC may also read keep for guardians and places"
+        },
+        {
+          "at": "2027-01-11T15:39:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.ready_now[?run=mon-r10]",
+              "exists": false
+            },
+            {
+              "path": "$.ready_now[?run=mon-r09]",
+              "exists": false
+            }
+          ],
+          "note": "At 15:39 mon-r10 (15:50) is not ready yet; inbound mon-r09 (15:40) never appears"
+        },
+        {
+          "at": "2027-01-11T15:40:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.ready_now[?run=mon-r10].number",
+              "eq": "12가 3402"
+            },
+            {
+              "path": "$.ready_now[?run=mon-r09]",
+              "exists": false
+            },
+            {
+              "path": "$.ready_now[?run=mon-r10].children[*].child",
+              "contains": "c01"
+            },
+            {
+              "path": "$.ready_now[?run=mon-r10].children[0].stop",
+              "exists": false
+            },
+            {
+              "path": "$.ready_now[?run=mon-r10].children[0].receive",
+              "exists": false
+            },
+            {
+              "path": "$.ready_now[?run=mon-r10].children[0].phone",
+              "exists": false
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T15:42:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_rdy_abs",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T15:42:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T15:42:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.ready_now[?run=mon-r10].changed_since[?child=c01].change",
+              "eq": "out"
+            }
+          ],
+          "note": "Change after 15:40 appears in changed_since"
+        },
+        {
+          "at": "2027-01-11T15:43:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_rdy_add",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c05"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "mon-r10",
+              "scope": "today",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c05",
+                "mode": "run",
+                "run": "mon-r11",
+                "stop": "pl05",
+                "receive": {
+                  "kind": "call",
+                  "who": "p05"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T15:43:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Move c05 onto mon-r10 after the 15:40 ready list was taken"
+        },
+        {
+          "at": "2027-01-11T15:43:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.ready_now[?run=mon-r10].changed_since[?child=c05].change",
+              "eq": "in"
+            },
+            {
+              "path": "$.runs[?run=mon-r11].entries[*].child",
+              "not_contains": "c05"
+            },
+            {
+              "path": "$.runs[?run=mon-r10].entries[*].child",
+              "contains": "c05"
+            }
+          ],
+          "note": "Added child stands in changed_since as in, and leaves the old run mon-r11"
+        }
+      ]
+    },
+    {
+      "id": "online_absent_after_came_and_run_over",
+      "means": "Online, marking a child absent after came returns choose, and assigning a child to a departed run is refused with run_over.",
+      "design": {
+        "section": "15.2",
+        "point": "online refusal rules: absent after came, run_over"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T14:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T14:05:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_oar_came",
+            "action": "came",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T14:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T14:06:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_oar_abs",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T14:06:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "choose"
+            },
+            {
+              "path": "$.conflicts[0].child",
+              "eq": "c01"
+            }
+          ],
+          "note": "Absent after came yields choose"
+        },
+        {
+          "at": "2027-01-11T14:40:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_oar_over",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c02"
+              ],
+              "way": "in",
+              "mode": "run",
+              "run": "mon-r04",
+              "scope": "today",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c02",
+                "mode": "run",
+                "run": "mon-r02",
+                "stop": "pl02",
+                "receive": {
+                  "kind": "call",
+                  "who": "p02g"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T14:40:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "run_over"
+            }
+          ],
+          "note": "mon-r04 (14:10) is already over at 14:40"
+        }
+      ]
+    },
+    {
+      "id": "undo_after_handed_asks_again",
+      "means": "Undoing a change after its updated list was handed over and given restores the child and makes the run ask to be given again.",
+      "design": {
+        "section": "15.2",
+        "point": "undo after hand-over asks again"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:35:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_uh_r10",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-01",
+                "runs": [
+                  {
+                    "run": "mon-r10",
+                    "leaves": "15:50",
+                    "van": "v2"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c01",
+                    "run": "mon-r10",
+                    "stop": "pl01",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p01"
+                    }
+                  },
+                  {
+                    "child": "c13",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c23",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p23"
+                    }
+                  },
+                  {
+                    "child": "c33",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p33"
+                    }
+                  },
+                  {
+                    "child": "c43",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p43"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-01T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:40:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_uh_abs",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-02-08",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:40:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:41:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_uh_hand",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_uh_01",
+              "date": "2027-02-08",
+              "runs": [
+                {
+                  "run": "mon-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c13",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "15:50 오늘만 / 빠짐: 누리"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:41:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:42:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_uh_given",
+            "action": "list_given",
+            "input": {
+              "issues": [
+                "is_uh_01"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:42:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:43:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_uh_undo",
+            "action": "undo",
+            "input": {
+              "press": "p_uh_abs"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:43:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:43:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r10].entries[*].child",
+              "contains": "c01"
+            },
+            {
+              "path": "$.runs[?run=mon-r10].needs",
+              "contains": "give"
+            }
+          ],
+          "note": "After undo, mon-r10 has c01 back and asks give again"
+        }
+      ]
+    },
+    {
+      "id": "quiet_after_copy_until_20min",
+      "means": "A copied list that still matches the computed list stays quiet until 20 minutes before departure, then asks confirm_pasted.",
+      "design": {
+        "section": "4.4, 4.5",
+        "point": "decision 32: quiet after copy until 20 minutes before"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:35:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_q32_r10",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-01",
+                "runs": [
+                  {
+                    "run": "mon-r10",
+                    "leaves": "15:50",
+                    "van": "v2"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c01",
+                    "run": "mon-r10",
+                    "stop": "pl01",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p01"
+                    }
+                  },
+                  {
+                    "child": "c13",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "alone"
+                    }
+                  },
+                  {
+                    "child": "c23",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p23"
+                    }
+                  },
+                  {
+                    "child": "c33",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p33"
+                    }
+                  },
+                  {
+                    "child": "c43",
+                    "run": "mon-r10",
+                    "stop": "pl03",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p43"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-01T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:40:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_q32_abs",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-02-08",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:40:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.runs[?run=mon-r10].needs",
+              "contains": "give"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:41:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_q32_hand",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_q32_01",
+              "date": "2027-02-08",
+              "runs": [
+                {
+                  "run": "mon-r10",
+                  "leaves": "15:50",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c13",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                },
+                {
+                  "child": "c23",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p23"
+                  }
+                },
+                {
+                  "child": "c33",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p33"
+                  }
+                },
+                {
+                  "child": "c43",
+                  "run": "mon-r10",
+                  "stop": "pl03",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p43"
+                  }
+                }
+              ],
+              "text": "15:50 오늘만 / 빠짐: 누리"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:41:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:42:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r10].told.state",
+              "eq": "handed_over"
+            },
+            {
+              "path": "$.runs[?run=mon-r10].needs",
+              "len": 0
+            }
+          ],
+          "note": "Quiet immediately after copying"
+        },
+        {
+          "at": "2027-02-08T15:29:59+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r10].needs",
+              "len": 0
+            }
+          ],
+          "note": "Still quiet 20:01 before 15:50"
+        },
+        {
+          "at": "2027-02-08T15:30:01+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r10].needs",
+              "contains": "confirm_pasted"
+            }
+          ],
+          "note": "Asks confirm_pasted 19:59 before 15:50"
+        }
+      ]
+    },
+    {
+      "id": "late_change_cancels_out",
+      "means": "When a change inside 20 minutes is reversed so the computed list again matches what the driver has, nothing is asked.",
+      "design": {
+        "section": "4.5",
+        "point": "decision 33: late change cancelling itself out"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T16:54:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_q33_r14",
+              "action": "list_given",
+              "input": {
+                "date": "2027-02-01",
+                "runs": [
+                  {
+                    "run": "mon-r14",
+                    "leaves": "17:00",
+                    "van": "v2"
+                  }
+                ],
+                "entries": [
+                  {
+                    "child": "c08",
+                    "run": "mon-r14",
+                    "stop": "pl08",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p08"
+                    }
+                  },
+                  {
+                    "child": "c16",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p16"
+                    }
+                  },
+                  {
+                    "child": "c26",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p26"
+                    }
+                  },
+                  {
+                    "child": "c36",
+                    "run": "mon-r14",
+                    "stop": "pl06",
+                    "receive": {
+                      "kind": "call",
+                      "who": "p36"
+                    }
+                  }
+                ],
+                "without_text": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-01T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T16:55:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_q33_abs",
+            "action": "child_absent",
+            "input": {
+              "child": "c08",
+              "date": "2027-02-08",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T16:55:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "contains": "ask_driver"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T16:56:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_q33_back",
+            "action": "child_back",
+            "input": {
+              "child": "c08",
+              "date": "2027-02-08",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "absent",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T16:56:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T16:56:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "not_contains": "give"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "not_contains": "confirm_pasted"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "not_contains": "ask_driver"
+            }
+          ],
+          "note": "List matches driver again so give, confirm_pasted and ask_driver are absent (ready_now may stand)"
+        }
+      ]
+    }
+  ]
+}
