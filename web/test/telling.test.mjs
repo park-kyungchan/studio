@@ -49,3 +49,15 @@ test('the table of telling', { concurrency: 6 }, async t => { const at = []; con
   it('the same name without a word that tells them apart is a warning', async () => { assert.deepEqual((await play()).day('12:01').sameName(), []); const a = await play({ plain: true }); assert.equal(a.day('12:01').sameName().length, 2); });
   await Promise.all(at);
 });
+// the page reads the time of the server first and the day after it: a line may pass in between, together with a change. Then the word of the server about its lists holds, not the time
+test('a day read a moment after its time: a change behind the line of 20 minutes is asked about, and stays asked about', async () => {
+  const S = await far(); pool.push(S); await S.practice(D, '16:39'); const old = (await S.day(D)).base, id = old.children.find(c => c.name === '바다').child; await S.at(D + 'T16:40:02+09:00');
+  const a = await S.as('pc')('POST', '/api/press', { press: 'late-1', action: 'child_absent', input: { child: id, date: D }, saw: { gen: 1, day: old.version }, was: pressed(readDay(old, [], 999), id), proposal: null, line: true, pressed_at: D + 'T16:40:02+09:00', clock_off: 0 }); assert.equal(a.result, 'done');
+  const base = (await S.day(D)).base, torn = { ...base, seen: minutes('16:39:59') }, first = readDay(torn, [], minutes('16:40:03')); assert.deepEqual(first.ask(), [H]);
+  assert.deepEqual(readDay({ ...base, seen: minutes('16:45') }, [], minutes('16:45'), first.remember()).ask(), [H]);
+});
+test('the same when the van leaves in that moment: a child put on it afterwards may still be standing there', async () => {
+  const S = await far(); pool.push(S); await S.practice(D, '16:59'); const old = (await S.day(D)).base, id = old.children.find(c => c.name === '나루').child, k = readDay(old, [], 1019).kid(id); await S.at(D + 'T17:00:02+09:00');
+  const a = await S.as('pc')('POST', '/api/press', { press: 'late-2', action: 'ride_set', input: { children: [id], way: 'home', mode: 'run', run: H, scope: 'today', date: D }, saw: { gen: 1, day: old.version }, was: [{ child: id, ...rideOut(k.home), stop: k.stop, receive: receiveOut(k.receive) }], proposal: null, line: true, pressed_at: D + 'T17:00:02+09:00', clock_off: 0 }); assert.equal(a.result, 'done', JSON.stringify(a));
+  const base = (await S.day(D)).base, right = readDay(base, [], minutes('17:00:03')), first = readDay({ ...base, seen: minutes('16:59:59') }, [], minutes('17:00:03')); assert.equal(right.vanGone().length, 1); assert.deepEqual(first.vanGone(), right.vanGone()); assert.deepEqual(readDay({ ...base, seen: minutes('17:05') }, [], minutes('17:05'), first.remember()).vanGone(), right.vanGone());
+});

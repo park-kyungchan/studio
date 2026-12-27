@@ -120,8 +120,10 @@ export function readDay(base, presses, now, memory = {}) {
   const copyOf = run => { const i = of(run).at(-1); return i && i.handed != null && open(i, run) ? i : null; };        // the last text with this run, copied and neither confirmed nor withdrawn
   const fits = run => !another(run)(copyOf(run));
   // the list of 20 minutes before departure: computed, remembered, or read off the server's own word about its list. 'any': it is not known, but it was another one
+  // `seen` is read before the day: a line and a change may lie in between. When the service itself asks, or says who came on after the van had left, its day is from behind that line
+  const srv = run => base.runs.find(r => r.run === run), beforeLine = run => base.seen <= line(run) && !(srv(run) || {}).asks, beforeLeft = run => base.seen < R.get(run).leaves && !((srv(run) || {}).gone || []).length;
   function cut(run) {
-    const t = line(run); if (base.seen <= t) return view(run, world(t)); const m = (memory.cut || {})[run]; if (m && m.line === t) return m.view;
+    const t = line(run); if (beforeLine(run)) return view(run, world(t)); const m = (memory.cut || {})[run]; if (m && m.line === t) return m.view;
     const r = base.runs.find(r => r.run === run); return !r ? null : r.asks ? 'any' : view(run, world(t));      // a press made in time and still on its way counts from its own minute
   }
   const since = run => of(run).filter(i => { const t = first(i, run); return t !== Infinity && t >= line(run); });      // told inside those 20 minutes
@@ -135,7 +137,7 @@ export function readDay(base, presses, now, memory = {}) {
   // children on the list now who were not on it when the van left. The warning outlives the run, until he is known to know: the child may still be standing there
   // who was on it then: computed, remembered, or, on a page opened later, read off what the server warns about, what the driver was told and who was touched since
   function left(run) {
-    const r = R.get(run), srv = base.runs.find(x => x.run === run), kept = (memory.left || {})[run], h = has(run); if (base.seen < r.leaves) return listAt(run, world(r.leaves - just)).map(e => e.child);
+    const r = R.get(run), srv = base.runs.find(x => x.run === run), kept = (memory.left || {})[run], h = has(run); if (beforeLeft(run)) return listAt(run, world(r.leaves - just)).map(e => e.child);
     return [...listAt(run, world(r.leaves - just)).map(e => e.child).filter(id => !(srv ? srv.gone : []).includes(id)), ...(kept || [...(h ? h.entries.map(e => e.child) : []), ...base.presses.filter(p => p.at >= r.leaves).flatMap(p => p.children)].filter(id => !(srv ? srv.gone : []).includes(id)))];
   }
   function jumped(run) {
@@ -226,7 +228,7 @@ export function readDay(base, presses, now, memory = {}) {
     changed(id) { const k = kid(id), u = k.usual, none = { none: true }, way = w => u[w] ? u[w].ride : none, plain = !u.home; return { absent: k.absent, to: !sameRide(k.to.none ? none : k.to, way('to')), home: !sameRide(k.home, way('home')), receive: !plain && who(k.receive) !== who(u.home.receive), stop: !plain && (k.stop || '') !== (u.home.stop || '') }; },
     // what the page has to keep before a newer answer of the server takes the place of this one
     remember() {
-      const m = { cut: { ...memory.cut }, left: { ...memory.left }, morning: { ...memory.morning } }; for (const run of all) { const h = R.get(run).has, t = line(run); if (h && !h.today) m.morning[run] = h; if (base.seen <= t && now >= t) m.cut[run] = { line: t, view: cut(run) }; if (base.seen < R.get(run).leaves && now >= R.get(run).leaves) m.left[run] = left(run); } return m;
+      const m = { cut: { ...memory.cut }, left: { ...memory.left }, morning: { ...memory.morning } }; for (const run of all) { const h = R.get(run).has, t = line(run); if (h && !h.today) m.morning[run] = h; if (beforeLine(run) && now >= t) m.cut[run] = { line: t, view: cut(run) }; if (beforeLeft(run) && now >= R.get(run).leaves) m.left[run] = left(run); } return m;
     },
   };
 }

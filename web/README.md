@@ -57,6 +57,7 @@ The first scene of the app: one afternoon of two vans and 45 invented children, 
 - `day.whole()` = every run that is not over: the whole day as one text, at hand also when nothing asks (`copy-day`: in the dock, or with "another day"). Marked as sent, it tells every run in it.
 - `day.handed()` = the runs whose copied text still fits and is not marked as sent; `day.unconfirmed()` = the texts it asks about; `day.ask()` = where he has to know; for a child put on a van that had left until he knows.
 - The person marked "not to be called" for a child stands in no text: the child stands out until she names another. Nothing says that anybody may not take a child, and nothing blocks (`test/kit.test.mjs`, "words that are gone").
+- **The time is read before the day.** `seen` may lie before the line of 20 minutes, or before the departure, and the day behind it. So where the service itself asks (`asks`, `gone`), its word goes before the time (`beforeLine`, `beforeLeft` in `day/rules.js`); otherwise the question stays away for good, because the page remembers the wrong list.
 
 ## When the server says something else
 - `stale` (a text copied from an older list): the sheet `clash` shows what is true and what she copied. `choose` (two devices, two answers): the strip `choice`; until she chose, the server's value holds. Everything else that is not done: the strip `late`, and the screen goes back to what is true.

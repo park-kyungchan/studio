@@ -1,11 +1,11 @@
 // Written by make/kept.mjs. Do not edit: run it again.
 self.KEPT = {
- "version": "e24a90cc8396",
+ "version": "14fb553af380",
  "files": {
   "app.js": "cda8796162aa1abe41d0dd281fd5eadccda323b66ceb5c34ba0bafd4a930c6df",
   "day/names.js": "9b6f289ebefc1b10e9dc4d620f88939e5ea22da4eaf3b71fe0f8e9da0768a9e0",
   "day/off.js": "cacc005d5d9991510a09d8c1b342d25722d600e49178704173e76a076307b8e3",
-  "day/rules.js": "1764bb59d1d12417ba109d7c76365ded21b0dcfda9148f574e61f7706e16fc08",
+  "day/rules.js": "c29b37325e99f46dc83b81d145057f694c230125ce1aa8479c0710114146a89b",
   "day/text.js": "f30b84969b8050d7319cb6c15d628041666685c9cedb1f8ac4dcbb5ef5bfcf25",
   "day/time.js": "e43920ef0f46fd2f11e2ecdda838d95e2cbf596b1ed6241e45b3822c1000a1d1",
   "day/wire.js": "f39ebad0d688f08d8104cc7576623ce5563c86f1dc1fdf509f31217218016f54",
