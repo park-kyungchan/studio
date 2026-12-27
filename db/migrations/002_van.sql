@@ -1193,7 +1193,7 @@ END $$;
 CREATE OR REPLACE FUNCTION app._has_personal_was(p_action text, p_input jsonb DEFAULT NULL)
 RETURNS boolean
 LANGUAGE sql STABLE AS $$
-  SELECT p_action = 'child_tell'
+  SELECT p_action IN ('child_tell', 'person_set')
      OR (
        p_action = 'choice_set'
        AND p_input IS NOT NULL
@@ -2857,6 +2857,20 @@ BEGIN
     v_extra := jsonb_build_object(
       'period_id', v_period_id,
       'aliases', app._alias_map(),
+      'usual_runs_for_period', COALESCE((
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'period', ur.period_id,
+            'weekday', ur.weekday,
+            'run', ur.run_id,
+            'way', ur.way,
+            'from', ur.from_day::text,
+            'to', ur.to_day::text
+          ) ORDER BY ur.seq
+        )
+        FROM app.usual_run ur
+        WHERE ur.period_id = v_period_id AND ur.superseded_at IS NULL
+      ), '[]'::jsonb),
       'usual_rides_for_period', COALESCE((
         SELECT jsonb_agg(
           jsonb_build_object(
@@ -3126,46 +3140,19 @@ BEGIN
             'seq', rd.seq, 'press', rd.press_id, 'date', rd.day::text, 'run', rd.run_id,
             'kind', rd.kind, 'van', rd.vehicle_id, 'way', rd.way, 'leaves', rd.leaves,
             'ends', rd.ends, 'at', rd.effective_at, 'undone', rd.undone,
-            'device', p_rd.device_id, 'received_at', p_rd.received_at
+            'device', p_rd.device_id, 'received_at', p_rd.received_at,
+            'line', COALESCE(p_rd.line, true),
+            'saw_gen', p_rd.saw_gen,
+            'saw_day', p_rd.saw_day,
+            'day', COALESCE(p_rd.meta->>'date', p_rd.input_ids->>'date'),
+            'day_version', (p_rd.answer->>'day')::bigint,
+            'gen', p_rd.write_gen
           ) ORDER BY rd.effective_at, rd.seq
         )
         FROM app.run_day rd
         LEFT JOIN app.press p_rd ON p_rd.id = rd.press_id
         WHERE rd.day = v_day AND rd.run_id = (v_inp->>'run')
       ), '[]'::jsonb),
-      'run_day_own_writer', (
-        SELECT jsonb_build_object(
-          'device', p.device_id,
-          'line', COALESCE(p.line, true),
-          'saw_gen', p.saw_gen,
-          'saw_day', p.saw_day,
-          'at', p.received_at,
-          'day', COALESCE(p.meta->>'date', p.input_ids->>'date'),
-          'day_version', (p.answer->>'day')::bigint,
-          'gen', p.write_gen,
-          'seq', p.created_seq
-        )
-          FROM app.press p
-         WHERE p.result = 'done'
-           AND NOT COALESCE((p.meta->>'noop')::boolean, false)
-           AND (
-             (p.action = 'run_set'
-              AND p.input_ids->>'kind' <> 'usual'
-              AND p.input_ids->>'date' = v_day::text
-              AND p.input_ids->>'run' = (v_inp->>'run'))
-             OR
-             (p.action = 'undo' AND EXISTS (
-               SELECT 1 FROM app.press tp
-                WHERE tp.id = p.input_ids->>'press'
-                  AND tp.action = 'run_set'
-                  AND tp.input_ids->>'kind' <> 'usual'
-                  AND tp.input_ids->>'date' = v_day::text
-                  AND tp.input_ids->>'run' = (v_inp->>'run')
-             ))
-           )
-         ORDER BY p.received_at DESC, p.created_seq DESC
-         LIMIT 1
-      ),
       'usual_run_writer', (
         SELECT jsonb_build_object(
           'device', p.device_id,
@@ -3304,11 +3291,14 @@ BEGIN
             ) ORDER BY ud.seq
           )
           FROM app.usual_ride ud
-          WHERE ud.superseded_at IS NULL AND ud.period_id = (
-            SELECT ps.period_id FROM app.period_span ps
-             WHERE ps.from_day <= COALESCE(v_t_date::date, CURRENT_DATE)
-               AND (ps.to_day IS NULL OR ps.to_day >= COALESCE(v_t_date::date, CURRENT_DATE))
-             LIMIT 1
+          WHERE ud.superseded_at IS NULL AND ud.period_id = COALESCE(
+            NULLIF(v_target.meta->>'period', ''),
+            (
+              SELECT ps.period_id FROM app.period_span ps
+               WHERE ps.from_day <= COALESCE(v_t_date::date, CURRENT_DATE)
+                 AND (ps.to_day IS NULL OR ps.to_day >= COALESCE(v_t_date::date, CURRENT_DATE))
+               LIMIT 1
+            )
           )
         ), '[]'::jsonb),
         'target_issues', COALESCE((
@@ -3423,7 +3413,7 @@ BEGIN
            AND NOT COALESCE((p.meta->>'noop')::boolean, false)
            AND p.action IN ('person_new', 'person_set')
            AND p.input_ids->>'person' = (v_inp->>'person')
-           AND (p.action <> 'person_set' OR COALESCE((p.meta->>'g_wrote')::boolean, true))
+           AND COALESCE((p.meta->>'g_wrote')::boolean, true)
          ORDER BY p.received_at DESC, p.created_seq DESC
          LIMIT 1
       ),
@@ -3455,7 +3445,7 @@ BEGIN
            AND p.action IN ('person_new', 'person_set')
            AND p.input_ids->>'person' = (v_inp->>'person')
            AND COALESCE(p.meta->>'child', p.input_ids->>'child') = ANY(app._child_ids(v_cid))
-           AND (p.action <> 'person_set' OR COALESCE((p.meta->>'lk_wrote')::boolean, true))
+           AND COALESCE((p.meta->>'lk_wrote')::boolean, true)
          ORDER BY p.received_at DESC, p.created_seq DESC
          LIMIT 1
       ) ELSE NULL END,

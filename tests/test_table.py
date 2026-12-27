@@ -539,7 +539,7 @@ class Tracker:
                     return (not usual_only) and inp["date"] == target_date
                 return inp["date"] <= target_date
             if action == "enrolment_end":
-                return inp["left"] <= target_date
+                return inp["left"] < target_date
             return True
 
         def _apply_change(action: str, inp: dict[str, Any], was: Any, p_dt: datetime, pid: str) -> None:

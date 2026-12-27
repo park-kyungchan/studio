@@ -1411,7 +1411,10 @@ def check_data(academy: Any, *, start_date: str | None = None) -> dict[str, Any]
             )
 
     if len(wrong) == 0:
-        wrong.extend(_verify_two_weeks_file_day_lists(academy, sections["usual_rides"], start_date=start_date))
+        if not _first_two_weeks_weekdays(academy, start_date):
+            doubtful.append(_issue("periods", None, "spans", "no_days_compared"))
+        else:
+            wrong.extend(_verify_two_weeks_file_day_lists(academy, sections["usual_rides"], start_date=start_date))
 
     return {"ok": len(wrong) == 0, "wrong": wrong, "doubtful": doubtful, "counts": counts}
 
@@ -1446,7 +1449,8 @@ def _compare_day_lists_for_date(
 ) -> list[dict[str, Any]]:
     """Compare GET /api/day output against file rides for date d_str."""
     issues: list[dict[str, Any]] = []
-    if day_obj.get("closed"):
+    closed = day_obj.get("closed")
+    if isinstance(closed, dict) and closed.get("state") == "closed":
         return issues
 
     # Expected rides active on d_str in period_id
@@ -1664,13 +1668,13 @@ def _verify_two_weeks_db_day_lists(
     academy: dict[str, Any],
     *,
     start_date: str | None = None,
-) -> None:
+) -> list[dict[str, Any]]:
     """Inside load's DB transaction, compare GET /api/day output (from DB) against file rides."""
     from studio.store import compute_day_from_snapshot
 
     days = _first_two_weeks_weekdays(academy, start_date)
     if not days:
-        return
+        return [_issue("periods", None, "spans", "no_days_compared")]
     usual_rides = academy.get("usual_rides") or []
     issues: list[dict[str, Any]] = []
     for d_str, wd, pid in days:
@@ -1680,6 +1684,7 @@ def _verify_two_weeks_db_day_lists(
         issues.extend(_compare_day_lists_for_date(d_str, wd, pid, day_obj, usual_rides))
     if issues:
         raise FirstLoadError("day_list_mismatch", issues)
+    return []
 
 
 def _expected_table_rows(academy: dict[str, Any], *, force_draft: bool = True) -> dict[str, list[tuple[Any, ...]]]:
@@ -2446,7 +2451,9 @@ def load_data(
             _insert_table_rows(c, expected, step_hook=_step_hook)
             _verify_readback(c, expected, force_mismatch=_force_verify_mismatch)
             if not clear:
-                _verify_two_weeks_db_day_lists(c, academy)
+                for item in _verify_two_weeks_db_day_lists(c, academy):
+                    if item not in doubtful:
+                        doubtful.append(item)
 
             if record_manifest:
                 _record_manifest(c, file_sha256)

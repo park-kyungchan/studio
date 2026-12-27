@@ -337,7 +337,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      MODULES: "tests.test_first_load tests.test_h39"
+      MODULES: "tests.test_first_load tests.test_h39 tests.test_period_change"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

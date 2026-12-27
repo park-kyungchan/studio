@@ -1246,7 +1246,14 @@ def _walk_data_subdir(
     out: list[tuple[str, Path, int]] = []
     root_res = root.resolve()
     idx = 0
-    for dirpath, dirnames, filenames in os.walk(root_res, followlinks=False):
+    def _on_walk_err(exc: OSError) -> None:
+        if skip_bad is not None:
+            key = f"errno_{exc.errno}"
+            skip_bad[key] = skip_bad.get(key, 0) + 1
+            return
+        raise CopyError(f"files_error os_error errno={exc.errno}") from None
+
+    for dirpath, dirnames, filenames in os.walk(root_res, followlinks=False, onerror=_on_walk_err):
         dirnames.sort()
         filenames.sort()
         dp = Path(dirpath)
@@ -2098,11 +2105,15 @@ def _run_due_inner(
     s = store or make_store(settings)
     with _work_dir_lock(Path(settings["work_dir"])):
         undo_sync: dict[str, Any] | None = None
+        undo_err: Exception | None = None
         host_mnu = settings.get("must_not_undo_path")
         if host_mnu and Path(host_mnu).exists():
-            from studio.undo_list import sync_to_copy_place
+            from studio.undo_list import MustNotUndoError, sync_to_copy_place
 
-            undo_sync = sync_to_copy_place(host_mnu, s, best_effort=True, timeout_seconds=settings["timeout_seconds"])
+            try:
+                undo_sync = sync_to_copy_place(host_mnu, s, best_effort=True, timeout_seconds=settings["timeout_seconds"])
+            except MustNotUndoError as exc:
+                undo_err = exc
 
         state = _read_state(s, repair=True)
 
@@ -2168,6 +2179,8 @@ def _run_due_inner(
 
         if make_err is not None:
             raise make_err
+        if undo_err is not None:
+            raise undo_err
 
     made = bool(made_db or made_files)
     out: dict[str, Any] = {
@@ -2437,7 +2450,7 @@ def _tidy_copies_unlocked(
                 continue
             if x["at"] < thin_cutoff:
                 day_key = x["at"].astimezone(KST).date()
-                if day_key not in seen_days:
+                if x["whole"] and day_key not in seen_days:
                     seen_days.add(day_key)
                     keep_names.add(x["name"])
             else:

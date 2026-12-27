@@ -1127,6 +1127,535 @@
           ]
         }
       ]
+    },
+    {
+      "id": "person_new_old_guardian_no_phone_write",
+      "means": "PC sets p02 phone to 010-0000-0099; offline phone sends person_new for existing p02 with sibling c03, then person_set phone 010-0000-0022 (was 0001): refused changed_since and 0099 stays.",
+      "design": {
+        "section": "H53",
+        "point": "person_new on existing guardian does not count as guardian_writer"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f1a_pc",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0099",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f1a_ph1",
+            "action": "person_new",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0001",
+              "child": "c03",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:10:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:01+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f1a_ph2",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0022",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:20:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/keep",
+          "expect": [
+            {"path": "$.children[?child=c02].guardians[?person=p02].phone", "eq": "010-0000-0099"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "person_new_old_link_no_call_write",
+      "means": "PC sets p02/c02 may_call to false; phone offline queues person_new for existing p02/c02 link, then person_set may_call true with was true: person_new did not write the link, so person_set is refused changed_since and may_call stays false.",
+      "design": {
+        "section": "H53",
+        "point": "person_new on existing link does not count as link_writer"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f1b_pc",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0001",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": false
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f1b_ph1",
+            "action": "person_new",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0001",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:10:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:01+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f1b_ph2",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0001",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:20:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/keep",
+          "expect": [
+            {"path": "$.children[?child=c02].guardians[?person=p02].may_call", "eq": false}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "undo_today_does_not_hide_usual_run",
+      "means": "Phone sets today override on mon-r10 online; PC changes mon-r10 usual run to v1 16:05; phone reconnects with offline undo of its override then run_set today 15:55 with was=old usual: refused changed_since and v1 16:05 stays.",
+      "design": {
+        "section": "H53",
+        "point": "with no live run_day row, same-queue exception rests on usual_run_writer"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T11:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T11:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f2_ov",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "time_today",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:40",
+              "ends": "16:00"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T11:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f2_pc",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "usual",
+              "date": "2027-02-08",
+              "period": "term-2027-1",
+              "weekday": "mon",
+              "van": "v1",
+              "way": "home",
+              "leaves": "16:05",
+              "ends": "16:25"
+            },
+            "saw": {"gen": 1, "day": 1},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f2_ph1",
+            "action": "undo",
+            "input": {"press": "h53_f2_ov"},
+            "saw": {"gen": 1, "day": 1},
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:10:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:01+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f2_ph2",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "time_today",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:55",
+              "ends": "16:15"
+            },
+            "saw": {"gen": 1, "day": 1},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T12:20:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {"path": "$.runs[?run=mon-r10].van", "eq": "v1"},
+            {"path": "$.runs[?run=mon-r10].leaves", "eq": "16:05"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "equal_enrolment_clears_provisional",
+      "means": "Provisional child c45 already has enrolment en45 (music, 3x/week mon/wed/fri); phone offline confirms en45 with equal terms: done, day advances, and c45 is no longer provisional.",
+      "design": {
+        "section": "H53",
+        "point": "offline enrolment_set noop only when child is not provisional and child/subject match"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h53_f3_ph",
+            "action": "enrolment_set",
+            "input": {
+              "enrolment": "en45",
+              "child": "c45",
+              "subject": "music",
+              "times_per_week": 3,
+              "weekdays": ["mon", "wed", "fri"],
+              "from": "2027-02-08",
+              "preview": false
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"times_per_week": 3, "weekdays": ["mon", "wed", "fri"]},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "done"},
+            {"path": "$.day", "eq": 1}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/keep",
+          "expect": [
+            {"path": "$.children[?child=c45].provisional", "eq": false}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "h56_enrolment_end_later_refused",
+      "means": "Ending en01 on 2027-02-12, then trying to move it later to 2027-02-26 is refused with not_open and nothing is written; 2027-02-15 stays empty; enrolment_set on ended en01 is refused with not_open; moving it earlier to 2027-02-10 succeeds.",
+      "design": {
+        "section": "H56",
+        "point": "moving leaving day later and enrolment_set on ended enrolment refused with not_open"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h56_ee_1",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-12", "reason": "moved"},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T12:01:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h56_ee_later",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-26", "reason": "moved"},
+            "saw": {"gen": 1, "day": 1},
+            "was": "2027-02-12",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_open"}
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:05+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/enrolments",
+          "expect": [
+            {"path": "$.enrolments[?enrolment=en01].left", "eq": "2027-02-12"}
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:10+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-15",
+          "expect": [
+            {"path": "$.children[*].child", "not_contains": "c01"}
+          ]
+        },
+        {
+          "at": "2027-02-08T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h56_es_ended",
+            "action": "enrolment_set",
+            "input": {"enrolment": "en01", "child": "c01", "subject": "music", "times_per_week": 3, "weekdays": ["mon", "wed", "fri"], "from": "2027-02-22", "preview": false},
+            "saw": {"gen": 1, "day": 1},
+            "was": {"times_per_week": 5, "weekdays": ["mon", "tue", "wed", "thu", "fri"]},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_open"}
+          ]
+        },
+        {
+          "at": "2027-02-08T12:03:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h56_ee_earlier",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-10", "reason": "moved"},
+            "saw": {"gen": 1, "day": 1},
+            "was": "2027-02-12",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T12:03:05+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/enrolments",
+          "expect": [
+            {"path": "$.enrolments[?enrolment=en01].left", "eq": "2027-02-10"}
+          ]
+        }
+      ]
     }
   ]
 }

@@ -474,7 +474,7 @@ class StoreH32Tests(unittest.TestCase):
     # ---- no academy names/phones/places in non-P tables ----
 
     def test_09_no_academy_pii_in_non_p_tables(self) -> None:
-        needles: set[str] = set()
+        needles: set[str] = {"새 보호자", "010-0000-7711", "고친 보호자", "010-0000-7722"}
         for c in self.academy["children"]:
             needles.add(c["label"])
         for g in self.academy["guardians"]:
@@ -488,6 +488,23 @@ class StoreH32Tests(unittest.TestCase):
             needles.add(p["label"])
 
         self.svc.request("phone", "POST", "/api/press", _make_press("pii_ca", "child_absent", {"child": "c01", "date": "2027-02-08"}, was="none"))
+        p_new = _make_press(
+            "pii_pnew",
+            "person_new",
+            {"person": "p_h56_32", "label": "새 보호자", "phone": "010-0000-7711", "child": "c01", "relation": "uncle", "is_contact": True, "may_call": True},
+        )
+        p_set = _make_press(
+            "pii_pset",
+            "person_set",
+            {"person": "p_h56_32", "label": "고친 보호자", "phone": "010-0000-7722", "child": "c01", "relation": "uncle", "is_contact": True, "may_call": False},
+            was={"label": "새 보호자", "phone": "010-0000-7711", "relation": "uncle", "is_contact": True, "may_call": True},
+        )
+        _, an = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(p_new))
+        self.assertEqual(an["result"], "done", an)
+        _, aset = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(p_set))
+        self.assertEqual(aset["result"], "done", aset)
+        _, aset2 = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(p_set))
+        self.assertEqual(aset2["result"], "already", aset2)
         self.svc.freeze_day("phone", "2027-02-08")
 
         with db.connect(self.admin_dsn) as conn:

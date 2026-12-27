@@ -1137,6 +1137,17 @@ class ContractSchemaTests(unittest.TestCase):
         lines = README_PATH.read_text(encoding="utf-8").splitlines()
         self.assertLessEqual(len(lines), 80)
 
+    def test_h57_schema_cache_compiles_all_defs_in_init(self) -> None:
+        from studio.contract.check import _SchemaCache, load_schema
+
+        schema = load_schema()
+        cache = _SchemaCache(schema)
+        self.assertEqual(cache.schema_errors, [])
+        self.assertIn("#", cache.compiled_refs)
+        for name in schema["$defs"]:
+            esc = name.replace("~", "~0").replace("/", "~1")
+            self.assertIn(f"#/$defs/{esc}", cache.compiled_refs)
+
 
 if __name__ == "__main__":
     unittest.main()

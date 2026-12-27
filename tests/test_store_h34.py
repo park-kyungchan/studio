@@ -415,7 +415,28 @@ class StoreH34Tests(unittest.TestCase):
                     "receive": {"kind": "alone"},
                     "scope": "from_date",
                     "date": "2027-02-08",
-                    "weekdays": ["mon", "wed"],
+                    "weekdays": ["mon"],
+                },
+                was=[{"child": "c_j_merge", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
+            ),
+        )
+        self.svc.request(
+            "phone",
+            "POST",
+            "/api/press",
+            _make_press(
+                "j_ur_wed",
+                "ride_set",
+                {
+                    "children": ["c_j_merge"],
+                    "way": "home",
+                    "mode": "run",
+                    "run": "wed-r10",
+                    "stop": "pl03",
+                    "receive": {"kind": "alone"},
+                    "scope": "from_date",
+                    "date": "2027-02-08",
+                    "weekdays": ["wed"],
                 },
                 was=[{"child": "c_j_merge", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
             ),
@@ -1242,6 +1263,224 @@ class StoreH34Tests(unittest.TestCase):
         with db.connect(self.admin_dsn) as conn:
             after_cnt = conn.one("SELECT count(*) FROM app.access_record")[0]
         self.assertEqual(before_cnt, after_cnt, "empty /api/changes wait wrote an access_record row!")
+
+    def test_19_h56_run_set_undo_refused_while_used_missing_run_and_wrong_way(self) -> None:
+        from studio.fake.service import Service as FakeService
+        from studio import rules
+
+        self.cluster.set_clock("2027-02-08T12:00:00+09:00")
+        fake = FakeService(copy.deepcopy(self.academy), "2027-02-08T12:00:00+09:00", schema=self.schema)
+        try:
+            for name, target in (("store", self.svc), ("fake", fake)):
+                with self.subTest(service=name):
+                    # Today extra_run + ride_set -> undo refused with changed_since
+                    _, a_xr = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_xr", "run_set",
+                        {"run": "mon-xh56", "kind": "extra_run", "date": "2027-02-08", "van": "v1", "way": "home", "leaves": "16:30", "ends": "16:50"},
+                    ))
+                    self.assertEqual(a_xr["result"], "done", a_xr)
+                    _, a_rs = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_rs_xr", "ride_set",
+                        {"children": ["c01"], "way": "home", "mode": "run", "run": "mon-xh56", "scope": "today", "date": "2027-02-08"},
+                        was=[{"child": "c01", "mode": "run", "run": "mon-r10", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+                    ))
+                    self.assertEqual(a_rs["result"], "done", a_rs)
+                    _, a_u1 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_u_xr1", "undo", {"press": "h56_xr"},
+                    ))
+                    self.assertEqual((a_u1["result"], a_u1.get("code")), ("refused", "changed_since"), a_u1)
+                    # Hand over & give list for the extra run, move child off -> undo still refused
+                    _, a_lh_x = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lh_xr", "list_handed",
+                        {
+                            "issue": "iss_h57_xr",
+                            "date": "2027-02-08",
+                            "runs": [{"run": "mon-xh56", "van": "v1", "leaves": "16:30"}],
+                            "entries": [{"run": "mon-xh56", "child": "c01", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+                            "text": "16:30 c01",
+                        },
+                    ))
+                    self.assertEqual(a_lh_x["result"], "done", a_lh_x)
+                    _, a_lg_x = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lg_xr", "list_given", {"issues": ["iss_h57_xr"]},
+                    ))
+                    self.assertEqual(a_lg_x["result"], "done", a_lg_x)
+                    # Moving child off still refuses undo because driver holds a non-empty list
+                    _, a_mv = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_mv_xr", "ride_set",
+                        {"children": ["c01"], "way": "home", "mode": "run", "run": "mon-r10", "scope": "today", "date": "2027-02-08"},
+                        was=[{"child": "c01", "mode": "run", "run": "mon-xh56", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+                    ))
+                    self.assertEqual(a_mv["result"], "done", a_mv)
+                    _, a_u2_ref = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_u_xr_held", "undo", {"press": "h56_xr"},
+                    ))
+                    self.assertEqual((a_u2_ref["result"], a_u2_ref.get("code")), ("refused", "changed_since"), a_u2_ref)
+                    # Giving an empty list since lets undo succeed
+                    _, a_lhem_x = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lhem_xr", "list_handed",
+                        {"issue": "iss_h57_xre", "date": "2027-02-08", "runs": [{"run": "mon-xh56", "van": "v1", "leaves": "16:30"}], "entries": [], "text": "16:30 없음"},
+                    ))
+                    self.assertEqual(a_lhem_x["result"], "done", a_lhem_x)
+                    _, a_lgem_x = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lgem_xr", "list_given", {"issues": ["iss_h57_xre"]},
+                    ))
+                    self.assertEqual(a_lgem_x["result"], "done", a_lgem_x)
+                    _, a_u2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_u_xr2", "undo", {"press": "h56_xr"},
+                    ))
+                    self.assertEqual(a_u2["result"], "done", a_u2)
+
+                    # Extra run copied (list_handed only) refuses undo until withdrawn
+                    _, a_xr2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_xr2", "run_set",
+                        {"run": "mon-xh57", "kind": "extra_run", "date": "2027-02-08", "van": "v1", "way": "home", "leaves": "16:35", "ends": "16:55"},
+                    ))
+                    self.assertEqual(a_xr2["result"], "done", a_xr2)
+                    _, a_rs2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_rs_xr2", "ride_set",
+                        {"children": ["c01"], "way": "home", "mode": "run", "run": "mon-xh57", "scope": "today", "date": "2027-02-08"},
+                        was=[{"child": "c01", "mode": "run", "run": "mon-r10", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+                    ))
+                    self.assertEqual(a_rs2["result"], "done", a_rs2)
+                    _, a_lh_x2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lh_xr2", "list_handed",
+                        {
+                            "issue": "iss_h57_xr2",
+                            "date": "2027-02-08",
+                            "runs": [{"run": "mon-xh57", "van": "v1", "leaves": "16:35"}],
+                            "entries": [{"run": "mon-xh57", "child": "c01", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+                            "text": "16:35 c01",
+                        },
+                    ))
+                    self.assertEqual(a_lh_x2["result"], "done", a_lh_x2)
+                    _, a_mv2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_mv_xr2", "ride_set",
+                        {"children": ["c01"], "way": "home", "mode": "run", "run": "mon-r10", "scope": "today", "date": "2027-02-08"},
+                        was=[{"child": "c01", "mode": "run", "run": "mon-xh57", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+                    ))
+                    self.assertEqual(a_mv2["result"], "done", a_mv2)
+                    _, a_u2h = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_u_xr2h", "undo", {"press": "h57_xr2"},
+                    ))
+                    self.assertEqual((a_u2h["result"], a_u2h.get("code")), ("refused", "changed_since"), a_u2h)
+                    _, a_lw_x2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lw_xr2", "list_withdrawn", {"issues": ["iss_h57_xr2"]},
+                    ))
+                    self.assertEqual(a_lw_x2["result"], "done", a_lw_x2)
+                    _, a_u2w = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_u_xr2w", "undo", {"press": "h57_xr2"},
+                    ))
+                    self.assertEqual(a_u2w["result"], "done", a_u2w)
+
+                    # Usual run_set + from_date ride_set -> undo refused with changed_since
+                    _, a_ur = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_ur", "run_set",
+                        {"run": "mon-uh56", "kind": "usual", "period": "term-2027-1", "weekday": "mon", "date": "2027-02-08", "van": "v1", "way": "home", "leaves": "16:40", "ends": "17:00"},
+                    ))
+                    self.assertEqual(a_ur["result"], "done", a_ur)
+                    _, a_rs_u = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_rs_ur", "ride_set",
+                        {"children": ["c13"], "way": "home", "mode": "run", "run": "mon-uh56", "scope": "from_date", "date": "2027-02-08", "weekdays": ["mon"]},
+                        was=[{"child": "c13", "mode": "run", "run": "mon-r10", "stop": "pl03", "receive": {"kind": "alone"}}],
+                    ))
+                    self.assertEqual(a_rs_u["result"], "done", a_rs_u)
+                    _, a_uu1 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_u_ur1", "undo", {"press": "h56_ur"},
+                    ))
+                    self.assertEqual((a_uu1["result"], a_uu1.get("code")), ("refused", "changed_since"), a_uu1)
+                    # Hand over & give list for the usual run, move child off -> undo still refused
+                    _, a_lh_u = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lh_ur", "list_handed",
+                        {
+                            "issue": "iss_h57_ur",
+                            "date": "2027-02-08",
+                            "runs": [{"run": "mon-uh56", "van": "v1", "leaves": "16:40"}],
+                            "entries": [{"run": "mon-uh56", "child": "c13", "stop": "pl03", "receive": {"kind": "alone"}}],
+                            "text": "16:40 c13",
+                        },
+                    ))
+                    self.assertEqual(a_lh_u["result"], "done", a_lh_u)
+                    _, a_lg_u = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lg_ur", "list_given", {"issues": ["iss_h57_ur"]},
+                    ))
+                    self.assertEqual(a_lg_u["result"], "done", a_lg_u)
+                    # Moving child off still refuses undo because driver holds a non-empty list
+                    _, a_mv_u = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_mv_ur", "ride_set",
+                        {"children": ["c13"], "way": "home", "mode": "run", "run": "mon-r10", "scope": "from_date", "date": "2027-02-08", "weekdays": ["mon"]},
+                        was=[{"child": "c13", "mode": "run", "run": "mon-uh56", "stop": "pl03", "receive": {"kind": "alone"}}],
+                    ))
+                    self.assertEqual(a_mv_u["result"], "done", a_mv_u)
+                    _, a_uu_held = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_u_ur_held", "undo", {"press": "h56_ur"},
+                    ))
+                    self.assertEqual((a_uu_held["result"], a_uu_held.get("code")), ("refused", "changed_since"), a_uu_held)
+                    # Giving an empty list since lets undo succeed
+                    _, a_lhem_u = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lhem_ur", "list_handed",
+                        {"issue": "iss_h57_ure", "date": "2027-02-08", "runs": [{"run": "mon-uh56", "van": "v1", "leaves": "16:40"}], "entries": [], "text": "16:40 없음"},
+                    ))
+                    self.assertEqual(a_lhem_u["result"], "done", a_lhem_u)
+                    _, a_lgem_u = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_lgem_ur", "list_given", {"issues": ["iss_h57_ure"]},
+                    ))
+                    self.assertEqual(a_lgem_u["result"], "done", a_lgem_u)
+                    _, a_uu2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_u_ur2", "undo", {"press": "h56_ur"},
+                    ))
+                    self.assertEqual(a_uu2["result"], "done", a_uu2)
+
+                    # run_set with another way for an existing run is refused with invalid_input
+                    _, a_rw1 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_rw_t", "run_set",
+                        {"run": "mon-r10", "kind": "time_today", "date": "2027-02-08", "van": "v2", "way": "in", "leaves": "15:50", "ends": "16:10"},
+                    ))
+                    self.assertEqual((a_rw1["result"], a_rw1.get("code")), ("refused", "invalid_input"), a_rw1)
+                    _, a_rw2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h57_rw_u", "run_set",
+                        {"run": "mon-r10", "kind": "usual", "period": "term-2027-1", "weekday": "mon", "date": "2027-02-08", "van": "v2", "way": "in", "leaves": "15:50", "ends": "16:10"},
+                    ))
+                    self.assertEqual((a_rw2["result"], a_rw2.get("code")), ("refused", "invalid_input"), a_rw2)
+
+                    # ride_set refuses run going the other way (today and from_date)
+                    _, a_ww1 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_ww_t", "ride_set",
+                        {"children": ["c01"], "way": "in", "mode": "run", "run": "mon-r10", "scope": "today", "date": "2027-02-08"},
+                        was=[{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+                    ))
+                    self.assertEqual((a_ww1["result"], a_ww1.get("code")), ("refused", "not_found"), a_ww1)
+                    _, a_ww2 = target.request("phone", "POST", "/api/press", _make_press(
+                        "h56_ww_u", "ride_set",
+                        {"children": ["c01"], "way": "in", "mode": "run", "run": "mon-r10", "scope": "from_date", "date": "2027-02-08", "weekdays": ["mon"]},
+                        was=[{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+                    ))
+                    self.assertEqual((a_ww2["result"], a_ww2.get("code")), ("refused", "not_found"), a_ww2)
+
+            # Missing run is treated as cancelled (no_way_home fires for home; in becomes mode=none)
+            from datetime import datetime, timezone
+            ac = copy.deepcopy(self.academy)
+            bad_rides = copy.deepcopy(ac["usual_rides"])
+            for r in bad_rides:
+                if r["child"] == "c01" and r["period"] == "term-2027-1" and r["weekday"] == "mon":
+                    r["run"] = "mon-missing-in" if r["way"] == "in" else "mon-missing-home"
+            now_dt = datetime.fromisoformat("2027-02-08T12:00:00+09:00").astimezone(timezone.utc)
+            day = rules.compute_day(
+                date_str="2027-02-08", now_dt=now_dt, gen=1, version=0, academy=ac,
+                day_changes=[], run_day_overrides=[], arrivals=[], issues=[], choices=[],
+                weekday_states={}, usual_rides=bad_rides, usual_runs=ac["runs"],
+                enrolments=ac["enrolments"], deleted_children=set(), fresh_rides={},
+                reference_today="2027-02-08", arrivals_used=False,
+            )
+            c01 = next(c for c in day["children"] if c["child"] == "c01")
+            self.assertEqual(c01["in"], {"mode": "none", "run": None})
+            self.assertEqual(c01["home"], {"mode": "none", "run": None})
+            self.assertTrue(
+                any(a["code"] == "no_way_home" and a["child"] == "c01" for a in day["attention"]),
+                day["attention"],
+            )
+        finally:
+            fake.close()
 
 
 if __name__ == "__main__":

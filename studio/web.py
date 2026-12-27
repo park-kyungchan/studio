@@ -18,6 +18,7 @@ import os
 import re
 import selectors
 import socket
+import stat
 import sys
 import threading
 import time
@@ -408,7 +409,13 @@ class AppServer:
         self._sel = selectors.DefaultSelector()
         self._pending: dict[socket.socket, _PendingConn] = {}
 
-        if self.socket_path.exists():
+        try:
+            st = os.lstat(self.socket_path)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISSOCK(st.st_mode):
+                raise RuntimeError(f"socket path exists and is not a socket: {self.socket_path}")
             self.socket_path.unlink()
         self.socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
         self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
