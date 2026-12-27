@@ -1545,6 +1545,17 @@ if args[:1] == ["exec"]:
                     rules, _ = _parse_pg_hba(open(hba_p, encoding="utf-8").read()) if os.path.exists(hba_p) else ([], False)
                 sys.stdout.write(json.dumps(rules) + "\\n")
             sys.exit(rc)
+        if "pg_settings" in sql:
+            sys.stdout.write(json.dumps({{
+                "log_error_verbosity": "terse",
+                "log_statement": "none",
+                "log_min_error_statement": "panic",
+                "log_min_messages": "fatal",
+                "log_parameter_max_length": "0",
+                "log_parameter_max_length_on_error": "0",
+                "log_min_duration_statement": "-1",
+            }}) + "\\n")
+            sys.exit(0)
         if "pg_ident_file_mappings" in sql:
             rc = int(st.get("ident_query_rc", 0))
             if rc == 0:
