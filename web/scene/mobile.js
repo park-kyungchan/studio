@@ -56,9 +56,9 @@ export function createMobile({ stage, still, onPiece, onPlate, board, drawn = ()
       if (flock.length && !(pulled && pulled.body === B)) { B.fly = { x: newcomer ? p.x : B.x, y: newcomer ? -40 : B.y, wait: flock.indexOf(p.key) * MOVE.flock, from: null, spin: 0 }; B.e.classList.add('landing'); } else if (anew || resized) { land(B); if (!moves() || resized) { B.x = p.x; B.y = p.y; } }
       else if (again && was && !(pulled && pulled.body === B) && Math.hypot(was.x - p.x, was.y - p.y) > 3) { if (moves()) { B.fly = { x: B.x, y: B.y, wait: 0, from: null, slides: true }; B.e.classList.add('landing'); } else { land(B); B.x = p.x; B.y = p.y; } }      // the wall of names closes up for an open van: here too the names stand at once and only the metal moves
       if (was && B.flip !== s.flip && !still) B.turned = Math.PI * 2, B.turn = 0; B.flip = s.flip;
-      const sig = [p.name, p.tell, p.tag, p.tagKind, p.badge, p.mark, s.paint, p.hollow, p.font, s.held, s.member].join('|');
+      const sig = [p.name, p.tell, p.tag, p.tagKind, p.badge, p.mark, s.paint, p.hollow, p.font, s.held, s.member, s.sending, s.say].join('|');
       if (B.sig !== sig) {
-        B.sig = sig; B.e.className = ['piece', 'on-' + s.paint, p.hollow && 'hollow', p.mark && 'is-' + p.mark, s.held && 'held', s.member && 'member', B.fly && 'landing'].filter(Boolean).join(' '); B.e.dataset.child = p.child; B.e.dataset.name = p.name; B.e.dataset.as = [p.mark, p.badge].filter(Boolean).join('+'); B.e.dataset.way = p.key.split(':')[0].replace('-was', ''); B.e.dataset.tag = p.tag; B.e.setAttribute('aria-label', [p.name + (p.tell ? ' ' + p.tell : ''), p.tag, s.say].filter(Boolean).join(', '));
+        B.sig = sig; B.e.className = ['piece', 'on-' + s.paint, p.hollow && 'hollow', p.mark && 'is-' + p.mark, s.held && 'held', s.member && 'member', s.sending && 'sending', B.fly && 'landing'].filter(Boolean).join(' '); B.e.dataset.child = p.child; B.e.dataset.name = p.name; B.e.dataset.as = [p.mark, p.badge].filter(Boolean).join('+'); B.e.dataset.way = p.key.split(':')[0].replace('-was', ''); B.e.dataset.tag = p.tag; B.e.setAttribute('aria-label', [p.name + (p.tell ? ' ' + p.tell : ''), p.tag, s.say].filter(Boolean).join(', '));
         B.e.replaceChildren(h('i', { class: 'metal' }), h('span', {}, h('b', {}, p.name), (p.tell || p.tag) && h('small', { class: 'tag ' + p.tagKind }, [p.tell, p.tag].filter(Boolean).join(' '))), p.badge ? h('u', { class: 'badge ' + p.badge }, p.badge === 'came' ? '✓' : '?') : '');
       }
       B.e.dataset.run = p.run || p.arm; B.e.setAttribute('aria-pressed', String(!!s.held));
@@ -104,7 +104,7 @@ export function createMobile({ stage, still, onPiece, onPlate, board, drawn = ()
     painter.draw({ bodies: [...bodies.values()], plates: [...arms.values()].filter(A => !A.to.bare), falling, wires, light, dt }); drawn(); if (busy) wake(); else before = 0;
   }
   return {
-    show, use, wake, room, gust, get plan() { return plan; },
+    show, use, wake, clear, room, gust, get plan() { return plan; },
     body: e => [...bodies.values()].find(b => b.e === e), pull(p) { pulled = p; wake(); },
     // where every name and plate stands, cut off at the edge of the stage, in the order in which they lie on each other
     boxes(s) { const x = s.left, y = s.top - stage.scrollTop; return lying.map(o => [o.name, x + o.left, Math.max(s.top, y + o.top), x + o.left + o.bw, Math.min(s.bottom, y + o.top + o.bh)]).filter(b => b[4] > b[2]); },

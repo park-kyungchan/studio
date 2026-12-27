@@ -1,0 +1,12 @@
+// Her days off, without a browser: which days a press turns, and what a day is.
+import test, { after } from 'node:test'; import assert from 'node:assert/strict';
+import { between, inRow, offState, turns, weeksFrom } from '../day/off.js'; import { readDay } from '../day/rules.js'; import { far } from './service.mjs'; import { DAYS } from '../practice/academy.js';
+const S = await far(); after(() => S.stop()); await S.practice(DAYS.usual, '11:59'); const base = (await S.day(DAYS.usual)).base;
+const seen = { '2027-01-01': { kind: 'public_holiday', state: 'closed' }, '2026-12-30': { kind: 'own', state: 'closed' }, '2026-12-31': undefined }, at = d => offState(d, d in seen ? seen[d] : null, null), WEEK = between('2026-12-27', '2027-01-02'), T = '2026-12-29';
+
+test('a page is five whole weeks from Sunday, and the next one goes on without a gap', () => { const a = weeksFrom(T, 0), b = weeksFrom(T, 1); assert.equal(a.length, 5); assert.deepEqual(a[0], WEEK); assert.equal(between(a[4][6], b[0][0]).length, 2); });
+test('closing a week leaves out what is past, the weekend, what is closed and what is not read', () => assert.deepEqual(turns(WEEK, 'closed', T, at), ['2026-12-29']));
+test('opening a week leaves the holiday closed; a press on the holiday alone opens it', () => { assert.deepEqual(turns(WEEK, 'open', T, at), ['2026-12-30']); assert.deepEqual(turns(['2027-01-01'], 'open', T, at), ['2027-01-01']); });
+test('her press counts before the service has answered, and shows that it waits', () => { assert.deepEqual(offState('2026-12-29', null, 'closed'), { kind: 'own', closed: true, known: true, waits: true }); assert.equal(offState('2027-01-01', seen['2027-01-01'], 'open').closed, false); assert.equal(offState('2027-01-02', undefined, null).kind, 'weekend'); });
+test('a stretch over a weekend is one stretch, one with a school day in it is not', () => { assert.ok(inRow(['2027-01-08', '2027-01-11'])); assert.ok(!inRow(['2027-01-11', '2027-01-13'])); assert.deepEqual(between('2027-01-13', '2027-01-11'), between('2027-01-11', '2027-01-13')); });
+test('why there are no lessons: hers, a holiday, neither when it is opened', () => { const rest = more => readDay({ ...base, ...more }, [], 720).rest; assert.equal(rest({}), null); assert.equal(rest({ holiday: 'closed', closedKind: 'own' }), 'own'); assert.equal(rest({ holiday: 'closed', closedKind: 'public_holiday' }), 'public_holiday'); assert.equal(rest({ holiday: 'open', closedKind: 'public_holiday' }), null); });

@@ -2,7 +2,7 @@
 // is over), and the server does not answer or does not take what is pressed.
 import { h } from '../kit/dom.js';
 import { button, twoLines } from '../kit/parts.js';
-import { act, ask, clash, everyOf, holiday, late as lateWords, label, line, receiver, relationWord, same } from '../words/ko.js';
+import { act, ask, clash, everyOf, holiday, late as lateWords, label, line, receiver, relationWord, same, why } from '../words/ko.js';
 
 // a copied text that says something that is no longer so: only she knows whether it went out. "Sent" makes a new text wait; "not sent" ends the matter
 export function sentStrip(app) {
@@ -24,11 +24,15 @@ export function choiceStrip(app) {
   const word = v => c.aspect === 'presence' ? clash.presence[v] : c.aspect === 'tell' ? v || clash.noTell : c.aspect === 'stop' ? stopped(v) : c.aspect === 'receiver' ? called(v) : !v ? clash.none : [v.run && day.run(v.run) ? clash.ride(day.run(v.run)) : clash[v.mode] || clash.none, differs('receive') && v.receive && called(v.receive), differs('stop') && stopped(v.stop)].filter(Boolean).join(' · ');
   return h('section', { class: 'asking', role: 'alert', 'data-ask': 'choice', 'data-about': [c.press, c.child, c.aspect, c.weekday].filter(Boolean).join(' ') }, h('p', {}, twoLines(...clash.title(k, day.choices.length - 1, c.weekday && everyOf([c.weekday])))), h('div', { class: 'two' }, button('line', twoLines(...clash.now(word(c.current)).reverse()), 'keep-now', () => app.choose(c, 'current')), button('fill', twoLines(...clash.mine(word(c.mine)).reverse()), 'take-mine', () => app.choose(c, 'mine'))));
 }
-// presses made without the line that the server did not take, because the other device had said something newer: which they were and what holds now. Stays until she has read it
+// what the service did not do, whatever it was and however it was pressed: all of them by name, why, and what holds now. It hangs right under the header, over every wall and sheet, until
+// she has read it, also after a reload and on every page of this device (server/line.js, late). The one that the open sheet "clash" is about stands there
 export function lateStrip(app) {
-  const { late } = app.ui, { day } = app; if (app.looking || !late.length) return null;
-  const rows = late.slice(-3).map(({ press, child, why }) => { const { input: i, action } = press, r = action === 'run_set' && day.run(i.run); return h('li', {}, h('b', {}, lateWords.what(press, child, app.vanOf)), h('small', {}, why + (r ? ' · ' + lateWords.now(r) : action === 'day_closed' && i.date === day.base.date && day.holiday ? ' · ' + lateWords.day(day.holiday) : ''))); });
-  return h('section', { class: 'asking', role: 'alert', 'data-ask': 'late' }, h('p', {}, twoLines(...lateWords.title(late.length))), h('ul', {}, rows), button('fill', lateWords.read, 'late-read', app.lateRead));
+  const day = app.current || app.day, late = app.line.late.filter(p => !(app.ui.sheet === 'clash' && app.ui.clash && app.ui.clash.press === p.press)); if (!late.length) return null;
+  // a van or a ride that does not stand on that day: what she can do about it depends on what she pressed
+  const unfound = p => { const { input: i, action } = p, days = i.scope === 'from_date'; return action === 'ride_set' && i.run || action === 'driver_knows' ? (days ? why.noVanThen : why.noVan) : ['receiver_set', 'stop_set'].includes(action) && days ? why.noRideThen : null; }, rides = run => !!day.run(run) && day.list(run).length > 0;
+  const reason = p => { const { code, result } = p.r || {}; return code === 'not_found' && unfound(p) ? unfound(p) : code === 'changed_since' && p.action === 'undo' && p.back && p.back.action === 'run_set' && !p.back.was && rides(p.back.input.run) ? why.ridden : p.action === 'choice_set' && ['changed_since', 'not_found'].includes(code) ? why.settled : result === 'gone' ? why.gone : result === 'stale' ? why.stale : result === 'choose' ? why.choose : code === 'changed_since' && !p.line ? lateWords.newer : why[code] || why.other; }, one = late.every(p => reason(p) === reason(late[0])) && late.length > 1, title = lateWords.title(late.length);
+  const rows = late.map(p => { const { input: i, action } = p, id = app.about(p), r = action === 'run_set' && day.run(i.run), now = r ? lateWords.now(r) : action === 'day_closed' && i.date === day.base.date && day.holiday ? lateWords.day(day.holiday) : null, small = [p.date !== day.base.date && p.date && lateWords.on(p.date), !one && reason(p), now].filter(Boolean).join(' · '); return h('li', {}, h('b', {}, lateWords.what(p, id && day.kid(id), app.vanOf, day.run) + (p.back === true ? ' ' + act.undo : '')), small && h('small', {}, small)); });
+  return h('section', { class: 'asking late', role: 'alert', 'data-ask': 'late', 'data-about': late.map(p => p.press).join(' ') }, h('p', {}, twoLines(title[0], one ? reason(late[0]) : title[1])), h('ul', { tabindex: 0 }, rows), button('fill', lateWords.read, 'late-read', () => app.lateRead(late.map(p => p.press))));
 }
 // a public holiday that nobody has decided: one press, and the day is one or the other
 export function holidayStrip(app) {
@@ -39,7 +43,7 @@ export function holidayStrip(app) {
 export function sameStrip(app) {
   const { day } = app, pair = app.looking ? null : day.twins()[0]; if (!pair) return null; const [keep, merge] = pair.map(day.kid), off = app.line.away != null || !!app.line.trouble;
   return h('section', { class: 'asking', role: 'alert', 'data-ask': 'same' }, h('p', {}, twoLines(...same.title(keep))), h('ul', {}, [keep, merge].map(k => h('li', {}, h('b', {}, label(k)), ' ' + same.row(k.home.run && day.run(k.home.run), k)))), h('p', { class: 'note' }, off ? line.needs : same.note),
-    h('div', { class: 'two' }, button('line', twoLines(...same.apart), 'apart', () => app.apart(pair)), button('fill', twoLines(...same.join), 'join', () => app.join(pair), { disabled: off })));
+    h('div', { class: 'two' }, button('line', twoLines(...same.apart), 'apart', () => app.apart(pair)), button('line', twoLines(...same.join), 'join', () => app.join(pair), { disabled: off })));
 }
 const wordOf = (day, child, id) => { const g = day.people(child).find(g => g.person === id); return relationWord(g ? g.relation : 'other', g && g.label); };
 export function awayLine(app) {

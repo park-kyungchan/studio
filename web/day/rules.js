@@ -43,6 +43,7 @@ function fold(base, presses) {
   };
   for (const p of presses) {
     if (gone.has(p.press) || taken.has(p.press)) continue; if (lasting(p) && p.input.way === 'home' && (p.action === 'ride_set' || p.action === 'receiver_set')) lasts(p); if (!concerns(base, p)) continue; const i = p.input, k = i.child && kids.get(i.child), way = i.way && wayIn(i.way);
+    if (p.waits) { const q = p.action === 'undo' ? p.back || presses.find(x => x.press === i.press) : p; for (const id of q ? q.input.children || [q.input.child] : []) if (kids.has(id)) kids.get(id).waits = true; }      // her wish is shown at once, and that it is still on its way
     if (p.action === 'undo') { if (p.back && taken.has(i.press) && !undone.has(i.press)) back(p.back, p.at); continue; }
     if (p.action === 'child_absent' && k) { if (k.came != null) k.here = true; else k.absent = true; k.only.add('presence'); }
     if (p.action === 'child_back' && k) { k.absent = k.here = false; k.only.add('presence'); put.set(k.child, p.at); }
@@ -65,9 +66,9 @@ function fold(base, presses) {
     if (p.action === 'day_closed' && i.date === base.date) holiday = i.state;
     if (p.action === 'choice_set') settled.add(question(i));
     if (p.action === 'list_handed') issues.push({ id: i.issue, ...telling(i), text: i.text, handed: p.at, given: null, known: [], mine: true });
-    if (p.action === 'list_given') { if (i.issues) issues.forEach(l => { if (i.issues.includes(l.id)) l.given ??= p.at; }); else issues.push({ id: p.press, ...telling(i), text: null, handed: null, given: p.at, known: [], mine: true }); }
+    if (p.action === 'list_given') { if (i.issues) issues.forEach(l => { if (i.issues.includes(l.id) && l.given == null) { l.given = p.at; l.waits = p.waits; } }); else issues.push({ id: p.press, ...telling(i), text: null, handed: null, given: p.at, waits: p.waits, known: [], mine: true }); }
     if (p.action === 'list_withdrawn') issues.splice(0, issues.length, ...issues.filter(l => !(i.issues.includes(l.id) && l.given == null && !l.known.length)));
-    if (p.action === 'driver_knows') { const known = run => ({ vanId: runs.get(run)?.vanId, at: p.at, how: i.how, mine: true }); if (i.issue) issues.forEach(l => { if (l.id === i.issue) l.known.push(known(i.run)); }); else issues.push({ id: p.press, ...telling(i), text: null, handed: null, given: null, known: [...new Map(i.runs.map(r => [r.van, { ...known(r.run) }])).values()], mine: true }); }
+    if (p.action === 'driver_knows') { const known = run => ({ vanId: runs.get(run)?.vanId, at: p.at, how: i.how, mine: true, waits: p.waits }); if (i.issue) issues.forEach(l => { if (l.id === i.issue) l.known.push(known(i.run)); }); else issues.push({ id: p.press, ...telling(i), text: null, handed: null, given: null, known: [...new Map(i.runs.map(r => [r.van, { ...known(r.run) }])).values()], mine: true }); }
   }
   // a van that does not go takes nobody
   kids.forEach(k => { for (const way of ['to', 'home']) if (k[way].run && runs.get(k[way].run)?.cancelled) k[way] = { none: true }; });
@@ -160,7 +161,7 @@ export function readDay(base, presses, now, memory = {}) {
   const waiting = all.filter(run => !over(run) && differs(run) && copyOf(run) && fits(run));
   const lying = all.filter(run => !over(run) && copyOf(run) && fits(run));      // the same, and also the whole day copied although nothing differs: one press still says that it went out
   // what stands on the van: the last thing he heard today, as long as it still is the list
-  const sent = run => { const { last } = told(run); if (!last || differs(run)) return null; const k = knownBy(last, run); return { at: Math.max(last.given ?? -1, k ? k.at : -1), known: k ? k.at : null, how: k && k.how }; };
+  const sent = run => { const { last } = told(run); if (!last || differs(run)) return null; const k = knownBy(last, run); return { at: Math.max(last.given ?? -1, k ? k.at : -1), known: k ? k.at : null, how: k && k.how, waits: !!(k ? k.waits : last.waits) }; };
 
   // ---- the ten minutes before a run home: who gets ready, and what changed after they got ready
   function touches(p, id) { const q = p.action === 'undo' ? p.back || presses.find(x => x.press === p.input.press) : p; return !!q && !!q.input && (q.input.child === id || (q.input.children || []).includes(id)); }
@@ -205,7 +206,7 @@ export function readDay(base, presses, now, memory = {}) {
     arrivals: every.some(id => kid(id).came != null), presence, due: id => due(kid(id)),
     give: () => asking('give').length ? complete() : [],                                          // the runs of the text that has to go out
     urgent: () => asking('give').some(run => phase(run) !== 'open'),                              // not before that does anything push her: corrections are collected
-    lastingOnly: run => { const d = difference(run); return !!change(run) && [...d.out, ...d.added, ...d.other].every(e => !kid(e.child).only.size); },            // nothing was changed today: the usual itself is another one than he knows
+    lastingOnly: run => { const d = difference(run), r = R.get(run), usual = (W.week[WEEKDAYS[base.weekday]] || { runs: [] }).runs; return !!change(run) && !r.cancelled && (!d.moved || r.way === 'home' && usual.some(u => u.vanId === r.vanId && u.leavesAt === r.leavesAt)) && [...d.out, ...d.added, ...d.other].every(e => !kid(e.child).only.size); },            // nothing was changed today, neither a child nor the van: the usual itself is another one than he knows. In doubt (the week holds no vans that bring children) it is said to be for today
     whole: () => all.filter(run => !over(run) && (list(run).length > 0 || differs(run))),            // the whole day as one text
     complete,                                                                                     // what waits, with a run she asks for
     handed: () => waiting,                                                                        // copied, still right, and not yet marked as sent
@@ -217,6 +218,7 @@ export function readDay(base, presses, now, memory = {}) {
     ready: () => all.filter(r => phase(r) === 'ready').map(readyList),
     self: way => order.filter(id => { const k = kid(id); return !k.absent && !k[way].run && !(way === 'home' && k.home.none); }), absent: () => order.filter(id => kid(id).absent),
     noWay, noReceiver: () => byVan(unknown), loud, daysOf, openCalls: () => every.reduce((n, id) => n + daysOf(id).filter(d => d.receive.unknown).length, 0), unsure, holiday: W.holiday,
+    rest: W.holiday === 'closed' ? base.closedKind || 'own' : [0, 6].includes(base.weekday) && W.holiday !== 'open' && !all.length ? 'weekend' : null,      // no lessons on this day, and why. A Saturday for which the service holds vans is a day like any other
     noVanHome: !all.some(r => R.get(r).way === 'home') && noWay().length > 0,                         // a weekday whose way home nobody has made yet
     notKnown, uncalled, isUncalled: id => isUncalled(kid(id)), vanGone, sameName, here: () => order.filter(id => kid(id).here), lastPress, leftFor, people: child => [...W.people].filter(([k]) => k.startsWith(child + ' ')).map(([k, g]) => ({ ...g, person: k.slice(child.length + 1) })),
     choices: inRow(base.choices.filter(c => !W.settled.has(question(c)))),

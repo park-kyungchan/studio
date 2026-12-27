@@ -21,17 +21,18 @@ The first scene of the app: one afternoon of two vans and 45 invented children, 
 | `day/text.js` | the text for the chat, which drivers and teachers read: on top who was taken out or added, then time and van first, below it who rides. Pure; `test/text.test.mjs` holds it to `cases/text.json` |
 | `day/time.js` | minutes and dates, and the clock: the server's time, carried on by the device |
 | `server/contract.js` | the only door to the server; when the contract moves, change this file and `day/wire.js` |
-| `server/line.js` | presses are kept on the device, sent in order, count once; what the server did not take is told, never dropped in silence |
+| `server/line.js` | presses are kept on the device, each a record of its own, sent in order, count once; what the service did not do is kept as `late` until she has read it |
 | `server/door.js` | why the server says "denied": it gives the state of a device it knows; for one it does not know this file finds out whether the device or the login is new |
 | `sw.js`, `kept.js`, `server/renew.js` | the page's own files on the device, each with its fingerprint, and the quiet moment at which a new version takes over |
 | `day/names.js` | what she types: names and stops, and when two are the same |
+| `day/off.js` | the days off: which weeks a page of the calendar shows, what a day is, which days a press turns. Pure |
 | `scene/layout.js` | what hangs where, on both walls. Pure |
 | `scene/mobile.js`, `scene/metal.js`, `scene/flat.js`, `scene/hand.js` | letters and movement; the painter in 3D; the painter without; pulling with the finger |
 | `scene/aim.js` | what a press means: the button that was drawn under the finger when it came down, or nobody |
-| `parts/` | header, dock, strips, sheets, boards, van, and `door.js` (the sign on the wall when there is no day to show): each a function `(app) -> element` |
+| `parts/` | header, dock, strips, sheets, boards, van, `off.js` (the calendar of the days off), `rest.js` (the sign on a day off), and `door.js` (the sign on the wall when there is no day to show): each a function `(app) -> element` |
 | `app.js` | joins them; holds what is held; the only place that makes a press |
 | `practice/` | clock, draft weekday, dead server, pretended chat, `academy.js` (45 invented children, given to the invented service by `/test/reset`) and `first.js` (the first real week: 73 children, everything a draft; `#day=first-mon` to `first-fri`). Stands OUTSIDE the app and is made only when the session says `practice` |
-| `walk/` | `finger.mjs` (order S6: never the wrong child); `miss.mjs` (order S7: what she sees when a press does not count); the browser checks, each visitor with an invented service of its own: `walk.mjs` (the Lead's table as a script), `own.mjs`, `repair.mjs` (order S2), `round4.mjs` (the cases of order S3); `first.mjs` (order S5: the first real week, invented); `real.mjs` (orders S4, S5) against the real service with running clocks; `browser-help.mjs` (hands and eyes), `pictures.mjs` |
+| `walk/` | `off.mjs` (order S9: her days off); `unsaid.mjs` (order S8: nothing refused unseen, nothing done before it is); `stamp.mjs` (kept.js, made on the check PC); `finger.mjs` (order S6: never the wrong child); `miss.mjs` (order S7: what she sees when a press does not count); the browser checks, each visitor with an invented service of its own: `walk.mjs` (the Lead's table as a script), `own.mjs`, `repair.mjs` (order S2), `round4.mjs` (the cases of order S3); `first.mjs` (order S5: the first real week, invented); `real.mjs` (orders S4, S5) against the real service with running clocks; `browser-help.mjs` (hands and eyes), `pictures.mjs` |
 | `lib/`, `kit/fonts/` | three.js 0.182 (a cut, MIT) and two typefaces (OFL), each with its licence. `lib/three.entry.js` says what the cut holds |
 
 ## What the app remembers between two presses (`ui` in `app.js`)
@@ -43,7 +44,9 @@ The first scene of the app: one afternoon of two vans and 45 invented children, 
 | `work` | `null`, or `{ kind: 'look' \| 'calls', later, last }`: she answers for one child after the other, and `next()` puts the next one there; `later` = the ones she put off |
 | `every`, `only` | "on every day it comes": said once for all children nobody is known for (`every`), or for one child that has somebody (`only`) |
 | `born`, `into` | the child she has just typed in, until its way home, who is called and its stop are said (`grow()` opens the next question); the van or wall it was typed for |
-| `say` | what the header says about the last press, for 20 s |
+| `say` | what the header says about the last press, for 20 s; `on` = the presses it speaks of that the service has not answered yet |
+| `odd` | a time she typed that is asked about (`oddTime` in `day/time.js`) |
+| `off`, `offAt` | the open calendar (`page`, `ask` = days that include today and wait for her yes, `lost` = the server did not answer); what a date is, her unanswered press included |
 
 `app.names` says whether the wall of names hangs. Everything else is computed anew from `app.day` in `refresh()`; nothing is patched.
 
@@ -56,7 +59,7 @@ The first scene of the app: one afternoon of two vans and 45 invented children, 
 - The person marked "not to be called" for a child stands in no text: the child stands out until she names another. Nothing says that anybody may not take a child, and nothing blocks (`test/kit.test.mjs`, "words that are gone").
 
 ## When the server says something else
-- `stale` (a text copied from an older list): the sheet `clash` shows what is true and what she copied. `choose` (two devices, two answers): the strip `choice`; until she chose, the server's value holds. `refused`: the header says why, and the screen goes back to what is true.
+- `stale` (a text copied from an older list): the sheet `clash` shows what is true and what she copied. `choose` (two devices, two answers): the strip `choice`; until she chose, the server's value holds. Everything else that is not done: the strip `late`, and the screen goes back to what is true.
 - Away: the line under the header says since when and how many presses wait. A phone shows the last day it read; a PC keeps no lists and, opened without the server, shows only that. Another contract version: it says so and keeps the presses.
 
 ## The door, and the page without a server
@@ -89,10 +92,26 @@ On the wall of names, "새 아이" (new child): the name, then the grammar of ev
 - `walk/finger.mjs` proves it: a processor six times slower, a second device, pictures of its own. `ARGS=without` takes the rule out, and then it must fail.
 
 ## Several questions, several answers
-- A press made **without the line** that the server refuses (`changed_since`: the other device said something newer) stands in the strip `late` with its name and what holds now, until she has read it. After a reload it is gone: names are not kept for it. One made with the line is told in the header.
+- What the service refuses, however it was pressed, stands in the strip `late` (next section).
 - "From now on" asks once for each weekday. `choices` carry `weekday`; the strip names it ("매주 월요일", every Monday), `choice_set` sends it back, and an answer settles only its own (`question` in `day/rules.js`). The questions of one press stand one after another, in the order of the week.
 - One touch that was several presses (`act`) is taken back as several. `undid()` waits for the last answer and then says by weekday what went back and what did not (`K.partOf`).
 - **A detour, until the service is repaired:** `pressBack()` in `app.js`. The real service refuses (`changed_since`) to take back a lasting receiver of a ride marked `please_look`, because `current_usual_rides_for_target` in `002_van.sql` leaves that mark out. The weekdays that still hold what she pressed go back by the opposite press. Case `first` of `walk/real.mjs` fails without it.
+
+## Nothing unsaid (order S8, `walk/unsaid.mjs`)
+- **Not done is never unseen.** The line writes `late` in the same moment in which a press stops waiting. The strip hangs right under the header, over every wall and sheet, names every such press, what it was, why, and what holds now, and stays, also over a reload and on both pages of one device, until she presses "알겠어요" (I see). Only an answer that asks again by itself is taken out (`line.read` in `app.js`): a question asked anew, the sheet `clash`, an undo that went back another way.
+- **Done is said when the service has said it.** Her wish stands on the wall at once. `app.say(words)` belongs to the presses of that very touch (`touch`): until all are answered the header shows the wish (the fourth word of an entry in `told`, where the first one claims that something is done) and under it "보내는 중이에요" (on its way) or "적어 두었어요" (written down), letters on a dotted line. A van gets its ✓ with the answer, a name on the wall the dotted line only after 0.7 s. `waits` in `day/rules.js` carries it.
+- **One act of hers is one undo**: presses made by one touch carry one `act`. The button carries the number of the press that it names, and takes back that one or nothing. An arrival that "not today" had deleted cannot be undone at the service: it is written anew, with the time of now, and the words say so.
+- **A second tap is no second answer**: within 600 ms at the same place it counts for nobody and says "두 번 눌렸어요" (pressed twice). Writing in between ends that.
+- **First which copy, then the presses.** Before it sends, the line knows for 15 s at most which generation the server holds; the beat of 5 s keeps that fresh, so a press of the ordinary day waits for nothing. Two pages of one device send one at a time (`navigator.locks`).
+- **Times**: `at()` for a van in short (the morning is always named), `fully()` in a sentence. A time she types that is past, before noon, after ten in the evening or two hours away is asked about, never refused.
+- That a van has arrived the page does not know, only that its time is over; no word may say more.
+
+## Her days off (order S9, `walk/off.mjs`)
+- **Where**: "다른 날" (another day), then "쉬는 날" (days off). The ordinary day pays nothing: no strip, no request; the calendar is read only when it is opened.
+- **How**: one press turns a day, the button at the end of a wire a week, a finger sideways a stretch. Three presses for a day as for a week, one back. Only closing today is asked about, because it takes down the lists of today. Opening a week leaves its public holidays closed; a holiday is opened by a press on it alone.
+- **Three kinds, three forms**: hers is dark metal, a public holiday a red frame, a weekend only a number; nobody can open a weekend here, but one for which the service holds vans is an ordinary day (`rest` in `day/rules.js`).
+- **What the service lacks**: one answer for a span. `readOff` asks `/api/day/<date>` for each weekday, five at a time; `closed` in `server/line.js` keeps what was read, so the calendar stands at once and without a line. A change made on the other device is seen when the calendar is opened or paged.
+- **The page tells no driver and no parent of a day off.** It says so where she closes it.
 
 ## How to add a part
 1. **Words first**, in `words/ko.js`. Would a woman who never saw the app have to ask what it means? Then find another word. Checks quote words: after a change look for the old one in `walk/` and `test/`.
@@ -128,7 +147,9 @@ bash web/make/on-pc.sh web/walk/real.mjs <pictures>      # the cases against the
 bash web/make/on-pc.sh web/walk/first.mjs <pictures>     # the first real week, both sizes, a minute; ARGS="pc friday" a part
 LANES=4 ARGS="flat" bash web/make/on-pc.sh web/walk/finger.mjs <dir>      # 300 presses for each size; ARGS="solid" with LANES=2 in 3D
 bash web/make/on-pc.sh web/walk/miss.mjs <dir>            # the slip, a slow device, a late press
-node web/make/kept.mjs                               # after every change below web/
+node web/make/kept.mjs                               # after every change below web/; where nothing may run: on-pc.sh web/walk/stamp.mjs <dir>, then copy <dir>/kept.js
+bash web/make/on-pc.sh web/walk/off.mjs <dir>        # her days off; against the real service: ARGS=off with real.mjs, at any hour
+bash web/make/on-pc.sh web/walk/unsaid.mjs <dir>     # what is refused, on its way, pressed twice, in two pages; a minute and a half
 bash web/make/on-pc.sh test                          # everything without a browser, on the check PC; half a minute
 bash web/make/on-pc.sh web/walk/walk.mjs <pictures>  # the walk whole, on the check PC, never on the server
 LANES=2 ARGS="phone-flat pc-flat C7 C8" bash web/make/on-pc.sh web/walk/walk.mjs <pictures>      # a part: sizes phone, pc, phone-flat, pc-flat; then steps. Flat is five times as fast; more than two pages in 3D choke the PC

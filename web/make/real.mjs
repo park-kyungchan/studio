@@ -6,10 +6,11 @@ const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), RO
 
 process.setMaxListeners(50);
 export const TOO_LATE = 'too late in the day in Seoul: the vans of an afternoon no longer fit before midnight; after midnight it runs again';
-export async function real(port = 0, { academy = null, weekday = 'mon' } = {}) {      // academy: another one than that of the contract (practice/first.js), with this weekday put on today
+export async function real(port = 0, { academy = null, weekday = 'mon', morning = false } = {}) {      // academy: another one than that of the contract (practice/first.js), with this weekday put on today
+  // morning: the vans of today are laid out as if it were nine o'clock, so that a check about OTHER days runs at any hour
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-real-')), sock = path.join(dir, 's'), list = path.join(dir, 'must-not-undo'), files = path.join(dir, 'web'), quiet = { cwd: ROOT, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } };
   fs.cpSync(WEB, files, { recursive: true });                              // a copy, so that a check can put a newer version there
-  if (academy) fs.writeFileSync(path.join(dir, 'academy.json'), JSON.stringify(academy)); const base = spawn('python3', ['web/make/real.py', ...(academy ? [path.join(dir, 'academy.json'), weekday] : [])], { ...quiet, stdio: ['pipe', 'pipe', 'inherit'] }); process.once('exit', () => base.stdin.end());
+  if (academy) fs.writeFileSync(path.join(dir, 'academy.json'), JSON.stringify(academy)); const base = spawn('python3', ['web/make/real.py', ...(academy ? [path.join(dir, 'academy.json'), weekday] : [])], { ...quiet, env: { ...quiet.env, ...(morning ? { STUDIO_REAL_AT: new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10) + 'T09:00:00+09:00' } : {}) }, stdio: ['pipe', 'pipe', 'inherit'] }); process.once('exit', () => base.stdin.end());
   const db = await new Promise((ok, no) => { let s = ''; base.stdout.on('data', d => { s += d; if (s.includes('\n')) ok(JSON.parse(s)); }); base.once('exit', c => { fs.rmSync(dir, { recursive: true, force: true }); no(new Error(c === 3 ? TOO_LATE : 'the database does not start: ' + c)); }); });
   await new Promise((ok, no) => execFile('python3', ['-m', 'studio', 'app', 'list-begin', list], quiet, (e, out, err) => e ? no(new Error('list-begin: ' + out + err)) : ok()));      // the service does not start without the list of what a restored copy must not bring back
   const S = { url: '', login: HER, today: db.today, files, dir, contract: 2, cut: new Set(), hang: new Set(), log: [], child: null };

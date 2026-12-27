@@ -19,4 +19,7 @@ export function makeClock(store, tick = Date.now) {
   };
 }
 export const momentIn = (iso, date) => iso == null ? null : Math.round((Date.parse(iso) - Date.parse(date + 'T00:00:00+09:00')) / 1000) / 60;
+// a time she typed: is it one at which a van of the academy leaves? 'past' (today only: now), 'early' (before noon), 'late' (from ten in the evening), 'far' (two hours and more
+// from where it stood), or null. It is asked about, never refused: a van may have left late, and on a holiday it may go in the morning
+export const oddTime = (m, { now = null, was = null } = {}) => m < 720 ? 'early' : m >= 1320 ? 'late' : now != null && m <= now ? 'past' : was != null && Math.abs(m - was) >= 120 ? 'far' : null;
 export const weekday = date => new Date(date + 'T00:00:00Z').getUTCDay();

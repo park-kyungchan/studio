@@ -32,8 +32,10 @@ export async function visit(b, size, hash = '', { motion = 'reduce', ratio, mate
     throw new Error('never came into sight: ' + sel);
   };
   V.press = sel => /act=copy/.test(sel) ? alone(async () => { await press(sel); V.copied = await p.evaluate(() => navigator.clipboard.readText()); }) : press(sel);
-  const press = async (sel, again = 0) => { await V.find(sel); await p.waitForTimeout(160); const t = await V.find(sel);      /* a person sees it before she presses it; sooner it is a press on what stood there before, and counts for nobody (scene/aim.js) */
-    if (touch) await p.touchscreen.tap(t.x, t.y); else await p.mouse.click(t.x, t.y); V.presses++; made++; await settle();
+  let tapped = null;
+  const press = async (sel, again = 0) => { const s = await V.find(sel); await p.waitForTimeout(Math.max(160, tapped && Math.hypot(s.x - tapped.x, s.y - tapped.y) < 60 ? tapped.at + 700 - Date.now() : 0)); const t = await V.find(sel);      /* a person sees it before she presses it; sooner it is a press on what stood there before, and counts for nobody (scene/aim.js) */
+    if (touch) await p.touchscreen.tap(t.x, t.y); else await p.mouse.click(t.x, t.y); tapped = { x: t.x, y: t.y, at: Date.now() }; V.presses++; made++; await settle();
+    await p.waitForFunction(() => !document.querySelector('.top.sending') || !window.studio || studio.far, null, { timeout: 3000 }).catch(() => {});      /* "on its way" becomes "done" with the answer of the service: that is what a person reads */
     // the page says that this press did not count (parts/missed.js): she presses once more, as anybody would. A second time is a fault
     if (!again && await V.has('.missed')) { missed++; console.log('     missed once: ' + sel + ' ' + JSON.stringify(await p.evaluate(() => studio.aimed))); V.presses--; return press(sel, 1); } if (again && await V.has('.missed')) throw new Error('pressed twice for nothing: ' + sel); };
   V.name = (name, more = '') => V.press(`button.piece[data-name="${name}"]${more}`);
