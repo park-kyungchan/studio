@@ -24,13 +24,19 @@ from studio.rules import (
     compute_usual,
     compute_usual_run_view,
     date_add_days,
+    enrolment_end_rides_cutoff,
     entries_differ,
+    filter_usual_entries_by_told,
     format_ts,
     in_date_range,
+    issue_touched_by_other_press,
+    issue_van_for_run,
     live_choice_current,
     later_field_decisions,
+    latest_told_usual_entries,
     newest_field_writer,
     offline_overwrite_decision,
+    other_writer_after_saw,
     parse_ts,
     period_for_date,
     pressed_presence_for_child,
@@ -443,6 +449,9 @@ def rows_to_day_inputs(snapshot: dict[str, Any], *, as_of: datetime | None = Non
             item["line"] = bool(ch.get("line", True))
             item["saw_gen"] = ch.get("saw_gen")
             item["saw_day"] = ch.get("saw_day")
+            item["gen"] = ch.get("gen")
+            item["write_day"] = ch.get("write_day")
+            item["day_version"] = ch.get("day_version")
         if ch.get("press_action") is not None:
             item["press_action"] = ch["press_action"]
         if ch.get("undo_of") is not None:
@@ -484,6 +493,9 @@ def rows_to_day_inputs(snapshot: dict[str, Any], *, as_of: datetime | None = Non
             a_item["line"] = bool(ar.get("line", True))
             a_item["saw_gen"] = ar.get("saw_gen")
             a_item["saw_day"] = ar.get("saw_day")
+            a_item["gen"] = ar.get("gen")
+            a_item["write_day"] = ar.get("write_day")
+            a_item["day_version"] = ar.get("day_version")
         arrivals.append(a_item)
 
     choices: list[dict[str, Any]] = []
@@ -1165,22 +1177,33 @@ def _strip_usual_run_pii(view: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _capture_usual_runs(
-    inp_state: dict[str, Any], date_str: str, runs_list: list[dict[str, str]]
+    inp_state: dict[str, Any],
+    date_str: str,
+    runs_list: list[dict[str, str]],
+    told_entries: list[dict[str, Any]] | None = None,
+    aliases: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any] | None]:
     captured: dict[str, dict[str, Any] | None] = {}
     for rt in runs_list:
         rid = rt["run"]
-        captured[rid] = _strip_usual_run_pii(
-            compute_usual_run_view(
-                run_id=rid,
-                date_str=date_str,
-                academy=inp_state["academy"],
-                usual_runs=inp_state["usual_runs"],
-                usual_rides=inp_state["usual_rides"],
-                deleted_children=inp_state["deleted_children"],
-                mask_not_called=True,
-            )
+        view = compute_usual_run_view(
+            run_id=rid,
+            date_str=date_str,
+            academy=inp_state["academy"],
+            usual_runs=inp_state["usual_runs"],
+            usual_rides=inp_state["usual_rides"],
+            deleted_children=inp_state["deleted_children"],
+            mask_not_called=True,
         )
+        if view is not None and told_entries is not None:
+            prev_entries = latest_told_usual_entries(
+                inp_state["issues"], rid, rt["van"], date_str, inp_state["academy"]["periods"]
+            )
+            view = dict(
+                view,
+                entries=filter_usual_entries_by_told(view["entries"], told_entries, rid, aliases, prev_entries),
+            )
+        captured[rid] = _strip_usual_run_pii(view)
     return captured
 
 
@@ -1261,6 +1284,12 @@ def judge_and_build_rows(
     eff_dt = parse_ts(begin_res["effective_at"])
     days_map: dict[str, dict[str, Any]] = begin_res.get("days") or {}
     extra: dict[str, Any] = begin_res.get("extra") or {}
+
+    def _other_wrote_field_after_saw(inp_state: dict[str, Any], date_str: str, cid: str, way: str | None, field: str, aliases: dict[str, str] | None) -> bool:
+        if online:
+            return False
+        w = newest_field_writer(inp_state["day_changes"], inp_state["arrivals"], date_str, cid, way, field, aliases)
+        return not same_queue_writer(w, cur_device, online, cur_saw) and other_writer_after_saw(w, cur_device, cur_saw, date_str)
 
     def _is_same_queue_day(inp_state: dict[str, Any], date_str: str, cid: str, way: str | None, field: str, aliases: dict[str, str] | None) -> bool:
         w = newest_field_writer(inp_state["day_changes"], inp_state["arrivals"], date_str, cid, way, field, aliases)
@@ -1412,6 +1441,8 @@ def judge_and_build_rows(
         new_val = "absent" if action == "child_absent" else "back"
         target_state = "absent" if action == "child_absent" else "none"
 
+        if not _ignore_was and cur_pres == was and cur_pres != target_state and _other_wrote_field_after_saw(inp_state, date_str, cid, None, "presence", aliases):
+            return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
         if not _ignore_was and cur_pres != was and cur_pres != target_state and not _is_same_queue_day(inp_state, date_str, cid, None, "presence", aliases):
             ans = {
                 "press": pid,
@@ -1575,6 +1606,14 @@ def judge_and_build_rows(
                     cur_stop_rs = w_state["stop"] if w_state is not None else None
                     cur_rec_rs = _receiver_to_input(w_state["receive"]) if w_state is not None else {"kind": "not_known"}
                     cur_at_rs = w_state.get("at") if w_state is not None else None
+                    if not _json_value_equal(cur_ride, new_ride) and _json_value_equal(cur_ride, w_ride) and _other_wrote_field_after_saw(inp_state, date_str, cid, way, "ride", aliases_rs):
+                        return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
+                    if "stop" in inp and cur_stop_rs != inp["stop"] and cur_stop_rs == w_entry.get("stop") and _other_wrote_field_after_saw(inp_state, date_str, cid, way, "stop", aliases_rs):
+                        return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
+                    if "receive" in inp and not _receiver_eq(cur_rec_rs, inp["receive"]) and _receiver_eq(cur_rec_rs, w_entry.get("receive")) and _other_wrote_field_after_saw(inp_state, date_str, cid, way, "receive", aliases_rs):
+                        return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
+                    if "at" in inp and cur_at_rs != inp["at"] and cur_at_rs == w_entry.get("at") and _other_wrote_field_after_saw(inp_state, date_str, cid, way, "at", aliases_rs):
+                        return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
                     has_conflict = (
                         not _json_value_equal(cur_ride, w_ride)
                         and not _json_value_equal(cur_ride, new_ride)
@@ -1827,6 +1866,8 @@ def judge_and_build_rows(
             c_st_rv = cstates_rv.get(cid)
             w_st_rv = c_st_rv["way_home" if way == "home" else "way_in"] if c_st_rv is not None else None
             cur_rec_in = _receiver_to_input(w_st_rv["receive"]) if w_st_rv is not None else {"kind": "not_known"}
+            if not _ignore_was and _receiver_eq(cur_rec_in, was) and not _receiver_eq(cur_rec_in, new_rec) and _other_wrote_field_after_saw(inp_state, date_str, cid, way, "receive", _aliases_for_day(date_str)):
+                return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
             if (
                 not _ignore_was
                 and not _receiver_eq(cur_rec_in, was)
@@ -2034,6 +2075,8 @@ def judge_and_build_rows(
             c_st_st = cstates_st.get(cid)
             w_st_st = c_st_st["way_home" if way == "home" else "way_in"] if c_st_st is not None else None
             cur_stop = w_st_st["stop"] if w_st_st is not None else None
+            if not _ignore_was and cur_stop == was and cur_stop != new_stop and _other_wrote_field_after_saw(inp_state, date_str, cid, way, "stop", _aliases_for_day(date_str)):
+                return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
             if (
                 not _ignore_was
                 and cur_stop != was
@@ -2528,7 +2571,7 @@ def judge_and_build_rows(
                 return _pack({}, ans, {})
 
         out_items, in_items = _compute_issue_diffs(before_day, inp["runs"], inp["entries"])
-        usual_runs = _capture_usual_runs(inp_state, date_str, inp["runs"])
+        usual_runs = _capture_usual_runs(inp_state, date_str, inp["runs"], inp["entries"], _aliases_for_day(date_str))
         iid = inp["issue"]
         handed_str = format_ts(eff_dt)
 
@@ -2666,7 +2709,7 @@ def judge_and_build_rows(
         arr_used = bool(snap.get("arrivals_used"))
         before_day = _eval_day(inp_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
         out_items, in_items = _compute_issue_diffs(before_day, inp["runs"], inp["entries"])
-        usual_runs = _capture_usual_runs(inp_state, date_str, inp["runs"])
+        usual_runs = _capture_usual_runs(inp_state, date_str, inp["runs"], inp["entries"], _aliases_for_day(date_str))
         eff_str = format_ts(eff_dt)
 
         after_state = copy.deepcopy(inp_state)
@@ -2811,12 +2854,12 @@ def judge_and_build_rows(
                     ans,
                     {"date": to_kst_date(eff_dt), "issue": iid},
                 )
-            date_str, _ = found
+            date_str, raw_iss = found
             snap = days_map[date_str]
             inp_state = rows_to_day_inputs(snap)
             arr_used = bool(snap.get("arrivals_used"))
             before_day = _eval_day(inp_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
-            van_id = _van_for_run(before_day, inp_state, run_id, date_str)
+            van_id = issue_van_for_run(raw_iss, run_id)
             if van_id is None:
                 return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
             after_state = _clone_state_for_after(inp_state)
@@ -2853,12 +2896,12 @@ def judge_and_build_rows(
         vans: list[tuple[str, str]] = []
         seen_vans: set[str] = set()
         for rt in inp["runs"]:
-            vid = _van_for_run(before_day, inp_state, rt["run"], date_str)
+            vid = rt.get("van") or _van_for_run(before_day, inp_state, rt["run"], date_str)
             if vid is not None and vid not in seen_vans:
                 seen_vans.add(vid)
                 vans.append((vid, rt["run"]))
         out_items, in_items = _compute_issue_diffs(before_day, inp["runs"], inp["entries"])
-        usual_runs = _capture_usual_runs(inp_state, date_str, inp["runs"])
+        usual_runs = _capture_usual_runs(inp_state, date_str, inp["runs"], inp["entries"], aliases_dk)
 
         after_state = copy.deepcopy(inp_state)
         after_state["version"] = inp_state["version"] + 1
@@ -3419,18 +3462,13 @@ def judge_and_build_rows(
         if t_ins:
             rows["enrolment_term"] = t_ins
 
-        has_other_open = any(
-            e["enrolment"] != en["enrolment"]
-            and e["child"] in cids_ee
-            and (e["left"] is None or e["left"] > left)
-            for e in enrolments_raw
-        )
-        if not has_other_open:
+        rides_cutoff = enrolment_end_rides_cutoff(enrolments_raw, cids_ee, en["enrolment"], left)
+        if rides_cutoff is not None:
             child_rides_raw = copy.deepcopy(extra.get("child_rides") or [])
             ride_sups, ride_ins = _split_dated_rows_bitemporal(
                 child_rides_raw,
                 lambda r, _cs=cids_ee: r["child"] in _cs,
-                date_add_days(left, 1),
+                rides_cutoff,
                 None,
             )
             if ride_sups:
@@ -3453,6 +3491,11 @@ def judge_and_build_rows(
         arr_used = bool(snap.get("arrivals_used"))
         if cid in inp_state["deleted_children"] or not any(c["child"] == cid for c in inp_state["academy"]["children"]):
             return _pack({}, {"press": pid, "result": "gone", "child": cid, "day": inp_state["version"]}, {})
+        if action == "came" and not online:
+            aliases_cm = _aliases_for_day(date_str)
+            cur_pres_cm = _current_pressed_presence(inp_state["day_changes"], inp_state["arrivals"], cid, date_str, aliases_cm)
+            if cur_pres_cm == "absent" and _other_wrote_field_after_saw(inp_state, date_str, cid, None, "presence", aliases_cm):
+                return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
         before_day = _eval_day(inp_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
         after_state = copy.deepcopy(inp_state)
         after_state["version"] = inp_state["version"] + 1
@@ -3988,6 +4031,9 @@ def judge_and_build_rows(
                     ds = ti["date"]
                     snap = days_map[ds]
                     inp_state = rows_to_day_inputs(snap)
+                    target_iss = next((iss for iss in inp_state["issues"] if iss["issue"] == created_iid), None)
+                    if target_iss is not None and issue_touched_by_other_press(target_iss, t_id):
+                        return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
                     arr_used = bool(snap.get("arrivals_used"))
                     before_day = _eval_day(inp_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(ds))
                     after_state = copy.deepcopy(inp_state)

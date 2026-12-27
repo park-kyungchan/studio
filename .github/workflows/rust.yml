@@ -242,7 +242,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      MODULES: "tests.test_store_h34 tests.test_web"
+      MODULES: "tests.test_store_h34 tests.test_store_h58 tests.test_web"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

@@ -1457,11 +1457,11 @@ LANGUAGE sql STABLE AS $$
           jsonb_build_object(
             'van', COALESCE(
               dk.vehicle_id,
+              (SELECT rj->>'van' FROM jsonb_array_elements(li.runs_json) rj
+                WHERE rj->>'run' = dk.run_id LIMIT 1),
               (SELECT rd.vehicle_id FROM app.run_day rd
                 WHERE rd.day = li.day AND rd.run_id = dk.run_id AND NOT rd.undone
-                ORDER BY rd.effective_at DESC, rd.seq DESC LIMIT 1),
-              (SELECT rj->>'van' FROM jsonb_array_elements(li.runs_json) rj
-                WHERE rj->>'run' = dk.run_id LIMIT 1)
+                ORDER BY rd.effective_at DESC, rd.seq DESC LIMIT 1)
             ),
             'at', dk.effective_at,
             'how', dk.how,
@@ -1863,11 +1863,11 @@ BEGIN
                  jsonb_build_object(
                    'van', COALESCE(
                      dk.vehicle_id,
+                     (SELECT rj->>'van' FROM jsonb_array_elements(li.runs_json) rj
+                       WHERE rj->>'run' = dk.run_id LIMIT 1),
                      (SELECT rd.vehicle_id FROM app.run_day rd
                        WHERE rd.day = li.day AND rd.run_id = dk.run_id AND NOT rd.undone
-                       ORDER BY rd.effective_at DESC, rd.seq DESC LIMIT 1),
-                     (SELECT rj->>'van' FROM jsonb_array_elements(li.runs_json) rj
-                       WHERE rj->>'run' = dk.run_id LIMIT 1)
+                       ORDER BY rd.effective_at DESC, rd.seq DESC LIMIT 1)
                    ),
                    'at', dk.effective_at,
                    'how', dk.how,
@@ -2101,6 +2101,9 @@ BEGIN
           'line', COALESCE(p_dc.line, true),
           'saw_gen', p_dc.saw_gen,
           'saw_day', p_dc.saw_day,
+          'gen', p_dc.write_gen,
+          'write_day', COALESCE(p_dc.meta->>'date', p_dc.input_ids->>'date'),
+          'day_version', (p_dc.answer->>'day')::bigint,
           'press_action', p_dc.action,
           'undo_of', CASE WHEN p_dc.action = 'undo' THEN p_dc.input_ids->>'press' ELSE NULL END
         ) ORDER BY dc.effective_at, dc.seq
@@ -2122,7 +2125,10 @@ BEGIN
           'device', p_ar.device_id,
           'line', COALESCE(p_ar.line, true),
           'saw_gen', p_ar.saw_gen,
-          'saw_day', p_ar.saw_day
+          'saw_day', p_ar.saw_day,
+          'gen', p_ar.write_gen,
+          'write_day', COALESCE(p_ar.meta->>'date', p_ar.input_ids->>'date'),
+          'day_version', (p_ar.answer->>'day')::bigint
         ) ORDER BY ar.effective_at, ar.seq
       )
       FROM app.arrival ar

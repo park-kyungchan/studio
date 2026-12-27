@@ -735,7 +735,8 @@ class Tracker:
                 if van_known:
                     first_times.append(min(k[1] for k in van_known))
                 first_told_at = min(first_times)
-                order_at = iss.handed_at or iss.given_at or min(k[1] for k in iss.known)
+                told_times = ([iss.given_at] if iss.given_at is not None else []) + [k[1] for k in van_known]
+                order_at = max(told_times) if told_times else (iss.handed_at or min(k[1] for k in iss.known))
                 known_at = max(k[1] for k in van_known) if van_known else None
                 told.append(ToldIssue(
                     date=iss.date,
@@ -983,6 +984,9 @@ def _setup_tracker(ev: EventSpec, state: str) -> tuple[Tracker, dict[str, Any]]:
         rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
         tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
     elif state == "exception_told_last_week":
+        tr.set_time(f"{LAST_WEEK}T11:55:00+09:00")
+        rm0, ents0 = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm0, "entries": ents0, "without_text": True})
         tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
         tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "today", "date": LAST_WEEK}, was="st2")
         rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)

@@ -899,6 +899,7 @@ class Round4RulesTests(unittest.TestCase):
             en for en in acad["enrolments"] if en["child"] in ("k1", "k2")
         ]
         for en in acad["enrolments"]:
+            en["joined"] = "2027-01-01"
             en["terms"] = [{"from": "2027-01-01", "to": None, "times_per_week": 1, "weekdays": ["mon"]}]
         st = "usual" if mon_confirmed else "draft"
         acad["weekday_states"] = [

@@ -285,6 +285,42 @@ def same_queue_writer(
     return True
 
 
+def other_writer_after_saw(
+    writer: dict[str, Any] | None,
+    cur_device: str | None,
+    cur_saw: dict[str, Any] | None,
+    target_date: str | None,
+) -> bool:
+    """True when another device wrote after cur_saw (or versions cannot be compared)."""
+    if (
+        writer is None
+        or not cur_device
+        or writer.get("device") is None
+        or writer.get("device") == cur_device
+    ):
+        return False
+    w_gen = writer.get("gen")
+    w_day = writer.get("day")
+    w_ver = writer.get("day_version")
+    if (
+        cur_saw is not None
+        and cur_saw.get("gen") is not None
+        and cur_saw.get("day") is not None
+        and w_gen is not None
+        and w_ver is not None
+        and target_date is not None
+        and w_day == target_date
+    ):
+        s_gen = int(cur_saw["gen"])
+        s_day = int(cur_saw["day"])
+        if s_gen < int(w_gen):
+            return True
+        if s_gen == int(w_gen) and s_day < int(w_ver):
+            return True
+        return False
+    return True
+
+
 def offline_overwrite_decision(
     *,
     online: bool,
@@ -322,31 +358,7 @@ def offline_overwrite_decision(
         return "refuse"
     if partial_diff:
         return "refuse"
-    if (
-        writer is not None
-        and cur_device
-        and writer.get("device") is not None
-        and writer.get("device") != cur_device
-    ):
-        w_gen = writer.get("gen")
-        w_day = writer.get("day")
-        w_ver = writer.get("day_version")
-        if (
-            cur_saw is not None
-            and cur_saw.get("gen") is not None
-            and cur_saw.get("day") is not None
-            and w_gen is not None
-            and w_ver is not None
-            and target_date is not None
-            and w_day == target_date
-        ):
-            s_gen = int(cur_saw["gen"])
-            s_day = int(cur_saw["day"])
-            if s_gen < int(w_gen):
-                return "refuse"
-            if s_gen == int(w_gen) and s_day < int(w_ver):
-                return "refuse"
-            return "apply"
+    if other_writer_after_saw(writer, cur_device, cur_saw, target_date):
         return "refuse"
     return "apply"
 
@@ -359,7 +371,106 @@ def _writer_from_row(row: dict[str, Any]) -> dict[str, Any] | None:
         "line": bool(row.get("line", True)),
         "saw_gen": row.get("saw_gen"),
         "saw_day": row.get("saw_day"),
+        "gen": row.get("gen"),
+        "day": row.get("write_day") or row.get("date"),
+        "day_version": row.get("day_version"),
     }
+
+
+def enrolment_end_rides_cutoff(
+    enrolments: list[dict[str, Any]],
+    child_id_set: frozenset[str],
+    ended_enrolment_id: str,
+    new_left: str,
+) -> str | None:
+    """Return day after latest last day across child's enrolments, or None if another stays open."""
+    latest = new_left
+    for e in enrolments:
+        if e["enrolment"] == ended_enrolment_id or e["child"] not in child_id_set:
+            continue
+        e_left = e.get("left")
+        if e_left is None:
+            return None
+        if e_left > latest:
+            latest = e_left
+    return date_add_days(latest, 1)
+
+
+def issue_van_for_run(issue: dict[str, Any], run_id: str) -> str | None:
+    """Return the van recorded in issue's own runs list for run_id, or None."""
+    rt = _issue_run_meta(issue, run_id)
+    return rt["van"] if rt is not None else None
+
+
+def issue_touched_by_other_press(issue: dict[str, Any], creator_press_id: str) -> bool:
+    """True when another press gave this issue or confirmed it as known."""
+    if issue.get("given_at") is not None:
+        return True
+    return any(k.get("_press") != creator_press_id for k in (issue.get("known") or []))
+
+
+def latest_told_usual_entries(
+    issues: list[dict[str, Any]],
+    run_id: str,
+    van_id: str,
+    date_str: str,
+    periods: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return usual_runs[run_id].entries from latest told issue on date_str or earlier same-weekday in same period."""
+    wd = weekday_of(date_str)
+    cur_p = period_for_date(periods, date_str)
+    pid = cur_p["period"] if cur_p is not None else None
+    active = [iss for iss in issues if iss.get("withdrawn_at") is None and _issue_run_meta(iss, run_id) is not None]
+    best_today = [
+        iss for iss in active
+        if iss["date"] == date_str and (iss.get("given_at") is not None or _issue_known_for_van(iss, van_id) is not None)
+    ]
+    if best_today:
+        best_today.sort(key=lambda i: _issue_told_sort_key(i, van_id))
+        ur = (best_today[-1].get("usual_runs") or {}).get(run_id)
+        return list(ur.get("entries") or []) if ur is not None else []
+    if pid is None:
+        return []
+    earlier: dict[str, list[dict[str, Any]]] = {}
+    for iss in active:
+        if iss["date"] >= date_str or weekday_of(iss["date"]) != wd:
+            continue
+        p = period_for_date(periods, iss["date"])
+        if p is None or p["period"] != pid:
+            continue
+        if iss.get("given_at") is None and _issue_known_for_van(iss, van_id) is None:
+            continue
+        if (iss.get("usual_runs") or {}).get(run_id) is None:
+            continue
+        earlier.setdefault(iss["date"], []).append(iss)
+    if not earlier:
+        return []
+    cands = sorted(earlier[max(earlier.keys())], key=lambda i: _issue_told_sort_key(i, van_id))
+    return list((cands[-1].get("usual_runs") or {})[run_id].get("entries") or [])
+
+
+def filter_usual_entries_by_told(
+    usual_entries: list[dict[str, Any]],
+    told_entries: list[dict[str, Any]],
+    run_id: str,
+    aliases: dict[str, str] | None = None,
+    prev_usual_entries: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Keep a usual entry only when told carried that exact entry; else carry forward last told."""
+    told_keys = {
+        _entry_key({**e, "child": resolve_alias(e["child"], aliases)})
+        for e in told_entries
+        if e.get("run") == run_id
+    }
+    prev_by_child = {resolve_alias(e["child"], aliases): e for e in (prev_usual_entries or ())}
+    out: list[dict[str, Any]] = []
+    for ue in usual_entries:
+        cid = resolve_alias(ue["child"], aliases)
+        if _entry_key({**ue, "child": cid}) in told_keys:
+            out.append(ue)
+        elif cid in prev_by_child:
+            out.append(prev_by_child[cid])
+    return out
 
 
 def _candidate_field_value(row: dict[str, Any], field: str) -> Any:
@@ -868,6 +979,17 @@ def _issue_sort_key(issue: dict[str, Any]) -> tuple[datetime, int]:
     return (parse_ts(t_str), issue.get("_seq", 0))
 
 
+def _issue_told_sort_key(issue: dict[str, Any], van_id: str) -> tuple[datetime, int]:
+    """Order told issues by latest given/known moment for van_id (never handed_at)."""
+    times: list[datetime] = []
+    if issue.get("given_at") is not None:
+        times.append(parse_ts(issue["given_at"]))
+    times.extend(parse_ts(k["at"]) for k in issue.get("known", []) if k["van"] == van_id)
+    if times:
+        return (max(times), issue.get("_seq", 0))
+    return _issue_sort_key(issue)
+
+
 def _issue_known_for_van(issue: dict[str, Any], van_id: str) -> dict[str, Any] | None:
     best: dict[str, Any] | None = None
     best_ts: datetime | None = None
@@ -1130,6 +1252,7 @@ def compute_run_has_and_told(
 
     has: dict[str, Any] | None = None
     if today_eligible:
+        today_eligible.sort(key=lambda pair: _issue_told_sort_key(pair[0], van_id))
         best_iss, best_k = today_eligible[-1]
         has = _build_has_from_issue(
             best_iss, run_id, van_id, best_k, places_by_id, guardians_by_id, link_map, deleted_children, aliases
@@ -1153,7 +1276,7 @@ def compute_run_has_and_told(
                 earlier_by_date.setdefault(iss["date"], []).append((iss, known_k))
         if earlier_by_date:
             latest_date = max(earlier_by_date.keys())
-            candidates = sorted(earlier_by_date[latest_date], key=lambda pair: _issue_sort_key(pair[0]))
+            candidates = sorted(earlier_by_date[latest_date], key=lambda pair: _issue_told_sort_key(pair[0], van_id))
             best_iss, best_k = candidates[-1]
             if "usual_runs" in best_iss:
                 has = _build_has_from_usual_snapshot(

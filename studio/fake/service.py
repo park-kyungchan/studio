@@ -30,13 +30,19 @@ from studio.rules import (
     compute_usual,
     compute_usual_run_view,
     date_add_days,
+    enrolment_end_rides_cutoff,
     entries_differ,
+    filter_usual_entries_by_told,
     format_ts,
     in_date_range,
+    issue_touched_by_other_press,
+    issue_van_for_run,
     live_choice_current,
     later_field_decisions,
+    latest_told_usual_entries,
     newest_field_writer,
     offline_overwrite_decision,
+    other_writer_after_saw,
     parse_ts,
     period_for_date,
     pressed_presence_for_child,
@@ -1053,15 +1059,20 @@ class Service:
             pid, canonical, ans, device_id, role, body, recorded_at, record=record, meta=meta
         )
 
-    def _writer_fields(self) -> dict[str, Any]:
+    def _writer_fields(self, date_str: str | None = None) -> dict[str, Any]:
         if self._cur_device is None:
             return {}
-        return {
+        out: dict[str, Any] = {
             "device": self._cur_device,
             "line": self._cur_line,
             "saw_gen": self._cur_saw.get("gen") if self._cur_saw else None,
             "saw_day": self._cur_saw.get("day") if self._cur_saw else None,
         }
+        if date_str is not None:
+            out["gen"] = self._gen
+            out["write_day"] = date_str
+            out["day_version"] = self._day_versions.get(date_str, 0) + 1
+        return out
 
     def _meta_writer(self, target_date: str | None, day_version: int | None, at: datetime) -> dict[str, Any] | None:
         if self._cur_device is None:
@@ -1105,6 +1116,12 @@ class Service:
             reference_today=to_kst_date(now_dt),
             aliases=self._aliases,
         )
+
+    def _other_wrote_field_after_saw(self, date_str: str, cid: str, way: str | None, field: str, online: bool) -> bool:
+        if online:
+            return False
+        w = newest_field_writer(self._day_changes, self._arrivals, date_str, cid, way, field, self._aliases)
+        return not same_queue_writer(w, self._cur_device, online, self._cur_saw) and other_writer_after_saw(w, self._cur_device, self._cur_saw, date_str)
 
     def _is_same_queue_day(self, date_str: str, cid: str, way: str | None, field: str, online: bool) -> bool:
         w = newest_field_writer(self._day_changes, self._arrivals, date_str, cid, way, field, self._aliases)
@@ -1303,6 +1320,8 @@ class Service:
         new_val = "absent" if action == "child_absent" else "back"
         target_state = "absent" if action == "child_absent" else "none"
 
+        if not self._ignore_was and cur_presence_pressed == was and cur_presence_pressed != target_state and self._other_wrote_field_after_saw(date_str, cid, None, "presence", online):
+            return {"press": pid, "result": "refused", "code": "changed_since"}, {}
         if not self._ignore_was and cur_presence_pressed != was and cur_presence_pressed != target_state and not self._is_same_queue_day(date_str, cid, None, "presence", online):
             self._choices.append(
                 {
@@ -1348,7 +1367,7 @@ class Service:
                 "value": new_val,
                 "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                 "who_said": inp.get("who_said"),
-                **self._writer_fields(),
+                **self._writer_fields(date_str),
             }
         )
         day_ver = self._bump_day(date_str)
@@ -1438,6 +1457,8 @@ class Service:
         was_by_child = {w["child"]: w for w in was}
         conflicts: list[dict[str, Any]] = []
         applied_children: list[str] = []
+        pending_day_changes: list[dict[str, Any]] = []
+        pending_choices: list[dict[str, Any]] = []
         touched_usual: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         gone_child: str | None = None
         cstates_rs = self._child_states_for(date_str) if (scope == "today" and not self._ignore_was) else {}
@@ -1469,6 +1490,14 @@ class Service:
                     cur_stop_rs = w_state["stop"] if w_state is not None else None
                     cur_rec_rs = _receiver_to_input(w_state["receive"]) if w_state is not None else {"kind": "not_known"}
                     cur_at_rs = w_state.get("at") if w_state is not None else None
+                    if not _json_value_equal(cur_ride, new_ride) and _json_value_equal(cur_ride, w_ride) and self._other_wrote_field_after_saw(date_str, cid, way, "ride", online):
+                        return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+                    if "stop" in inp and cur_stop_rs != inp["stop"] and cur_stop_rs == w_entry.get("stop") and self._other_wrote_field_after_saw(date_str, cid, way, "stop", online):
+                        return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+                    if "receive" in inp and not _receiver_eq(cur_rec_rs, inp["receive"]) and _receiver_eq(cur_rec_rs, w_entry.get("receive")) and self._other_wrote_field_after_saw(date_str, cid, way, "receive", online):
+                        return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+                    if "at" in inp and cur_at_rs != inp["at"] and cur_at_rs == w_entry.get("at") and self._other_wrote_field_after_saw(date_str, cid, way, "at", online):
+                        return {"press": pid, "result": "refused", "code": "changed_since"}, {}
                     has_conflict = (
                         not _json_value_equal(cur_ride, w_ride)
                         and not _json_value_equal(cur_ride, new_ride)
@@ -1492,7 +1521,7 @@ class Service:
                             cur_c["receive"] = copy.deepcopy(cur_rec_rs)
                         if "at" in inp:
                             cur_c["at"] = cur_at_rs
-                        self._choices.append(
+                        pending_choices.append(
                             {
                                 "seq": self._next_seq(),
                                 "press": pid,
@@ -1520,7 +1549,7 @@ class Service:
                         )
                         continue
 
-                self._day_changes.append(
+                pending_day_changes.append(
                     {
                         "seq": self._next_seq(),
                         "press": pid,
@@ -1530,7 +1559,7 @@ class Service:
                         "value": val_obj,
                         "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                         "who_said": inp.get("who_said"),
-                        **self._writer_fields(),
+                        **self._writer_fields(date_str),
                     }
                 )
                 applied_children.append(cid)
@@ -1683,6 +1712,10 @@ class Service:
                 "day": self._day_versions.get(date_str, 0),
             }, {}
 
+        if pending_day_changes:
+            self._day_changes.extend(pending_day_changes)
+        if pending_choices:
+            self._choices.extend(pending_choices)
         day_ver = self._bump_day(date_str)
         after_day = self._compute_day_snapshot(date_str)
         deltas = self._run_deltas(before_day, after_day)
@@ -1741,6 +1774,8 @@ class Service:
                 cur_rec_in = _receiver_to_input(w_st_rv["receive"]) if w_st_rv is not None else {"kind": "not_known"}
             else:
                 cur_rec_in = {"kind": "not_known"}
+            if not self._ignore_was and _receiver_eq(cur_rec_in, was) and not _receiver_eq(cur_rec_in, new_rec) and self._other_wrote_field_after_saw(date_str, cid, way, "receive", online):
+                return {"press": pid, "result": "refused", "code": "changed_since"}, {}
             if (
                 not self._ignore_was
                 and not _receiver_eq(cur_rec_in, was)
@@ -1792,7 +1827,7 @@ class Service:
                     "value": copy.deepcopy(new_rec),
                     "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                     "who_said": inp.get("who_said"),
-                    **self._writer_fields(),
+                    **self._writer_fields(date_str),
                 }
             )
         else:
@@ -1958,6 +1993,8 @@ class Service:
                 cur_stop = w_st_st["stop"] if w_st_st is not None else None
             else:
                 cur_stop = None
+            if not self._ignore_was and cur_stop == was and cur_stop != new_stop and self._other_wrote_field_after_saw(date_str, cid, way, "stop", online):
+                return {"press": pid, "result": "refused", "code": "changed_since"}, {}
             if (
                 not self._ignore_was
                 and cur_stop != was
@@ -2009,7 +2046,7 @@ class Service:
                     "value": new_stop,
                     "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                     "who_said": inp.get("who_said"),
-                    **self._writer_fields(),
+                    **self._writer_fields(date_str),
                 }
             )
         else:
@@ -2294,7 +2331,7 @@ class Service:
                 if issue["given_at"] is None and not issue["known"]:
                     issue["withdrawn_at"] = format_ts(wf["at"])
             elif wf["kind"] == "knows":
-                van_id = self._van_for_run_on_date(wf["run"], issue["date"])
+                van_id = issue_van_for_run(issue, wf["run"]) or self._van_for_run_on_date(wf["run"], issue["date"])
                 if van_id is not None and issue.get("withdrawn_at") is None:
                     issue["known"].append(
                         {"van": van_id, "at": format_ts(wf["at"]), "how": wf["how"], "_press": wf["press"]}
@@ -2312,13 +2349,16 @@ class Service:
         return None
 
     def _capture_usual_runs(
-        self, date_str: str, runs_list: list[dict[str, str]]
+        self,
+        date_str: str,
+        runs_list: list[dict[str, str]],
+        told_entries: list[dict[str, Any]] | None = None,
     ) -> dict[str, dict[str, Any] | None]:
         """Capture each run's usual list (without exceptions) as it stands on date_str."""
         captured: dict[str, dict[str, Any] | None] = {}
         for rt in runs_list:
             rid = rt["run"]
-            captured[rid] = compute_usual_run_view(
+            view = compute_usual_run_view(
                 run_id=rid,
                 date_str=date_str,
                 academy=self._academy,
@@ -2328,6 +2368,15 @@ class Service:
                 aliases=self._aliases,
                 mask_not_called=True,
             )
+            if view is not None and told_entries is not None:
+                prev_entries = latest_told_usual_entries(
+                    self._issues, rid, rt["van"], date_str, self._academy["periods"]
+                )
+                view = dict(
+                    view,
+                    entries=filter_usual_entries_by_told(view["entries"], told_entries, rid, self._aliases, prev_entries),
+                )
+            captured[rid] = view
         return captured
 
     def _act_list_handed(
@@ -2404,7 +2453,7 @@ class Service:
             "by": actor,
             "out": out_items,
             "in": in_items,
-            "usual_runs": self._capture_usual_runs(date_str, inp["runs"]),
+            "usual_runs": self._capture_usual_runs(date_str, inp["runs"], inp["entries"]),
         }
         self._issues.append(issue_obj)
         self._apply_waiting_facts_for_issue(issue_obj)
@@ -2484,7 +2533,7 @@ class Service:
             "by": actor,
             "out": out_items,
             "in": in_items,
-            "usual_runs": self._capture_usual_runs(date_str, inp["runs"]),
+            "usual_runs": self._capture_usual_runs(date_str, inp["runs"], inp["entries"]),
         }
         self._issues.append(issue_obj)
         day_ver = self._bump_day(date_str)
@@ -2571,7 +2620,7 @@ class Service:
                 }, {"date": to_kst_date(press_ts), "issue": iid}
             date_str = found["date"]
             before_day = self._compute_day_snapshot(date_str)
-            van_id = self._van_for_run_on_date(run_id, date_str)
+            van_id = issue_van_for_run(found, run_id)
             if van_id is None:
                 return {"press": pid, "result": "refused", "code": "not_found"}, {}
             found["known"].append(
@@ -2593,7 +2642,7 @@ class Service:
         how = inp["how"]
         vans: list[str] = []
         for rt in inp["runs"]:
-            vid = self._van_for_run_on_date(rt["run"], date_str)
+            vid = rt.get("van") or self._van_for_run_on_date(rt["run"], date_str)
             if vid is not None and vid not in vans:
                 vans.append(vid)
         out_items, in_items = self._compute_issue_diffs(date_str, inp["runs"], inp["entries"])
@@ -2611,7 +2660,7 @@ class Service:
             "by": actor,
             "out": out_items,
             "in": in_items,
-            "usual_runs": self._capture_usual_runs(date_str, inp["runs"]),
+            "usual_runs": self._capture_usual_runs(date_str, inp["runs"], inp["entries"]),
         }
         self._issues.append(issue_obj)
         day_ver = self._bump_day(date_str)
@@ -3278,18 +3327,17 @@ class Service:
             new_terms.append(t_copy)
         en["terms"] = new_terms
 
-        # End usual rides on `left` when the child has no other enrolment active after `left`.
-        has_other_open = any(
-            e["enrolment"] != en["enrolment"]
-            and self._resolve_alias(e["child"]) == cid
-            and (e["left"] is None or e["left"] > left)
+        # End usual rides the day after the latest last day across all enrolments of this child.
+        child_enrolments = [
+            {"enrolment": e["enrolment"], "child": self._resolve_alias(e["child"]), "left": e.get("left")}
             for e in self._academy["enrolments"]
-        )
-        if not has_other_open:
+        ]
+        rides_cutoff = enrolment_end_rides_cutoff(child_enrolments, frozenset({cid}), en["enrolment"], left)
+        if rides_cutoff is not None:
             self._academy["usual_rides"] = _split_dated_rows(
                 self._academy["usual_rides"],
                 lambda r, _c=cid: self._resolve_alias(r["child"]) == _c,
-                date_add_days(left, 1),
+                rides_cutoff,
                 None,
             )
 
@@ -3312,6 +3360,8 @@ class Service:
         date_str = inp["date"]
         if cid in self._deleted_children or self._find_child(cid) is None:
             return {"press": pid, "result": "gone", "child": cid, "day": self._day_versions.get(date_str, 0)}, {}
+        if not self._cur_line and self._current_pressed_presence(cid, date_str) == "absent" and self._other_wrote_field_after_saw(date_str, cid, None, "presence", False):
+            return {"press": pid, "result": "refused", "code": "changed_since"}, {}
         before_day = self._compute_day_snapshot(date_str)
         self._arrivals_used = True
         self._arrivals.append(
@@ -3322,7 +3372,7 @@ class Service:
                 "child": cid,
                 "date": date_str,
                 "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
-                **self._writer_fields(),
+                **self._writer_fields(date_str),
             }
         )
         day_ver = self._bump_day(date_str)
@@ -3830,6 +3880,8 @@ class Service:
             if created_iid is not None:
                 found = next((iss for iss in self._issues if iss["issue"] == created_iid), None)
                 if found is not None:
+                    if issue_touched_by_other_press(found, target_id):
+                        return {"press": pid, "result": "refused", "code": "changed_since"}, {}
                     d = found["date"]
                     before_by_date[d] = self._compute_day_snapshot(d)
                     found["withdrawn_at"] = format_ts(press_ts)

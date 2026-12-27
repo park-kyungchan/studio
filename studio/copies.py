@@ -2441,6 +2441,7 @@ def _tidy_copies_unlocked(
         for x in proved_dbs[:KEEP_MIN_READABLE]:
             keep_names.add(x["name"])
         seen_days: set[Any] = set()
+        fallback_partial: dict[Any, str] = {}
         for x in db_items:
             if x["name"] in keep_names:
                 if x["at"] < thin_cutoff:
@@ -2453,8 +2454,13 @@ def _tidy_copies_unlocked(
                 if x["whole"] and day_key not in seen_days:
                     seen_days.add(day_key)
                     keep_names.add(x["name"])
+                elif not x["whole"] and day_key not in seen_days and day_key not in fallback_partial:
+                    fallback_partial[day_key] = x["name"]
             else:
                 keep_names.add(x["name"])
+        for day_key, name in fallback_partial.items():
+            if day_key not in seen_days:
+                keep_names.add(name)
 
     # Files archives
     proved_files = [x for x in file_items if x["whole"]]
