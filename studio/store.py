@@ -1506,11 +1506,11 @@ def judge_and_build_rows(
             return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
         if online and "stop" in inp and not _stop_exists(inp_state, inp.get("stop")):
             return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
-        if online and scope == "today" and mode == "run" and run_id is not None:
+        if scope == "today" and mode == "run" and run_id is not None:
             target_run = next((r for r in before_day["runs"] if r["run"] == run_id), None)
-            if target_run is None or target_run.get("cancelled"):
+            if target_run is None or (online and target_run.get("cancelled")):
                 return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
-            if target_run["phase"] == "over":
+            if online and target_run["phase"] == "over":
                 return _pack({}, {"press": pid, "result": "refused", "code": "run_over"}, {})
 
         was_by_child = {w["child"]: w for w in (was or [])}
@@ -1527,6 +1527,20 @@ def judge_and_build_rows(
         period_id = extra.get("period_id")
         period_rides = copy.deepcopy(extra.get("usual_rides_for_period") or [])
         wd_today = weekday_of(date_str)
+        if scope == "from_date":
+            if period_id is None:
+                return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
+            if mode == "run" and run_id is not None:
+                period_runs = extra.get("usual_runs_for_period") or []
+                for wd in inp["weekdays"]:
+                    if not any(
+                        r["period"] == period_id
+                        and r["weekday"] == wd
+                        and r["run"] == run_id
+                        and in_date_range(date_str, r.get("from", "0001-01-01"), r.get("to"))
+                        for r in period_runs
+                    ):
+                        return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
 
         aliases_rs = _aliases_for_day(date_str) or (dict(extra.get("aliases") or {}) or None)
         cstates_rs = _child_states_for(inp_state, date_str, aliases_rs) if scope == "today" else {}
@@ -1629,10 +1643,6 @@ def judge_and_build_rows(
                 )
                 applied_children.append(cid)
             else:
-                if period_id is None:
-                    if online:
-                        return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
-                    continue
                 for wd in inp["weekdays"]:
                     def _match_r(r: dict[str, Any], _p=period_id, _cs=cids, _w=wd, _way=way) -> bool:
                         return r["period"] == _p and r["child"] in _cs and r["weekday"] == _w and r["way"] == _way
@@ -1882,6 +1892,16 @@ def judge_and_build_rows(
             aliases_rv = _aliases_for_day(date_str) or (dict(extra.get("aliases") or {}) or None)
             cids_rv = child_ids(cid, aliases_rv)
             wds = inp.get("weekdays") or [weekday_of(date_str)]
+            for wd in wds:
+                if not any(
+                    r["period"] == period_id
+                    and r["child"] in cids_rv
+                    and r["weekday"] == wd
+                    and r["way"] == way
+                    and in_date_range(date_str, r["from"], r["to"])
+                    for r in period_rides
+                ):
+                    return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
             wd_today = weekday_of(date_str)
             sup_all: list[dict[str, Any]] = []
             ins_all: list[dict[str, Any]] = []
@@ -2079,6 +2099,16 @@ def judge_and_build_rows(
             aliases_st = _aliases_for_day(date_str) or (dict(extra.get("aliases") or {}) or None)
             cids_st = child_ids(cid, aliases_st)
             wds = inp.get("weekdays") or [weekday_of(date_str)]
+            for wd in wds:
+                if not any(
+                    r["period"] == period_id
+                    and r["child"] in cids_st
+                    and r["weekday"] == wd
+                    and r["way"] == way
+                    and in_date_range(date_str, r["from"], r["to"])
+                    for r in period_rides
+                ):
+                    return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
             wd_today = weekday_of(date_str)
             sup_all = []
             ins_all = []
@@ -2784,15 +2814,17 @@ def judge_and_build_rows(
             arr_used = bool(snap.get("arrivals_used"))
             before_day = _eval_day(inp_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
             van_id = _van_for_run(before_day, inp_state, run_id, date_str)
+            if van_id is None:
+                return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
             after_state = _clone_state_for_after(inp_state)
-            if van_id is not None:
-                for iss in after_state["issues"]:
-                    if iss["issue"] == iid:
-                        iss["known"].append({"van": van_id, "at": eff_str, "how": how, "_press": pid})
+            for iss in after_state["issues"]:
+                if iss["issue"] == iid:
+                    iss["known"].append({"van": van_id, "at": eff_str, "how": how, "_press": pid})
             after_day = _eval_day(after_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
-            rows = {"day_version": [{"day": date_str}]}
-            if van_id is not None:
-                rows["driver_known"] = [{"issue_id": iid, "run": run_id, "van": van_id, "how": how}]
+            rows = {
+                "day_version": [{"day": date_str}],
+                "driver_known": [{"issue_id": iid, "run": run_id, "van": van_id, "how": how}],
+            }
             _maybe_append_day_record(rows, date_str, after_day, after_state["version"])
             ans = {
                 "press": pid,
@@ -2921,7 +2953,7 @@ def judge_and_build_rows(
             ur_complete = not later_urs and (cur_ur is None or cur_ur.get("to") is None)
             dec = offline_overwrite_decision(
                 online=online, cur_val=cur_rval, was_val=was, want_val=want_rval,
-                writer=r_writer, cur_device=cur_device, press_at=eff_dt,
+                writer=r_writer, cur_device=cur_device,
                 cur_saw=cur_saw, target_date=date_str,
                 was_complete=ur_complete, can_noop=ur_complete,
                 partial_diff=(not ur_complete and cur_rval != was),
@@ -2975,27 +3007,34 @@ def judge_and_build_rows(
             )
 
         rds_ex = [rd for rd in (extra.get("run_days") or []) if not rd.get("undone") and rd["date"] == date_str and rd["run"] == inp["run"]]
-        rd_own_w = extra.get("run_day_own_writer")
         ur_w = extra.get("usual_run_writer")
         if rds_ex:
             cur_ov = rds_ex[-1]
             cur_rval = {"van": cur_ov["van"], "way": cur_ov["way"], "leaves": cur_ov["leaves"], "ends": cur_ov.get("ends"), "cancelled": cur_ov["kind"] == "cancelled"}
-            r_writer = rd_own_w
+            r_writer = (
+                {
+                    "device": cur_ov.get("device"),
+                    "line": bool(cur_ov.get("line", True)),
+                    "saw_gen": cur_ov.get("saw_gen"),
+                    "saw_day": cur_ov.get("saw_day"),
+                    "at": cur_ov.get("received_at"),
+                    "day": cur_ov.get("day"),
+                    "day_version": cur_ov.get("day_version"),
+                    "gen": cur_ov.get("gen"),
+                }
+                if cur_ov.get("device") is not None else None
+            )
         else:
             ur_ex = next((r for r in (extra.get("usual_runs") or []) if r["run"] == inp["run"] and in_date_range(date_str, r["from"], r["to"])), None)
             if ur_ex is not None:
                 cur_rval = {"van": ur_ex["van"], "way": ur_ex["way"], "leaves": ur_ex["leaves"], "ends": ur_ex.get("ends"), "cancelled": False}
             else:
                 cur_rval = None
-            w_pair = [w for w in (rd_own_w, ur_w) if w is not None]
-            r_writer = (
-                max(w_pair, key=lambda w: (parse_ts(str(w["at"])), int(w.get("seq", 0))))
-                if w_pair else None
-            )
+            r_writer = ur_w
         want_rval = {"van": inp["van"], "way": inp["way"], "leaves": inp["leaves"], "ends": inp["ends"], "cancelled": kind == "cancelled"}
         dec = offline_overwrite_decision(
             online=online, cur_val=cur_rval, was_val=was, want_val=want_rval,
-            writer=r_writer, cur_device=cur_device, press_at=eff_dt,
+            writer=r_writer, cur_device=cur_device,
             cur_saw=cur_saw, target_date=date_str,
         )
         if dec == "refuse":
@@ -3063,7 +3102,6 @@ def judge_and_build_rows(
             want_val=state,
             writer=extra.get("day_closed_writer"),
             cur_device=cur_device,
-            press_at=eff_dt,
             cur_saw=cur_saw,
             target_date=date_str,
         )
@@ -3227,12 +3265,19 @@ def judge_and_build_rows(
             {"times_per_week": cur_t_obj["times_per_week"], "weekdays": sorted(cur_t_obj["weekdays"]) if cur_t_obj.get("weekdays") is not None else None}
             if cur_t_obj is not None else None
         )
+        cur_child = next((c for c in (snap.get("children") or []) if c["child"] == cid), None)
+        child_provisional = bool(cur_child and cur_child.get("provisional"))
+        en_same_meta = (
+            existing_en is not None
+            and resolve_alias(existing_en["child"], aliases_en) == cid
+            and existing_en.get("subject") == inp["subject"]
+        )
         et_complete = not has_later_et and (existing_en is None or existing_en.get("left") is None) and (cur_t_obj is None or cur_t_obj.get("to") is None)
         dec = offline_overwrite_decision(
             online=online, cur_val=cur_et, was_val=was_et, want_val=want_et,
-            writer=extra.get("enrolment_writer"), cur_device=cur_device, press_at=eff_dt,
+            writer=extra.get("enrolment_writer"), cur_device=cur_device,
             cur_saw=cur_saw, target_date=from_date,
-            was_complete=et_complete, can_noop=(existing_en is not None and et_complete),
+            was_complete=et_complete, can_noop=(existing_en is not None and et_complete and not child_provisional and en_same_meta),
             partial_diff=(not et_complete and cur_et != was_et),
         )
         if dec == "refuse":
@@ -3328,7 +3373,7 @@ def judge_and_build_rows(
         end_writer = extra.get("enrolment_writer") if has_later_et_end else extra.get("enrolment_end_writer")
         dec = offline_overwrite_decision(
             online=online, cur_val=cur_end, was_val=was, want_val=want_end,
-            writer=end_writer, cur_device=cur_device, press_at=eff_dt,
+            writer=end_writer, cur_device=cur_device,
             cur_saw=cur_saw, target_date=left,
             was_complete=False,
             partial_diff=(was != (en["left"] if en.get("left") is not None else None)),
@@ -3374,7 +3419,7 @@ def judge_and_build_rows(
             ride_sups, ride_ins = _split_dated_rows_bitemporal(
                 child_rides_raw,
                 lambda r, _cs=cids_ee: r["child"] in _cs,
-                left,
+                date_add_days(left, 1),
                 None,
             )
             if ride_sups:
@@ -3973,13 +4018,7 @@ def judge_and_build_rows(
         choice = extra.get("choice")
         pick = inp["pick"]
         if choice is None:
-            if online:
-                return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
-            return _pack(
-                {},
-                {"press": pid, "result": "done", "scope": "today", "day": 0, "runs": [], "undo": False},
-                {"date": to_kst_date(eff_dt)},
-            )
+            return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
         if extra.get("child_deleted"):
             return _pack({}, {"press": pid, "result": "gone", "child": choice["child"], "day": 0}, {})
         if choice["settled"]:
@@ -4204,8 +4243,11 @@ def judge_and_build_rows(
         snap = days_map.get(date_str)
         dv = int(snap.get("day_version", 0)) if snap else 0
         rows = {}
+        g_wrote = False
+        lk_wrote = False
         if not extra.get("guardian_exists"):
             rows["guardian"] = [{"person": person_id, "label": inp["label"], "phone": inp["phone"]}]
+            g_wrote = True
         if inp.get("child") is not None and inp.get("relation") is not None:
             cid = extra.get("child_resolved") or inp["child"]
             if not extra.get("link_exists"):
@@ -4218,7 +4260,8 @@ def judge_and_build_rows(
                         "may_call": bool(inp["may_call"]),
                     }
                 ]
-        meta_out = {"date": date_str, "person": person_id}
+                lk_wrote = True
+        meta_out = {"date": date_str, "person": person_id, "g_wrote": g_wrote, "lk_wrote": lk_wrote}
         if inp.get("child") is not None:
             meta_out["child"] = extra.get("child_resolved") or inp["child"]
         day_out = dv
@@ -4247,7 +4290,7 @@ def judge_and_build_rows(
         want_g = {"label": inp["label"], "phone": inp["phone"]}
         d_g = offline_overwrite_decision(
             online=online, cur_val=cur_g, was_val=was_g, want_val=want_g,
-            writer=extra.get("guardian_writer"), cur_device=cur_device, press_at=eff_dt,
+            writer=extra.get("guardian_writer"), cur_device=cur_device,
             cur_saw=cur_saw, target_date=date_str,
         )
         has_link_inp = inp.get("child") is not None and inp.get("relation") is not None
@@ -4259,7 +4302,7 @@ def judge_and_build_rows(
             want_lk = {"relation": inp["relation"], "is_contact": bool(inp["is_contact"]), "may_call": bool(inp["may_call"])}
             d_lk = offline_overwrite_decision(
                 online=online, cur_val=cur_lk, was_val=was_lk, want_val=want_lk,
-                writer=extra.get("link_writer"), cur_device=cur_device, press_at=eff_dt,
+                writer=extra.get("link_writer"), cur_device=cur_device,
                 cur_saw=cur_saw, target_date=date_str,
             )
         if d_g == "refuse" or d_lk == "refuse":
@@ -4328,7 +4371,7 @@ def judge_and_build_rows(
         want_sn = {"word": inp["word"], "child": cid}
         dec = offline_overwrite_decision(
             online=online, cur_val=cur_sn, was_val=was, want_val=want_sn,
-            writer=extra.get("short_name_writer"), cur_device=cur_device, press_at=eff_dt,
+            writer=extra.get("short_name_writer"), cur_device=cur_device,
             cur_saw=cur_saw, target_date=date_str,
             was_complete=(cur_sn is None),
             partial_diff=(cur_sn is not None and was != cur_sn["child"]),

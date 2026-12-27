@@ -689,7 +689,7 @@ class StoreH30Tests(unittest.TestCase):
             ),
             (
                 "choice_set",
-                _make_press("id_ch", "choice_set", {"press": "missing_choice", "child": "c01", "aspect": "presence", "pick": "current"}, line=False, pressed_at="2027-02-08T13:00:00+09:00"),
+                _make_press("id_ch", "choice_set", {"press": "id_ch_src", "child": "c01", "aspect": "presence", "pick": "current"}, was="none", pressed_at="2027-02-08T13:00:00+09:00"),
             ),
         ]
 
@@ -699,6 +699,14 @@ class StoreH30Tests(unittest.TestCase):
         self.assertEqual({a for a, _ in pairs}, ALL_H30_ACTIONS)
         for act, body in pairs:
             with self.subTest(action=act):
+                if act == "choice_set":
+                    _, ch = self.svc.request(
+                        "pc",
+                        "POST",
+                        "/api/press",
+                        _make_press("id_ch_src", "child_absent", {"child": "c01", "date": "2027-02-08"}, was="came", line=False, pressed_at="2027-02-08T12:59:30+09:00"),
+                    )
+                    self.assertEqual(ch["result"], "choose", ch)
                 _, a1 = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(body))
                 replay_body = copy.deepcopy(body)
                 if act not in ("weekday_confirm", "period_open", "period_close", "period_again"):

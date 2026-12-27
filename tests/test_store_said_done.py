@@ -726,11 +726,12 @@ def _run_random_sequences(
             ("enrolment", "e05"): _mw_rec("seed", {"times_per_week": 4, "weekdays": ["mon", "thu", "tue", "wed"]}, None, None, True, 1, 0),
         }
         run_set_meta_by_pid: dict[str, tuple[tuple[Any, ...], str, Any]] = {}
+        run_day_stack: list[tuple[str, dict[str, Any]]] = []
         live_day_ver: dict[str, int] = {}
         dev_saw_day: dict[str, dict[str, int]] = {d: {} for d in devs}
         last_en_end_val: dict[str, Any] = {}
         dev_meta_was: dict[str, dict[tuple[Any, ...], Any]] = {d: {} for d in devs}
-        META_ACTIONS = ("run_set", "day_closed", "person_set", "short_name_set", "enrolment_set", "enrolment_end")
+        META_ACTIONS = ("run_set", "day_closed", "person_new", "person_set", "short_name_set", "enrolment_set", "enrolment_end")
 
         before_days, before_usuals = _snapshot_all(svc, devs)
         dev_cache_days = {d: copy.deepcopy(before_days) for d in devs}
@@ -943,16 +944,19 @@ def _run_random_sequences(
                         if isinstance(rs_dv, int):
                             live_day_ver[rs_date] = max(live_day_ver.get(rs_date, 0), rs_dv)
                         if rs_mk[0] == "run_day":
-                            cur_r_obj = next((r for r in after_days[rs_date]["runs"] if r["run"] == rs_mk[2]), None)
-                            new_val_u = (
-                                {"van": cur_r_obj["van"], "way": cur_r_obj["way"], "leaves": cur_r_obj["leaves"], "ends": cur_r_obj.get("ends"), "cancelled": bool(cur_r_obj.get("cancelled"))}
-                                if cur_r_obj is not None else rs_prev
-                            )
+                            run_day_stack[:] = [e for e in run_day_stack if e[0] != t_pid]
+                            if run_day_stack:
+                                last_meta_writer[rs_mk] = run_day_stack[-1][1]
+                            else:
+                                last_meta_writer[rs_mk] = copy.deepcopy(
+                                    last_meta_writer[("usual_run", "term-2027-1", "thu", "r_h2")]
+                                )
                         else:
-                            new_val_u = rs_prev
-                        last_meta_writer[rs_mk] = _mw_rec(
-                            dev, new_val_u, rs_date, rs_dv, bool(body["line"]), body["saw"]["gen"], body["saw"]["day"]
-                        )
+                            last_meta_writer[rs_mk] = _mw_rec(
+                                dev, rs_prev, rs_date, rs_dv, bool(body["line"]), body["saw"]["gen"], body["saw"]["day"]
+                            )
+                            if not run_day_stack:
+                                last_meta_writer[("run_day", THU_DATE, "r_h2")] = copy.deepcopy(last_meta_writer[rs_mk])
                         undone_pids.add(t_pid)
                         run_set_meta_by_pid.pop(t_pid, None)
                         if t_pid in undoable_presses:
@@ -1027,6 +1031,23 @@ def _run_random_sequences(
             if kind in META_ACTIONS:
                 inp_m = body["input"]
                 today_s = to_kst_date(server_now)
+                if kind == "person_new":
+                    assert res == "done", f"{ctx} person_new unexpected result: {ans}"
+                    dv_ans = ans.get("day")
+                    if isinstance(dv_ans, int):
+                        live_day_ver[today_s] = max(live_day_ver.get(today_s, 0), dv_ans)
+                    if inp_m.get("child") is not None and inp_m.get("relation") is not None:
+                        lk_key_pn = ("child_guardian", inp_m["child"], inp_m["person"])
+                        if lk_key_pn not in last_meta_writer:
+                            last_meta_writer[lk_key_pn] = _mw_rec(
+                                dev,
+                                {"relation": inp_m["relation"], "is_contact": bool(inp_m["is_contact"]), "may_call": bool(inp_m["may_call"])},
+                                today_s, dv_ans, bool(body["line"]), body["saw"]["gen"], body["saw"]["day"],
+                            )
+                    counts["late_meta_done" if not body["line"] else "done"] += 1
+                    before_days, before_usuals = after_days, after_usuals
+                    sent_presses.append((dev, body, ans))
+                    return
                 if kind == "run_set":
                     target_date_m = inp_m["date"]
                     mkeys = [
@@ -1130,10 +1151,16 @@ def _run_random_sequences(
                         if mk in (("enrolment_terms", inp_m.get("enrolment")), ("enrolment", inp_m.get("enrolment"))):
                             continue
                         pw = last_meta_writer.get(mk)
-                        if pw is None or pw["val"] != want_v:
-                            last_meta_writer[mk] = _mw_rec(
+                        if (kind == "run_set" and ans.get("undo")) or pw is None or pw["val"] != want_v:
+                            rec_m = _mw_rec(
                                 dev, want_v, target_date_m, dv_ans, bool(body["line"]), body["saw"]["gen"], body["saw"]["day"]
                             )
+                            last_meta_writer[mk] = rec_m
+                            if kind == "run_set" and ans.get("undo"):
+                                if mk[0] == "run_day":
+                                    run_day_stack.append((pid, rec_m))
+                                elif mk[0] == "usual_run" and not run_day_stack:
+                                    last_meta_writer[("run_day", THU_DATE, "r_h2")] = copy.deepcopy(rec_m)
                     counts["late_meta_done" if not body["line"] else "done"] += 1
                 elif res == "refused":
                     assert ans.get("code") == "changed_since", f"{ctx} {kind} unexpected refusal: {ans}"
@@ -1351,7 +1378,7 @@ def _run_random_sequences(
                 "child_absent", "child_back",
                 "child_tell",
                 "list_handed",
-                "run_set", "day_closed", "person_set", "short_name_set", "enrolment_set", "enrolment_end",
+                "run_set", "day_closed", "person_new", "person_set", "short_name_set", "enrolment_set", "enrolment_end",
             ]
             if undoable_presses:
                 choices_pool.extend(["undo", "undo", "undo"])
@@ -1489,13 +1516,31 @@ def _run_random_sequences(
                 was_val = dev_meta_was[dev].get(("day_closed", "2027-05-05"))
                 body = _make_press(pid, "day_closed", {"date": "2027-05-05", "state": rng.choice(("closed", "open"))}, was=was_val, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get("2027-05-05", 0))
 
+            elif kind == "person_new":
+                pn_child = rng.choice((None, "c05", "c04"))
+                pn_lbl = rng.choice(("Parent5", "Parent5-A", "Parent5-B"))
+                pn_phone = rng.choice(("010-0000-0005", "010-0000-0055", "010-0000-0056"))
+                inp_pn = {
+                    "person": "g05",
+                    "label": pn_lbl,
+                    "phone": pn_phone,
+                    "child": pn_child,
+                    "relation": "mother" if pn_child is not None else None,
+                    "is_contact": True,
+                    "may_call": rng.choice((True, False)),
+                }
+                body = _make_press(
+                    pid, "person_new", inp_pn,
+                    was=None, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get(to_kst_date(server_now), 0),
+                )
+
             elif kind == "person_set":
                 g_was = dev_meta_was[dev].get(("guardian", "g05"), {"label": "Parent5", "phone": "010-0000-0005"})
                 lk_was = dev_meta_was[dev].get(("child_guardian", "c05", "g05"), {"relation": "mother", "is_contact": True, "may_call": True})
                 was_val = {**g_was, **lk_was}
                 body = _make_press(
                     pid, "person_set",
-                    {"person": "g05", "label": "Parent5", "phone": rng.choice(("010-0000-0005", "010-0000-0055", "010-0000-0056")), "child": "c05", "relation": "mother", "is_contact": True, "may_call": rng.choice((True, False))},
+                    {"person": "g05", "label": rng.choice(("Parent5", "Parent5-A", "Parent5-B")), "phone": rng.choice(("010-0000-0005", "010-0000-0055", "010-0000-0056")), "child": "c05", "relation": "mother", "is_contact": True, "may_call": rng.choice((True, False))},
                     was=was_val, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get(to_kst_date(server_now), 0),
                 )
 

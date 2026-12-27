@@ -293,7 +293,6 @@ def offline_overwrite_decision(
     want_val: Any,
     writer: dict[str, Any] | None,
     cur_device: str | None,
-    press_at: datetime,
     cur_saw: dict[str, Any] | None = None,
     target_date: str | None = None,
     was_complete: bool = True,
