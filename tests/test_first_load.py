@@ -551,6 +551,18 @@ class FirstLoadTests(unittest.TestCase):
         with db.connect(cls.admin_dsn) as conn:
             conn.exec_script(MIGRATION_001.read_text(encoding="utf-8"))
         apply_migration(cls.admin_dsn)
+        # Apply the same quiet logging settings as deploy/install.
+        import importlib.util
+        cr_path = REPO_ROOT / "deploy" / "pg" / "check_rules.py"
+        spec = importlib.util.spec_from_file_location("studio_deploy_check_rules", str(cr_path))
+        assert spec and spec.loader
+        cr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cr)
+        with db.connect(cls.admin_dsn) as conn:
+            for stmt in cr.log_settings_alter_sql().splitlines():
+                if stmt.strip():
+                    conn.execute(stmt)
+            conn.execute("SELECT pg_reload_conf()")
         cls.svc_dsn = service_dsn_from_admin(cls.admin_dsn)
         cls.schema = load_schema()
         cls.academy = json.loads(ACADEMY_PATH.read_text(encoding="utf-8"))
@@ -1111,6 +1123,89 @@ class FirstLoadTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertIn("copy_after", res)
         self.assertRegex(res["copy_after"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+    def test_quiet_logging_refuses_noisy_db_and_writes_no_name_on_refused_row(self) -> None:
+        """H46 #1: first_load load --do refuses noisy DB settings, and quiet DB logs no invented name."""
+        import importlib.util
+
+        cr_path = REPO_ROOT / "deploy" / "pg" / "check_rules.py"
+        spec = importlib.util.spec_from_file_location("studio_deploy_check_rules", str(cr_path))
+        assert spec and spec.loader
+        cr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cr)
+
+        # Fresh cluster WITHOUT quiet logging: confirm load --do refuses before writing anything,
+        # and confirm a refused row DOES write the invented name into the noisy log.
+        noisy_cluster = Cluster()
+        noisy_dsn = noisy_cluster.start()
+        try:
+            apply_migration(noisy_dsn)
+            r_ref = _run_cli(["load", "--do", str(self.academy_file)], dsn=noisy_dsn)
+            self.assertNotEqual(r_ref.returncode, 0)
+            out_lines = [ln for ln in r_ref.stdout.strip().splitlines() if ln.strip()]
+            self.assertEqual(len(out_lines), 1, r_ref.stdout + r_ref.stderr)
+            self.assertIn("deploy/install", out_lines[0])
+            with db.connect(noisy_dsn) as conn:
+                self.assertEqual(conn.one("SELECT count(*) FROM app.child")[0], 0)
+
+            # Now provoke a refused row on the noisy cluster and confirm it leaks into the log.
+            invented_noisy = "INVENTEDNOISYNAME"
+            with db.connect(noisy_dsn) as conn:
+                with self.assertRaises(db.PGError):
+                    conn.execute(
+                        "INSERT INTO app.child(id, label, birth_year, preschool) VALUES ($1, $2, 2018, NULL)",
+                        ["zy_noisy", invented_noisy],
+                    )
+                with self.assertRaises(db.PGError):
+                    conn.execute(f"SELECT '{invented_noisy}'::integer")
+            if noisy_cluster.dir:
+                noisy_log = (Path(noisy_cluster.dir) / "log").read_text(encoding="utf-8", errors="replace")
+                self.assertIn(invented_noisy, noisy_log)
+
+            # Apply deploy/install's exact quiet logging settings and verify readback.
+            with db.connect(noisy_dsn) as conn:
+                for stmt in cr.log_settings_alter_sql().splitlines():
+                    if stmt.strip():
+                        conn.execute(stmt)
+                conn.execute("SELECT pg_reload_conf()")
+                # Wait briefly for sighup reload to settle across backends.
+                ok, reason = False, ""
+                for _ in range(20):
+                    raw = conn.one(cr.LOG_SETTINGS_SQL)[0]
+                    ok, reason = cr.verify_pg_log_settings_json(raw)
+                    if ok:
+                        break
+                    import time as _time
+                    _time.sleep(0.05)
+                self.assertTrue(ok, reason)
+
+            # Provoke refused rows carrying an invented name (constraint violation + NOT NULL + type error).
+            invented_quiet = "INVENTEDQUIETCHILD"
+            with db.connect(noisy_dsn) as conn:
+                with self.assertRaises(db.PGError):
+                    conn.execute(
+                        "INSERT INTO app.child(id, label, birth_year, preschool) VALUES ($1, $2, 2018, NULL)",
+                        ["zy_quiet", invented_quiet],
+                    )
+                with self.assertRaises(db.PGError):
+                    conn.execute(
+                        "INSERT INTO app.child(id, label, birth_year, preschool) VALUES ('zy_quiet', $1, 'bad_yr'::int, false)",
+                        [invented_quiet],
+                    )
+                with self.assertRaises(db.PGError):
+                    conn.execute(f"SELECT '{invented_quiet}'::integer")
+                # Also provoke a duplicate key / CHECK constraint with the name via literal SQL.
+                with self.assertRaises(db.PGError):
+                    conn.execute(
+                        f"INSERT INTO app.child(id, label, birth_year, preschool) VALUES ('zy', '{invented_quiet}', 2018, NULL)"
+                    )
+
+            # Search the WHOLE PostgreSQL log for the invented name.
+            if noisy_cluster.dir:
+                quiet_log = (Path(noisy_cluster.dir) / "log").read_text(encoding="utf-8", errors="replace")
+                self.assertNotIn(invented_quiet, quiet_log, f"invented name leaked into PG log:\n{quiet_log}")
+        finally:
+            noisy_cluster.stop()
 
 
 if __name__ == "__main__":

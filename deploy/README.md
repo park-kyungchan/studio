@@ -2,43 +2,34 @@
 Run as `root` from the repository checkout. Never run Mon-Fri 12:00-20:00 KST.
 
 1. **DB and login rules** (done on host): `sudo deploy/install` (`studio-pg`, network `none`, `pg_hba.conf`/`pg_ident.conf`, `studio init`).
-
 2. **Prepare `/etc/studio-copies/`** (`0700` root; kept by `app-remove`): `sudo deploy/app-install --prepare`.
-
 3. **Write `/etc/studio-copies/copies.json` (`0600` root)** (never copy `/root/.config/rclone/rclone.conf`; `studio-copies.service` loads it via `LoadCredential`):
    ```json
    {
-     "data_dir": "/var/lib/studio",
-     "container": "studio-pg",
+     "data_dir": "/var/lib/studio", "container": "studio-pg",
      "copy_place": "gdrive-lifecycle:vps-studio-backup-enc",
      "recipients": ["/etc/agent-platform/backup-recipient.asc"],
-     "rclone_config": "credential:rclone.conf",
-     "rclone_config_source": "/root/.config/rclone/rclone.conf",
-     "work_dir": "/var/lib/studio-copies-work",
-     "must_not_undo_path": "/var/lib/studio-app/must-not-undo.jsonl"
+     "rclone_config": "credential:rclone.conf", "rclone_config_source": "/root/.config/rclone/rclone.conf",
+     "work_dir": "/var/lib/studio-copies-work", "must_not_undo_path": "/var/lib/studio-app/must-not-undo.jsonl"
    }
    ```
    Recipient keys under `/etc/agent-platform/` are allowed; `/root/` and `/etc/studio-app/` stay refused.
-
 4. **Dry run** (checks everything `--do` refuses):
    ```bash
    sudo deploy/app-install --no-address-yet --web-dir <web-dir> --copy-settings /etc/studio-copies/copies.json
    ```
-   Prints `DRY RUN`, `login rules: ok`, `page: <hash>`, `install id: <ver>-<hash>`, `rclone credential:`.
-
+   Prints `DRY RUN`, `login rules: ok`, `log settings: ok`, `page: <hash>`, `install id: <ver>-<hash>`, `rclone credential:`.
 5. **Install the app on the empty DB (no `--trial`)**:
    ```bash
    sudo deploy/app-install --do --no-address-yet --web-dir <web-dir> --copy-settings /etc/studio-copies/copies.json
    ```
    Checks `403` + `denied.html` and `/api/health` page fingerprint; waits up to 20 min for first copy.
-
 6. **Check and load the first real rows**:
    ```bash
    sudo python3 -m studio.first_load check <academy.json>
    sudo python3 -m studio.first_load load --do <academy.json> --dsn "postgres://studio@/studio?host=/var/lib/studio/run"
    ```
    Record `"copy_after"` from `load` JSON output.
-
 7. **Make and check a fresh copy after `load`**:
    ```bash
    sudo python3 -m studio.copies make --settings /etc/studio-copies/copies.json --kind db
@@ -47,7 +38,8 @@ Run as `root` from the repository checkout. Never run Mon-Fri 12:00-20:00 KST.
    Expect `"ok": true`, `"newest_whole": true`, `"newest_whole_at"` >= `"copy_after"`, `"newest_whole_generation": "real"`, `"newest_whole_children"` = loaded count.
 
 8. **Restore rehearsal** into an empty container cut off from the app:
-   `docker run -d --rm --name studio-restore-test --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17` (`PG_SOCK=/var/run/postgresql`, `PG_USER=postgres`, `PG_DB=postgres`, `RESTORE_CT=studio-restore-test`, `COPY_PLACE=gdrive-lifecycle:vps-studio-backup-enc`, `ARCHIVE=<archive>`, `SESSION_KEY=/dev/shm/studio-skey`).
+   `export PG_SOCK=/var/run/postgresql PG_USER=postgres PG_DB=postgres RESTORE_CT=studio-restore-test COPY_PLACE=gdrive-lifecycle:vps-studio-backup-enc ARCHIVE=<archive> SESSION_KEY=/dev/shm/studio-skey`
+   and `docker run -d --rm --name "$RESTORE_CT" --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17`.
    Session key from private key on stdin (fresh `/dev/shm` `GNUPGHOME` removed on exit, prints nothing of it, mode `0600`):
    ```bash
    (set -euo pipefail; umask 077; G=$(mktemp -d /dev/shm/studio-gpg.XXXXXX); trap 'GNUPGHOME="$G" gpgconf --kill all >/dev/null 2>&1 || true; rm -rf "$G"' EXIT INT TERM
@@ -70,15 +62,20 @@ Run as `root` from the repository checkout. Never run Mon-Fri 12:00-20:00 KST.
    docker exec -i "$RESTORE_CT" pg_restore -h "$PG_SOCK" -U "$PG_USER" -d "$PG_DB" --no-owner --exit-on-error < "$WORK/db.dump"
    python3 -c 'import json,os,subprocess,sys; m=json.load(open(sys.argv[1]))["counts"]["tables"]; ks=("app.child","app.guardian","app.usual_ride","app.press"); e=[m.get(k,0) for k in ks]; q="SELECT json_build_array("+",".join(f"(SELECT count(*) FROM {k})" for k in ks)+");"; g=json.loads(subprocess.check_output(["docker","exec","-i",os.environ["RESTORE_CT"],"psql","-X","-t","-A","-w","-v","ON_ERROR_STOP=1","-h",os.environ["PG_SOCK"],"-U",os.environ["PG_USER"],"-d",os.environ["PG_DB"],"-c",q],text=True)); print(*e,"/",*g); sys.exit(0 if e==g else 1)' "$WORK/u/manifest.json"
    ```
-   Afterwards: `rm -f "$SESSION_KEY" && docker stop studio-restore-test`.
+   Afterwards: `rm -f "$SESSION_KEY" && docker stop "$RESTORE_CT"`.
 
-9. **Freeze schema, add login, set HTTPS origin, expose address, approve device**:
+9. **Start dedicated Tailscale, freeze schema, set HTTPS origin, expose address, add login, approve device**:
+   The host's own Tailscale is never used for `studio`; always pass `--socket=/run/studio-tailscale/tailscaled.sock`.
+   `tailscale --socket=/run/studio-tailscale/tailscaled.sock up --hostname=<name>` prints a sign-in address that the owner opens in his browser.
    ```bash
+   sudo systemctl enable --now studio-tailscale.service
+   sudo tailscale --socket=/run/studio-tailscale/tailscaled.sock up --hostname=<name>
+   HOST=$(sudo tailscale --socket=/run/studio-tailscale/tailscaled.sock status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
    DB_ENV=(env DATABASE_URL="postgres://studio@/studio?host=/var/lib/studio/run" STUDIO_MUST_NOT_UNDO=/var/lib/studio-app/must-not-undo.jsonl)
    sudo "${DB_ENV[@]}" python3 -m studio app freeze-schema
-   sudo "${DB_ENV[@]}" python3 -m studio app login-add <login> <person> head
-   sudo deploy/app-install --do --origin https://<host> --web-dir <web-dir> --copy-settings /etc/studio-copies/copies.json
+   sudo deploy/app-install --do --origin "https://$HOST" --web-dir <web-dir> --copy-settings /etc/studio-copies/copies.json
    sudo "${DB_ENV[@]}" python3 -m studio app address-on
+   sudo "${DB_ENV[@]}" python3 -m studio app login-add <login> <person> head
    sudo "${DB_ENV[@]}" python3 -m studio app devices
    sudo "${DB_ENV[@]}" python3 -m studio app device-approve <number>
    ```

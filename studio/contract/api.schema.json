@@ -380,7 +380,8 @@
         "press_conflict",
         "undo_not_possible",
         "not_open",
-        "child_exists"
+        "child_exists",
+        "weekday_needed"
       ]
     },
     "stale_reason": {

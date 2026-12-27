@@ -27,6 +27,56 @@ IDENT_SQL = (
     ") ORDER BY map_number), '[]'::json) FROM pg_ident_file_mappings;"
 )
 
+# Single shared list of quiet PostgreSQL logging settings for deploy/install,
+# deploy/app-install, and studio.first_load.
+QUIET_LOG_SETTINGS: dict[str, str] = {
+    "log_error_verbosity": "terse",
+    "log_statement": "none",
+    "log_min_error_statement": "panic",
+    "log_min_messages": "fatal",
+    "log_parameter_max_length": "0",
+    "log_parameter_max_length_on_error": "0",
+    "log_min_duration_statement": "-1",
+}
+
+_LOG_NAMES_SQL = ", ".join(f"'{k}'" for k in QUIET_LOG_SETTINGS)
+LOG_SETTINGS_SQL = (
+    "SELECT COALESCE(json_object_agg(name, setting), '{}'::json) "
+    f"FROM pg_settings WHERE name IN ({_LOG_NAMES_SQL});"
+)
+
+
+def log_settings_alter_sql() -> str:
+    """Return ALTER SYSTEM statements for every setting in QUIET_LOG_SETTINGS."""
+    lines: list[str] = []
+    for name, value in QUIET_LOG_SETTINGS.items():
+        if value.lstrip("-").isdigit():
+            lines.append(f"ALTER SYSTEM SET {name} = {value};")
+        else:
+            lines.append(f"ALTER SYSTEM SET {name} = '{value}';")
+    return "\n".join(lines) + "\n"
+
+
+def verify_pg_log_settings_json(settings_json: str | dict[str, Any]) -> tuple[bool, str]:
+    """Compare live pg_settings JSON against QUIET_LOG_SETTINGS."""
+    if isinstance(settings_json, dict):
+        got = settings_json
+    else:
+        try:
+            got = json.loads(settings_json)
+        except Exception:
+            return False, "invalid JSON from pg_settings"
+    if not isinstance(got, dict):
+        return False, "unexpected shape from pg_settings"
+    diffs: list[str] = []
+    for name, want in QUIET_LOG_SETTINGS.items():
+        actual = got.get(name)
+        if str(actual) != want:
+            diffs.append(f"{name}={actual!r} want {want!r}")
+    if diffs:
+        return False, "; ".join(diffs)
+    return True, ""
+
 DEFAULT_PG_SRC = Path(__file__).resolve().parent
 
 
@@ -120,8 +170,23 @@ def verify_pg_rules_json(
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if len(args) == 1 and args[0] == "--log-alter-sql":
+        sys.stdout.write(log_settings_alter_sql())
+        return 0
+    if len(args) == 1 and args[0] == "--log-query-sql":
+        sys.stdout.write(LOG_SETTINGS_SQL + "\n")
+        return 0
+    if len(args) == 2 and args[0] == "--log-settings":
+        ok, reason = verify_pg_log_settings_json(args[1])
+        if not ok:
+            print(reason, file=sys.stderr)
+            return 1
+        return 0
     if len(args) not in (2, 3):
-        print("usage: check_rules.py <hba_json> <ident_json> [pg_src]", file=sys.stderr)
+        print(
+            "usage: check_rules.py <hba_json> <ident_json> [pg_src] | --log-alter-sql | --log-query-sql | --log-settings <json>",
+            file=sys.stderr,
+        )
         return 2
     pg_src = Path(args[2]) if len(args) == 3 else DEFAULT_PG_SRC
     ok, reason = verify_pg_rules_json(args[0], args[1], pg_src)

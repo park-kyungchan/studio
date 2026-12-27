@@ -272,6 +272,28 @@ if 'pg_ident_file_mappings' in stdin_data:
     else:
         print('[]')
     sys.exit(0)
+if 'pg_settings' in stdin_data:
+    if st.get('pg_log_ok', True):
+        print(json.dumps({
+            'log_error_verbosity': 'terse',
+            'log_statement': 'none',
+            'log_min_error_statement': 'panic',
+            'log_min_messages': 'fatal',
+            'log_parameter_max_length': '0',
+            'log_parameter_max_length_on_error': '0',
+            'log_min_duration_statement': '-1',
+        }))
+    else:
+        print(json.dumps({
+            'log_error_verbosity': 'default',
+            'log_statement': 'none',
+            'log_min_error_statement': 'error',
+            'log_min_messages': 'warning',
+            'log_parameter_max_length': '0',
+            'log_parameter_max_length_on_error': '0',
+            'log_min_duration_statement': '-1',
+        }))
+    sys.exit(0)
 if 'applied_migration' in joined or 'applied_migration' in stdin_data:
     print(('002_van.sql=' + 'a' * 64) if st.get('frozen') else '')
     sys.exit(0)
@@ -314,10 +336,16 @@ if 'funnel' in argv:
     sys.stderr.write('funnel is forbidden\\n')
     sys.exit(99)
 if 'status' in argv and '--json' in argv:
-    if st.get('funnel_on'):
-        print(json.dumps({'TCP': {'443': {'HTTPS': True}}, 'AllowFunnel': {'studio-app.ts.net:443': True}}))
+    if 'serve' in argv:
+        if st.get('funnel_on'):
+            print(json.dumps({'TCP': {'443': {'HTTPS': True}}, 'AllowFunnel': {'studio-app.ts.net:443': True}}))
+        else:
+            print(json.dumps({'TCP': {'443': {'HTTPS': True}}, 'AllowFunnel': {'studio-app.ts.net:443': False}}))
     else:
-        print(json.dumps({'TCP': {'443': {'HTTPS': True}}, 'AllowFunnel': {'studio-app.ts.net:443': False}}))
+        print(json.dumps({
+            'BackendState': st.get('ts_backend_state', 'Running'),
+            'Self': {'DNSName': 'studio-app.ts.net.'},
+        }))
     sys.exit(0)
 sys.exit(0)
 """,
@@ -465,6 +493,17 @@ if len(argv) >= 4 and argv[0] == 'exec' and 'psql' in argv:
         print(json.dumps([
             {{'map_name': 'studio_root', 'sys_name': 'root', 'pg_username': 'studio', 'error': None}},
         ]))
+        sys.exit(0)
+    if 'pg_settings' in stdin_data:
+        print(json.dumps({{
+            'log_error_verbosity': 'terse',
+            'log_statement': 'none',
+            'log_min_error_statement': 'panic',
+            'log_min_messages': 'fatal',
+            'log_parameter_max_length': '0',
+            'log_parameter_max_length_on_error': '0',
+            'log_min_duration_statement': '-1',
+        }}))
         sys.exit(0)
     idx = argv.index('psql')
     psql_args = argv[idx + 1:]
@@ -1003,13 +1042,29 @@ sys.exit(0)
         finally:
             cluster.stop()
 
-    # ---- Deciding Case 14: studio app address-on refuses funnel ----
+    # ---- Deciding Case 14: studio app address-on refuses missing socket, signed out, and funnel ----
     def test_14_address_on_verifies_funnel_off(self) -> None:
         from studio.app_host import host_address_on
 
         ts_sock = self.tmp / "tailscaled.sock"
         app_sock = self.tmp / "app.sock"
         with mock.patch.dict(os.environ, self._env()):
+            # Missing socket refused in words
+            st_miss, out_miss = host_address_on(tailscale_socket=ts_sock, app_socket=app_sock)
+            self.assertGreaterEqual(st_miss, 400)
+            self.assertEqual(out_miss["code"], "tailscale_socket_missing")
+            self.assertIn("studio-tailscale.service", out_miss.get("detail", ""))
+
+            # Socket exists but not signed in refused in words
+            ts_sock.touch()
+            self._set_state(ts_backend_state="NeedsLogin")
+            st_out, out_out = host_address_on(tailscale_socket=ts_sock, app_socket=app_sock)
+            self.assertGreaterEqual(st_out, 400)
+            self.assertEqual(out_out["code"], "tailscale_not_signed_in")
+            self.assertIn("up --hostname=", out_out.get("detail", ""))
+
+            # Signed in with funnel off succeeds
+            self._set_state(ts_backend_state="Running", funnel_on=False)
             st_ok, out_ok = host_address_on(tailscale_socket=ts_sock, app_socket=app_sock)
             self.assertEqual(st_ok, 200)
             self.assertTrue(out_ok["ok"])
@@ -1019,6 +1074,16 @@ sys.exit(0)
             st_bad, out_bad = host_address_on(tailscale_socket=ts_sock, app_socket=app_sock)
             self.assertGreaterEqual(st_bad, 400)
             self.assertEqual(out_bad["code"], "funnel_detected")
+
+    def test_14b_app_install_refuses_noisy_pg_log_settings(self) -> None:
+        self._set_state(pg_log_ok=False)
+        for flags in ((), ("--do",)):
+            r = self._run_install(*flags)
+            self.assertNotEqual(r.returncode, 0, f"expected refusal for {flags}")
+            lines = [ln for ln in r.stderr.strip().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, r.stderr)
+            self.assertIn("deploy/install", lines[0], lines[0])
+            self.assertIn("log_error_verbosity", lines[0], lines[0])
 
     # ---- Deciding Case 15: new program doesn't answer -> rollback, both presses kept ----
     def test_15_rollback_keeps_presses_before_and_after(self) -> None:
@@ -1487,6 +1552,17 @@ if len(argv) >= 4 and argv[0] == 'exec' and 'psql' in argv:
             {{'map_name': 'studio_root', 'sys_name': 'root', 'pg_username': 'studio', 'error': None}},
         ]))
         sys.exit(0)
+    if 'pg_settings' in stdin_data:
+        print(json.dumps({{
+            'log_error_verbosity': 'terse',
+            'log_statement': 'none',
+            'log_min_error_statement': 'panic',
+            'log_min_messages': 'fatal',
+            'log_parameter_max_length': '0',
+            'log_parameter_max_length_on_error': '0',
+            'log_min_duration_statement': '-1',
+        }}))
+        sys.exit(0)
     idx = argv.index('psql')
     psql_args = argv[idx + 1:]
     out = []
@@ -1539,6 +1615,19 @@ sys.exit(0)
                 fl_file = self.tmp / "academy_h41.json"
                 fl_file.write_bytes(ACADEMY_PATH.read_bytes())
                 os.chmod(fl_file, 0o600)
+
+                # Apply deploy/install's quiet logging settings so first_load reaches the trial check.
+                import importlib.util
+                cr_path = REPO_ROOT / "deploy" / "pg" / "check_rules.py"
+                spec = importlib.util.spec_from_file_location("studio_deploy_check_rules", str(cr_path))
+                assert spec and spec.loader
+                cr = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(cr)
+                with db.connect(admin_dsn) as conn:
+                    for stmt in cr.log_settings_alter_sql().splitlines():
+                        if stmt.strip():
+                            conn.execute(stmt)
+                    conn.execute("SELECT pg_reload_conf()")
 
                 # 2. first_load load --do refuses a marked database
                 r_fl = subprocess.run(

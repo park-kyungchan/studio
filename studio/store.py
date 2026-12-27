@@ -180,6 +180,12 @@ def _strip_ride_internal(r: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _ride_with_press_id(r: dict[str, Any], *, fallback_pid: str | None = None) -> dict[str, Any]:
+    out = _strip_ride_internal(r)
+    out["press_id"] = r["press_id"] if "press_id" in r else fallback_pid
+    return out
+
+
 def _strip_run_internal(r: dict[str, Any]) -> dict[str, Any]:
     return {
         "period": r["period"],
@@ -434,6 +440,10 @@ def rows_to_day_inputs(snapshot: dict[str, Any], *, as_of: datetime | None = Non
             item["line"] = bool(ch.get("line", True))
             item["saw_gen"] = ch.get("saw_gen")
             item["saw_day"] = ch.get("saw_day")
+        if ch.get("press_action") is not None:
+            item["press_action"] = ch["press_action"]
+        if ch.get("undo_of") is not None:
+            item["undo_of"] = ch["undo_of"]
         day_changes.append(item)
 
     run_day_overrides: list[dict[str, Any]] = []
@@ -1726,8 +1736,8 @@ def judge_and_build_rows(
                     usual_edits_meta.append(
                         {
                             "key": [period_id, cid, wd, way],
-                            "prev": [_strip_ride_internal(r) for r in existing_for_key],
-                            "after": [_strip_ride_internal(r) for r in after_key],
+                            "prev": [_ride_with_press_id(r) for r in existing_for_key],
+                            "after": [_ride_with_press_id(r, fallback_pid=pid) for r in after_key],
                         }
                     )
                     if wd == wd_today:
@@ -1935,8 +1945,8 @@ def judge_and_build_rows(
                 edits_meta.append(
                     {
                         "key": [period_id, cid, wd, way],
-                        "prev": [_strip_ride_internal(r) for r in existing_for_key],
-                        "after": [_strip_ride_internal(r) for r in after_key],
+                        "prev": [_ride_with_press_id(r) for r in existing_for_key],
+                        "after": [_ride_with_press_id(r, fallback_pid=pid) for r in after_key],
                     }
                 )
             if sup_all:
@@ -2132,8 +2142,8 @@ def judge_and_build_rows(
                 edits_meta.append(
                     {
                         "key": [period_id, cid, wd, way],
-                        "prev": [_strip_ride_internal(r) for r in existing_for_key],
-                        "after": [_strip_ride_internal(r) for r in after_key],
+                        "prev": [_ride_with_press_id(r) for r in existing_for_key],
+                        "after": [_ride_with_press_id(r, fallback_pid=pid) for r in after_key],
                     }
                 )
             if sup_all:
@@ -3597,8 +3607,13 @@ def judge_and_build_rows(
                     r for r in cur_rides_all
                     if r["period"] == pid_p and r["child"] in cids_u and r["weekday"] == wd and r["way"] == way
                 ]
-                cur_sorted = sorted([_strip_ride_internal(_norm_usual_ride(r)) for r in cur_rows], key=lambda r: (r["from"], r["to"] or ""))
-                aft_sorted = sorted([_strip_ride_internal(_norm_usual_ride(r)) for r in edit["after"]], key=lambda r: (r["from"], r["to"] or ""))
+                check_pids = any("press_id" in r for r in edit["after"])
+                if check_pids:
+                    cur_sorted = sorted([_ride_with_press_id(_norm_usual_ride(r)) for r in cur_rows], key=lambda r: (r["from"], r["to"] or ""))
+                    aft_sorted = sorted([_ride_with_press_id(_norm_usual_ride(r)) for r in edit["after"]], key=lambda r: (r["from"], r["to"] or ""))
+                else:
+                    cur_sorted = sorted([_strip_ride_internal(_norm_usual_ride(r)) for r in cur_rows], key=lambda r: (r["from"], r["to"] or ""))
+                    aft_sorted = sorted([_strip_ride_internal(_norm_usual_ride(r)) for r in edit["after"]], key=lambda r: (r["from"], r["to"] or ""))
                 if not _json_value_equal(cur_sorted, aft_sorted):
                     return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
 
@@ -3619,7 +3634,11 @@ def judge_and_build_rows(
                     if r["period"] == pid_p and r["child"] in cids_u and r["weekday"] == wd and r["way"] == way
                 ]
                 sup_seqs.extend({"seq": int(r["seq"])} for r in cur_rows)
-                ins_rows.extend(copy.deepcopy(edit["prev"]))
+                for prev_r in edit["prev"]:
+                    row_ins = copy.deepcopy(prev_r)
+                    if "press_id" in row_ins:
+                        row_ins["keep_press_id"] = True
+                    ins_rows.append(row_ins)
                 if wd == wd_today:
                     after_state["usual_rides"] = [
                         r for r in after_state["usual_rides"]
@@ -3842,6 +3861,8 @@ def judge_and_build_rows(
 
     # ---- choice_set (Rule 2: replay original press whole on "mine"; nothing on "current") ----
     if action == "choice_set":
+        if extra.get("ambiguous"):
+            return _pack({}, {"press": pid, "result": "refused", "code": "weekday_needed"}, {})
         choice = extra.get("choice")
         pick = inp["pick"]
         if choice is None:

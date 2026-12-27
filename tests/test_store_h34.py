@@ -687,17 +687,22 @@ class StoreH34Tests(unittest.TestCase):
             th.join(timeout=5)
             shutil.rmtree(sock_dir, ignore_errors=True)
 
-        # Check deploy/install configures terse errors, no statement, no parameter logging and reads back.
+        # Check deploy/install configures quiet logging from the shared list in deploy/pg/check_rules.py and reads back.
         install_txt = (REPO_ROOT / "deploy" / "install").read_text(encoding="utf-8")
+        self.assertIn("check_rules.py", install_txt)
+        self.assertIn("--log-alter-sql", install_txt)
+        self.assertIn("--log-settings", install_txt)
+        rules_txt = (REPO_ROOT / "deploy" / "pg" / "check_rules.py").read_text(encoding="utf-8")
         for needle in (
             "log_error_verbosity",
             "terse",
             "log_statement",
             "log_min_error_statement",
+            "log_min_messages",
             "log_parameter_max_length",
             "log_parameter_max_length_on_error",
         ):
-            self.assertIn(needle, install_txt, f"deploy/install missing {needle}")
+            self.assertIn(needle, rules_txt, f"deploy/pg/check_rules.py missing {needle}")
 
     # ---- Finding 7: studio_app role, least privilege, startup refusal, real pg_hba ----
 

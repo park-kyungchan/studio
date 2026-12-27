@@ -86,8 +86,40 @@ def host_address_on(
     tailscale_socket: Path | str = "/run/studio-tailscale/tailscaled.sock",
     app_socket: Path | str = "/run/studio-app/app.sock",
 ) -> tuple[int, dict[str, Any]]:
-    """Expose app_socket over HTTPS via the second tailscaled; refuse if funnel is on."""
+    """Expose app_socket over HTTPS via the second tailscaled; refuse if socket missing, signed out, or funnel is on."""
     ts_sock = str(tailscale_socket)
+    if not Path(ts_sock).exists():
+        return 400, {
+            "ok": False,
+            "code": "tailscale_socket_missing",
+            "detail": f"tailscale socket not found: {ts_sock}; enable and start studio-tailscale.service first",
+        }
+    node_status_cmd = ["tailscale", f"--socket={ts_sock}", "status", "--json"]
+    node_res = subprocess.run(node_status_cmd, capture_output=True, text=True, timeout=30)
+    if node_res.returncode != 0:
+        detail = " ".join((node_res.stderr or node_res.stdout).splitlines()).strip()
+        return 400, {
+            "ok": False,
+            "code": "tailscale_not_signed_in",
+            "detail": (
+                f"studio-tailscale is not ready ({detail}); "
+                f"run tailscale --socket={ts_sock} up --hostname=<name> first"
+            ),
+        }
+    try:
+        node_json = json.loads(node_res.stdout or "{}")
+    except json.JSONDecodeError:
+        return 500, {"ok": False, "code": "tailscale_status_invalid_json", "detail": "invalid JSON from tailscale status --json"}
+    backend_state = node_json.get("BackendState")
+    if backend_state != "Running":
+        return 400, {
+            "ok": False,
+            "code": "tailscale_not_signed_in",
+            "detail": (
+                f"studio-tailscale is not signed in (state={backend_state or 'unknown'}); "
+                f"run tailscale --socket={ts_sock} up --hostname=<name> first"
+            ),
+        }
     target = f"unix:{app_socket}"
     serve_cmd = ["tailscale", f"--socket={ts_sock}", "serve", "--bg", target]
     res = subprocess.run(serve_cmd, capture_output=True, text=True, timeout=30)

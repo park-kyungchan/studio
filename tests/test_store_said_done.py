@@ -670,6 +670,8 @@ def _run_random_sequences(
         "choice_mine": 0,
         "choice_current": 0,
         "choice_reasked": 0,
+        "choice_without_wd": 0,
+        "weekday_needed": 0,
         "offline_flushed": 0,
         "list_handed_lf": 0,
         "weekday_confirm": 0,
@@ -739,9 +741,38 @@ def _run_random_sequences(
             if kind == "choice_set":
                 t_inp_cs = body["input"]
                 target_pid = t_inp_cs["press"]
-                t_key = _choice_key(target_pid, t_inp_cs.get("child"), t_inp_cs.get("aspect"), t_inp_cs.get("weekday"))
+                omit_wd = "weekday" not in t_inp_cs
+                open_same_pca = [
+                    (ds_c, c)
+                    for ds_c, c in _all_open_choices(before_days)
+                    if c["press"] == target_pid
+                    and c.get("child") == t_inp_cs.get("child")
+                    and c.get("aspect") == t_inp_cs.get("aspect")
+                ]
+                if omit_wd and len(open_same_pca) == 1:
+                    eff_wd_cs = open_same_pca[0][1].get("weekday")
+                else:
+                    eff_wd_cs = t_inp_cs.get("weekday")
+                t_key = _choice_key(target_pid, t_inp_cs.get("child"), t_inp_cs.get("aspect"), eff_wd_cs)
                 pick = t_inp_cs["pick"]
                 orig_info = waiting_choices.get(t_key)
+                if omit_wd and len(open_same_pca) > 1:
+                    assert res == "refused" and ans.get("code") == "weekday_needed", (
+                        f"{ctx} ambiguous choice_set without weekday was not refused weekday_needed: {ans}"
+                    )
+                    assert after_usuals == before_usuals, f"{ctx} weekday_needed changed usual!"
+                    for ds_c in ALL_CHECK_DATES:
+                        assert _norm_day_for_cmp(after_days[ds_c])["children"] == _norm_day_for_cmp(before_days[ds_c])["children"], (
+                            f"{ctx} weekday_needed changed children on {ds_c}"
+                        )
+                    assert sorted(_choice_key(c["press"], c.get("child"), c.get("aspect"), c.get("weekday")) for _, c in _all_open_choices(after_days)) == sorted(
+                        _choice_key(c["press"], c.get("child"), c.get("aspect"), c.get("weekday")) for _, c in _all_open_choices(before_days)
+                    ), f"{ctx} weekday_needed altered open choices!"
+                    counts["weekday_needed"] += 1
+                    counts["refused"] += 1
+                    before_days, before_usuals = after_days, after_usuals
+                    sent_presses.append((dev, body, ans))
+                    return
                 siblings_before = [
                     (ds_c, c)
                     for ds_c, c in _all_open_choices(before_days)
@@ -1192,8 +1223,12 @@ def _run_random_sequences(
                     "aspect": found_ch["aspect"],
                     "pick": pick,
                 }
+                # Answer as a page would: with weekday, and once in a while without.
                 if found_ch.get("weekday") is not None:
-                    cs_inp["weekday"] = found_ch["weekday"]
+                    if rng.random() < 0.15:
+                        counts["choice_without_wd"] += 1
+                    else:
+                        cs_inp["weekday"] = found_ch["weekday"]
                 body = _make_press(pid, "choice_set", cs_inp, was=seen_current, pressed_at=dev_pressed_at, line=line)
             elif kind == "undo":
                 target_pid = rng.choice(undoable_presses)
@@ -1299,6 +1334,162 @@ def _run_random_sequences(
                 server_now = server_now + timedelta(seconds=rng.randint(120, 600))
                 set_clock(format_ts(server_now))
                 _flush_queue(dev, f"seed={seed} seq={seq_idx} final_flush dev={dev} now={format_ts(server_now)}")
+
+        # Exercise chains of 2 to 4 undos on one device (today & from_date),
+        # with and without a press of another device in between.
+        if len(devs) >= 2 and rng.random() < 0.25:
+            server_now = server_now + timedelta(seconds=30)
+            set_clock(format_ts(server_now))
+            chain_dev = devs[0]
+            other_dev = devs[1]
+            chain_scope = rng.choice(("today", "from_date"))
+            chain_len = rng.randint(2, 4)
+            c_id_ch = rng.choice(CHILDREN)
+            wd_ch = weekday_of(MON_DATE)
+            other_pos = rng.choice([None, rng.randint(0, chain_len - 1)])
+            other_same_field = rng.choice((True, False)) if other_pos is not None else False
+            ch_ctx = f"seed={seed} seq={seq_idx} undo_chain scope={chain_scope} len={chain_len} other={other_pos}/{other_same_field}"
+
+            def _snap_chain() -> tuple[dict[str, Any], dict[tuple[str, str], dict[str, Any]]]:
+                _, d_ch = svc.request(chain_dev, "GET", f"/api/day/{MON_DATE}", None, role="head")
+                _, u_ch = svc.request(chain_dev, "GET", f"/api/usual/term-2027-1/{wd_ch}", None, role="head")
+                return d_ch, _usual_map(u_ch)
+
+            ch_day, ch_usual = _snap_chain()
+            ch_pids: list[tuple[str, str]] = []  # (pid, field_tag)
+            ch_other_touched: set[str] = set()
+            ts_ch = server_now
+            for ci in range(chain_len):
+                ts_ch = ts_ch + timedelta(seconds=5)
+                set_clock(format_ts(ts_ch))
+                p_ch = f"uc_{seq_idx}_{ci}"
+                if ci == 0:
+                    mode_c = rng.choice(("run", "self", "fetched"))
+                    run_c = rng.choice(RUNS_BY_WD_WAY[(wd_ch, "home")]) if mode_c == "run" else None
+                    if chain_scope == "today":
+                        cm_c = _child_map(ch_day)[c_id_ch]
+                        was_c = [_was_ride_from_child(c_id_ch, cm_c, "home")]
+                        inp_c: dict[str, Any] = {
+                            "children": [c_id_ch], "date": MON_DATE, "way": "home",
+                            "mode": mode_c, "run": run_c, "scope": "today",
+                            "receive": {"kind": "call", "who": "g01"},
+                        }
+                    else:
+                        u_c = ch_usual[(c_id_ch, "home")]
+                        was_c = [{"child": c_id_ch, "mode": u_c["mode"], "run": u_c["run"], "stop": u_c["stop"], "receive": _rec_in(u_c["receive"])}]
+                        inp_c = {
+                            "children": [c_id_ch], "date": MON_DATE, "way": "home",
+                            "mode": mode_c, "run": run_c, "scope": "from_date", "weekdays": [wd_ch],
+                            "receive": {"kind": "call", "who": "g01"},
+                        }
+                    b_ch = _make_press(p_ch, "ride_set", inp_c, was=was_c, pressed_at=format_ts(ts_ch), line=True)
+                    ftag = "ride_receive"
+                elif ci % 2 == 1:
+                    rec_pick = {"kind": "alone"} if ci == 1 else {"kind": "not_known"}
+                    if chain_scope == "today":
+                        cur_r = _rec_in(_child_map(ch_day)[c_id_ch].get("receive"))
+                        inp_c = {"child": c_id_ch, "date": MON_DATE, "way": "home", "receive": rec_pick, "scope": "today"}
+                    else:
+                        u_c = ch_usual[(c_id_ch, "home")]
+                        cur_r = _rec_in(u_c["receive"])
+                        inp_c = {"child": c_id_ch, "date": MON_DATE, "way": "home", "receive": rec_pick, "scope": "from_date", "weekdays": [wd_ch]}
+                    b_ch = _make_press(p_ch, "receiver_set", inp_c, was=cur_r, pressed_at=format_ts(ts_ch), line=True)
+                    ftag = "receive"
+                else:
+                    if chain_scope == "today":
+                        cm_c = _child_map(ch_day)[c_id_ch]
+                        was_c = [_was_ride_from_child(c_id_ch, cm_c, "home")]
+                        inp_c = {"children": [c_id_ch], "date": MON_DATE, "way": "home", "mode": "self", "run": None, "scope": "today"}
+                    else:
+                        u_c = ch_usual[(c_id_ch, "home")]
+                        was_c = [{"child": c_id_ch, "mode": u_c["mode"], "run": u_c["run"]}]
+                        inp_c = {"children": [c_id_ch], "date": MON_DATE, "way": "home", "mode": "self", "run": None, "scope": "from_date", "weekdays": [wd_ch]}
+                    b_ch = _make_press(p_ch, "ride_set", inp_c, was=was_c, pressed_at=format_ts(ts_ch), line=True)
+                    ftag = "ride"
+                st_c, ans_c = svc.request(chain_dev, "POST", "/api/press", b_ch, role="head")
+                if st_c == 200 and ans_c["result"] == "done" and ans_c.get("undo"):
+                    ch_pids.append((p_ch, ftag))
+                    ch_day, ch_usual = _snap_chain()
+                if other_pos == ci and ch_pids:
+                    ts_ch = ts_ch + timedelta(seconds=5)
+                    set_clock(format_ts(ts_ch))
+                    p_oth = f"uc_oth_{seq_idx}_{ci}"
+                    if other_same_field:
+                        if chain_scope == "today":
+                            cur_ro = _rec_in(_child_map(ch_day)[c_id_ch].get("receive"))
+                            rec_o = {"kind": "alone"} if cur_ro != {"kind": "alone"} else {"kind": "not_known"}
+                            inp_o = {"child": c_id_ch, "date": MON_DATE, "way": "home", "receive": rec_o, "scope": "today"}
+                        else:
+                            u_o = ch_usual[(c_id_ch, "home")]
+                            cur_ro = _rec_in(u_o["receive"])
+                            rec_o = {"kind": "alone"} if cur_ro != {"kind": "alone"} else {"kind": "not_known"}
+                            inp_o = {"child": c_id_ch, "date": MON_DATE, "way": "home", "receive": rec_o, "scope": "from_date", "weekdays": [wd_ch]}
+                        b_o = _make_press(p_oth, "receiver_set", inp_o, was=cur_ro, pressed_at=format_ts(ts_ch), line=True)
+                        st_o, ans_o = svc.request(other_dev, "POST", "/api/press", b_o, role="head")
+                        if st_o == 200 and ans_o["result"] == "done":
+                            # Every press pushed so far that touches "receive" is blocked from undo!
+                            for prev_p, prev_tag in ch_pids:
+                                if "receive" in prev_tag:
+                                    ch_other_touched.add(prev_p)
+                            ch_day, ch_usual = _snap_chain()
+                    else:
+                        # Different field: stop_set (only for a child/field not touched by ride/receiver chain).
+                        if chain_scope == "today":
+                            cur_s = _child_map(ch_day)[c_id_ch].get("stop")
+                            cur_sid = cur_s["id"] if isinstance(cur_s, dict) else None
+                            new_sid = "s2" if cur_sid != "s2" else "s1"
+                            inp_o = {"child": c_id_ch, "date": MON_DATE, "way": "home", "stop": new_sid, "scope": "today"}
+                        else:
+                            u_o = ch_usual[(c_id_ch, "home")]
+                            cur_sid = u_o.get("stop")
+                            new_sid = "s2" if cur_sid != "s2" else "s1"
+                            inp_o = {"child": c_id_ch, "date": MON_DATE, "way": "home", "stop": new_sid, "scope": "from_date", "weekdays": [wd_ch]}
+                        b_o = _make_press(p_oth, "stop_set", inp_o, was=cur_sid, pressed_at=format_ts(ts_ch), line=True)
+                        st_o, ans_o = svc.request(other_dev, "POST", "/api/press", b_o, role="head")
+                        if st_o == 200 and ans_o["result"] == "done":
+                            if chain_scope == "from_date":
+                                # On from_date, stop_set writes a new usual_ride row over the same key, so prior rows changed.
+                                for prev_p, _ in ch_pids:
+                                    ch_other_touched.add(prev_p)
+                            ch_day, ch_usual = _snap_chain()
+
+            # Now undo the chain in reverse order on chain_dev!
+            for idx_rev, (u_target, u_tag) in enumerate(reversed(ch_pids)):
+                ts_ch = ts_ch + timedelta(seconds=5)
+                set_clock(format_ts(ts_ch))
+                # For today, if a newer press on the same field was NOT undone (because blocked by other_dev),
+                # earlier presses on that field are also blocked.
+                must_refuse = (u_target in ch_other_touched)
+                if not must_refuse and chain_scope == "today":
+                    # If any later press still blocked touches the same field, must refuse.
+                    later_blocked = [p_b for p_b, t_b in ch_pids[len(ch_pids) - idx_rev :] if p_b in ch_other_touched]
+                    if later_blocked:
+                        if any((u_tag == "ride_receive") or (t_b == "ride_receive") or (t_b == u_tag) for _, t_b in ch_pids[len(ch_pids) - idx_rev :] if _ in ch_other_touched):
+                            must_refuse = True
+                if not must_refuse and chain_scope == "from_date":
+                    if any(p_b in ch_other_touched for p_b, _ in ch_pids[len(ch_pids) - idx_rev :]):
+                        must_refuse = True
+                before_u_day, before_u_usual = ch_day, ch_usual
+                st_u, ans_u = svc.request(chain_dev, "POST", "/api/press", _make_press(f"ucu_{seq_idx}_{idx_rev}", "undo", {"press": u_target}, pressed_at=format_ts(ts_ch), line=True), role="head")
+                assert st_u == 200, f"{ch_ctx} undo {u_target} HTTP {st_u}: {ans_u}"
+                after_u_day, after_u_usual = _snap_chain()
+                if must_refuse:
+                    assert ans_u["result"] == "refused" and ans_u.get("code") == "changed_since", (
+                        f"{ch_ctx} undo {u_target} should be refused changed_since (other_touched={ch_other_touched}): {ans_u}"
+                    )
+                    assert after_u_usual == before_u_usual, f"{ch_ctx} refused undo changed usuals"
+                    assert _norm_day_for_cmp(after_u_day)["children"] == _norm_day_for_cmp(before_u_day)["children"], (
+                        f"{ch_ctx} refused undo changed children"
+                    )
+                    ch_other_touched.add(u_target)
+                    counts["refused"] += 1
+                else:
+                    assert ans_u["result"] == "done", (
+                        f"{ch_ctx} undo {u_target} unexpectedly failed (other_touched={ch_other_touched}): {ans_u}"
+                    )
+                    counts["done"] += 1
+                ch_day, ch_usual = after_u_day, after_u_usual
+            server_now = ts_ch
 
     return counts
 
@@ -1762,6 +1953,147 @@ class StoreSaidDoneTests(unittest.TestCase):
                 finally:
                     if closable:
                         svc.close()
+
+    # ---- H46 #3 & #4: ambiguous choice_set refusal & chained undos on both services ----
+
+    def test_04g_ambiguous_choice_set_without_weekday_both_services(self) -> None:
+        for name, make_env, closable in (
+            ("fake", self._fresh_fake, False),
+            ("real", self._fresh_real, True),
+        ):
+            with self.subTest(service=name):
+                svc, set_clock = make_env()
+                try:
+                    set_clock("2027-02-08T14:00:00+09:00")
+                    _, d0 = svc.request("pc", "GET", f"/api/day/{MON_DATE}", None, role="head")
+                    _, u0 = svc.request("pc", "GET", f"/api/usual/{MON_DATE}", None, role="head")
+                    # Phone goes offline and sets from_date self for mon & wed while PC sets fetched on both.
+                    _, pc_m = svc.request("pc", "POST", "/api/press", _make_press(
+                        "amb_pcm", "ride_set",
+                        {"children": ["c01"], "date": MON_DATE, "way": "home", "mode": "fetched", "run": None, "scope": "from_date", "weekdays": ["mon"]},
+                        was=self._wr("c01", "run", "m_h1"),
+                        pressed_at="2027-02-08T14:00:10+09:00",
+                    ), role="head")
+                    self.assertEqual(pc_m["result"], "done", pc_m)
+                    _, pc_w = svc.request("pc", "POST", "/api/press", _make_press(
+                        "amb_pcw", "ride_set",
+                        {"children": ["c01"], "date": MON_DATE, "way": "home", "mode": "fetched", "run": None, "scope": "from_date", "weekdays": ["wed"]},
+                        was=self._wr("c01", "run", "w_h1"),
+                        pressed_at="2027-02-08T14:00:12+09:00",
+                    ), role="head")
+                    self.assertEqual(pc_w["result"], "done", pc_w)
+                    _, ph1 = svc.request("phone", "POST", "/api/press", _make_press(
+                        "amb_ph", "ride_set",
+                        {"children": ["c01"], "date": MON_DATE, "way": "home", "mode": "self", "run": None, "scope": "from_date", "weekdays": ["mon", "wed"]},
+                        was=self._wr("c01", "run", "m_h1"),
+                        pressed_at="2027-02-08T14:00:05+09:00", line=False,
+                    ), role="head")
+                    self.assertEqual(ph1["result"], "choose", ph1)
+                    self.assertEqual(len(ph1["conflicts"]), 2, ph1)
+
+                    _, before_u = svc.request("pc", "GET", "/api/usual/term-2027-1/mon", None, role="head")
+                    _, before_d = svc.request("pc", "GET", f"/api/day/{MON_DATE}", None, role="head")
+                    # Answering without weekday while 2 open questions match MUST be refused weekday_needed.
+                    _, amb_ans = svc.request("phone", "POST", "/api/press", _make_press(
+                        "amb_cs", "choice_set",
+                        {"press": "amb_ph", "child": "c01", "aspect": "way_home", "pick": "mine"},
+                        was={"mode": "fetched", "run": None},
+                        pressed_at="2027-02-08T14:00:20+09:00",
+                    ), role="head")
+                    self.assertEqual((amb_ans["result"], amb_ans.get("code")), ("refused", "weekday_needed"), amb_ans)
+                    _, after_u = svc.request("pc", "GET", "/api/usual/term-2027-1/mon", None, role="head")
+                    _, after_d = svc.request("pc", "GET", f"/api/day/{MON_DATE}", None, role="head")
+                    self.assertEqual(_usual_map(after_u), _usual_map(before_u))
+                    self.assertEqual(len([c for c in after_d["choices"] if c["press"] == "amb_ph"]), 2)
+
+                    # Answer mon WITH weekday -> succeeds, only mon changes, wed stays open!
+                    _, cs_m = svc.request("phone", "POST", "/api/press", _make_press(
+                        "amb_csm", "choice_set",
+                        {"press": "amb_ph", "child": "c01", "aspect": "way_home", "weekday": "mon", "pick": "mine"},
+                        was={"mode": "fetched", "run": None},
+                        pressed_at="2027-02-08T14:00:30+09:00",
+                    ), role="head")
+                    self.assertEqual(cs_m["result"], "done", cs_m)
+
+                    # Now ONLY wed is open -> answering WITHOUT weekday still works as before!
+                    _, cs_w = svc.request("phone", "POST", "/api/press", _make_press(
+                        "amb_csw", "choice_set",
+                        {"press": "amb_ph", "child": "c01", "aspect": "way_home", "pick": "current"},
+                        was={"mode": "fetched", "run": None},
+                        pressed_at="2027-02-08T14:00:40+09:00",
+                    ), role="head")
+                    self.assertEqual(cs_w["result"], "done", cs_w)
+                    _, final_d = svc.request("pc", "GET", f"/api/day/{MON_DATE}", None, role="head")
+                    self.assertFalse(any(c["press"] == "amb_ph" for c in final_d["choices"]))
+                finally:
+                    if closable:
+                        svc.close()
+
+    def test_04h_chained_undos_on_one_device_both_services(self) -> None:
+        for name, make_env, closable in (
+            ("fake", self._fresh_fake, False),
+            ("real", self._fresh_real, True),
+        ):
+            for scope in ("today", "from_date"):
+                with self.subTest(service=name, scope=scope):
+                    svc, set_clock = make_env()
+                    try:
+                        set_clock("2027-02-08T14:00:00+09:00")
+                        _, d0 = svc.request("phone", "GET", f"/api/day/{MON_DATE}", None, role="head")
+                        _, u0 = svc.request("phone", "GET", "/api/usual/term-2027-1/mon", None, role="head")
+                        c0_before = _child_map(d0)["c01"]
+                        u0_before = _usual_map(u0)[("c01", "home")]
+
+                        # 1. Ride (with receive) -> receiver -> undo(receiver) -> undo(ride) on one device.
+                        if scope == "today":
+                            was_r1 = [_was_ride_from_child("c01", c0_before, "home")]
+                            inp_r1 = {
+                                "children": ["c01"], "date": MON_DATE, "way": "home",
+                                "mode": "self", "run": None, "scope": "today",
+                                "receive": {"kind": "call", "who": "g01"},
+                            }
+                            inp_rv1 = {"child": "c01", "date": MON_DATE, "way": "home", "receive": {"kind": "alone"}, "scope": "today"}
+                            was_rv1 = {"kind": "call", "who": "g01"}
+                        else:
+                            was_r1 = [{"child": "c01", "mode": u0_before["mode"], "run": u0_before["run"], "stop": u0_before["stop"], "receive": _rec_in(u0_before["receive"])}]
+                            inp_r1 = {
+                                "children": ["c01"], "date": MON_DATE, "way": "home",
+                                "mode": "self", "run": None, "scope": "from_date", "weekdays": ["mon"],
+                                "receive": {"kind": "call", "who": "g01"},
+                            }
+                            inp_rv1 = {"child": "c01", "date": MON_DATE, "way": "home", "receive": {"kind": "alone"}, "scope": "from_date", "weekdays": ["mon"]}
+                            was_rv1 = {"kind": "call", "who": "g01"}
+
+                        _, p1 = svc.request("phone", "POST", "/api/press", _make_press("cu1", "ride_set", inp_r1, was=was_r1, pressed_at="2027-02-08T14:00:05+09:00"), role="head")
+                        self.assertEqual(p1["result"], "done", p1)
+                        _, p2 = svc.request("phone", "POST", "/api/press", _make_press("cu2", "receiver_set", inp_rv1, was=was_rv1, pressed_at="2027-02-08T14:00:10+09:00"), role="head")
+                        self.assertEqual(p2["result"], "done", p2)
+                        _, u2 = svc.request("phone", "POST", "/api/press", _make_press("cu_u2", "undo", {"press": "cu2"}, pressed_at="2027-02-08T14:00:15+09:00"), role="head")
+                        self.assertEqual(u2["result"], "done", u2)
+                        _, u1 = svc.request("phone", "POST", "/api/press", _make_press("cu_u1", "undo", {"press": "cu1"}, pressed_at="2027-02-08T14:00:20+09:00"), role="head")
+                        self.assertEqual(u1["result"], "done", u1)
+
+                        if scope == "today":
+                            _, d_after = svc.request("phone", "GET", f"/api/day/{MON_DATE}", None, role="head")
+                            c_after = _child_map(d_after)["c01"]
+                            self.assertEqual(c_after["home"], c0_before["home"])
+                            self.assertEqual(_rec_in(c_after["receive"]), _rec_in(c0_before["receive"]))
+                        else:
+                            _, u_after = svc.request("phone", "GET", "/api/usual/term-2027-1/mon", None, role="head")
+                            ur_after = _usual_map(u_after)[("c01", "home")]
+                            self.assertEqual((ur_after["mode"], ur_after["run"]), (u0_before["mode"], u0_before["run"]))
+                            self.assertEqual(_rec_in(ur_after["receive"]), _rec_in(u0_before["receive"]))
+
+                        # 2. Another device writes receiver in between -> undo of p1 MUST be refused changed_since.
+                        _, p1b = svc.request("phone", "POST", "/api/press", _make_press("cub1", "ride_set", inp_r1, was=was_r1, pressed_at="2027-02-08T14:01:00+09:00"), role="head")
+                        self.assertEqual(p1b["result"], "done", p1b)
+                        _, pc_rv = svc.request("pc", "POST", "/api/press", _make_press("cub_pc", "receiver_set", inp_rv1, was=was_rv1, pressed_at="2027-02-08T14:01:05+09:00"), role="head")
+                        self.assertEqual(pc_rv["result"], "done", pc_rv)
+                        _, u_ref = svc.request("phone", "POST", "/api/press", _make_press("cub_u1", "undo", {"press": "cub1"}, pressed_at="2027-02-08T14:01:10+09:00"), role="head")
+                        self.assertEqual((u_ref["result"], u_ref.get("code")), ("refused", "changed_since"), u_ref)
+                    finally:
+                        if closable:
+                            svc.close()
 
     # ---- Rule 4: deletion shut ----
 

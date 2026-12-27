@@ -1621,6 +1621,7 @@ class Service:
                         "from": date_str,
                         "to": None,
                         "source": "manual",
+                        "press_id": pid,
                         "press_action": "ride_set",
                         "press_input": {k: None for k in ("stop", "receive", "at") if k in inp},
                         **self._writer_fields(),
@@ -1840,6 +1841,7 @@ class Service:
                     updated = copy.deepcopy(existing_ride)
                     updated["receive"] = copy.deepcopy(expanded)
                     updated["source"] = "manual"
+                    updated["press_id"] = pid
                     updated["press_action"] = "receiver_set"
                     updated["press_input"] = {}
                     updated.update(self._writer_fields())
@@ -2031,6 +2033,7 @@ class Service:
                     updated = copy.deepcopy(existing_ride)
                     updated["stop"] = new_stop
                     updated["source"] = "manual"
+                    updated["press_id"] = pid
                     updated["press_action"] = "stop_set"
                     updated["press_input"] = {}
                     updated.update(self._writer_fields())
@@ -3171,6 +3174,8 @@ class Service:
                     "value": "absent" if t_was == "absent" else "back",
                     "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                     "who_said": None,
+                    "press_action": "undo",
+                    "undo_of": target_id,
                 }
             )
             self._undone_presses.add(target_id)
@@ -3244,6 +3249,8 @@ class Service:
                         "value": val_obj,
                         "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                         "who_said": None,
+                        "press_action": "undo",
+                        "undo_of": target_id,
                     }
                 )
             applied_any = bool(pending_changes)
@@ -3305,6 +3312,8 @@ class Service:
                     "value": copy.deepcopy(t_was),
                     "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                     "who_said": None,
+                    "press_action": "undo",
+                    "undo_of": target_id,
                 }
             )
             self._undone_presses.add(target_id)
@@ -3352,6 +3361,8 @@ class Service:
                     "value": t_was,
                     "at": self._next_effective_at(press_ts, date_str=date_str, child_id=cid),
                     "who_said": None,
+                    "press_action": "undo",
+                    "undo_of": target_id,
                 }
             )
             self._undone_presses.add(target_id)
@@ -3599,6 +3610,8 @@ class Service:
         open_matching = [c for c in matching if not c["settled"]]
         if not open_matching:
             return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if not has_req_wd and len(open_matching) > 1:
+            return {"press": pid, "result": "refused", "code": "weekday_needed"}, {}
         choice = open_matching[-1]
 
         date_str = choice["date"]

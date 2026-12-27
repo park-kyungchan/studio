@@ -2099,7 +2099,9 @@ BEGIN
           'device', p_dc.device_id,
           'line', COALESCE(p_dc.line, true),
           'saw_gen', p_dc.saw_gen,
-          'saw_day', p_dc.saw_day
+          'saw_day', p_dc.saw_day,
+          'press_action', p_dc.action,
+          'undo_of', CASE WHEN p_dc.action = 'undo' THEN p_dc.input_ids->>'press' ELSE NULL END
         ) ORDER BY dc.effective_at, dc.seq
       )
       FROM app.day_change dc
@@ -2697,6 +2699,34 @@ BEGIN
 
   -- For choice_set, load the choice + its original press and reuse that action's data loader.
   IF v_action = 'choice_set' THEN
+    IF NOT (v_inp ? 'weekday') THEN
+      DECLARE
+        v_open_cnt int;
+      BEGIN
+        SELECT count(*) INTO v_open_cnt
+          FROM app.open_choice oc
+         WHERE oc.settled_at IS NULL
+           AND oc.press_id = (v_inp->>'press')
+           AND (
+             oc.child_id IS NOT DISTINCT FROM NULLIF(v_inp->>'child', '')
+             OR (oc.child_id IS NOT NULL AND app._resolve_alias(oc.child_id) IS NOT DISTINCT FROM app._resolve_alias(NULLIF(v_inp->>'child', '')))
+           )
+           AND (NULLIF(v_inp->>'aspect', '') IS NULL OR oc.aspect = (v_inp->>'aspect'));
+        IF v_open_cnt > 1 THEN
+          v_extra := jsonb_build_object('choice', NULL, 'ambiguous', true);
+          RETURN jsonb_build_object(
+            'status', 'new',
+            'person_id', v_auth.person_id,
+            'role', v_auth.role,
+            'received_at', v_received_at,
+            'effective_at', v_eff_at,
+            'came_late', v_came_late,
+            'days', v_extra_days,
+            'extra', v_extra
+          );
+        END IF;
+      END;
+    END IF;
     SELECT oc.* INTO v_ch
       FROM app.open_choice oc
      WHERE oc.press_id = (v_inp->>'press')
@@ -3053,7 +3083,8 @@ BEGIN
               'seq', ud.seq, 'period', ud.period_id, 'child', ud.child_id, 'weekday', ud.weekday,
               'way', ud.way, 'mode', ud.mode, 'run', ud.run_id, 'stop', ud.stop_id,
               'receive', app._format_receive(ud.receive_kind, ud.receive_person_id, ud.receive_source),
-              'source', ud.source, 'at', ud.ride_at, 'from', ud.from_day::text, 'to', ud.to_day::text,
+              'source', ud.source, 'at', ud.ride_at, 'please_look', ud.please_look,
+              'from', ud.from_day::text, 'to', ud.to_day::text,
               'press_id', ud.press_id
             ) ORDER BY ud.seq
           )
@@ -3817,12 +3848,13 @@ BEGIN
       CASE WHEN COALESCE(x.fresh, false) THEN v_eff_at ELSE NULL END,
       x."from"::date,
       NULLIF(x."to", '')::date,
-      v_pid,
+      CASE WHEN COALESCE(x.keep_press_id, false) THEN NULLIF(x.press_id, '') ELSE v_pid END,
       v_received_at
     FROM jsonb_to_recordset(p_rows->'usual_ride') AS x(
       period text, child text, weekday text, way text, mode text,
       run text, stop text, receive jsonb, source text, at text,
-      please_look boolean, fresh boolean, "from" text, "to" text
+      please_look boolean, fresh boolean, "from" text, "to" text,
+      press_id text, keep_press_id boolean
     );
   END IF;
 

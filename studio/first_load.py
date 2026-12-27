@@ -2359,6 +2359,39 @@ def _record_manifest(conn: db.PGConn, file_sha: str | None) -> None:
     )
 
 
+def _load_check_rules_module() -> Any:
+    import importlib.util
+
+    mod_path = Path(__file__).resolve().parents[1] / "deploy" / "pg" / "check_rules.py"
+    if not mod_path.is_file():
+        raise FirstLoadError(
+            "log_settings_checker_missing",
+            [_issue(None, None, "db", "missing deploy/pg/check_rules.py; run deploy/install first")],
+        )
+    spec = importlib.util.spec_from_file_location("studio_deploy_check_rules", str(mod_path))
+    if spec is None or spec.loader is None:
+        raise FirstLoadError(
+            "log_settings_checker_missing",
+            [_issue(None, None, "db", "cannot load deploy/pg/check_rules.py; run deploy/install first")],
+        )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_db_log_settings(conn: db.PGConn) -> None:
+    """Refuse before writing anything when live pg_settings differ from deploy/install."""
+    cr = _load_check_rules_module()
+    row = conn.one(cr.LOG_SETTINGS_SQL)
+    raw = row[0] if row else {}
+    ok, reason = cr.verify_pg_log_settings_json(raw)
+    if not ok:
+        raise FirstLoadError(
+            "log_settings_not_quiet",
+            [_issue(None, None, "db", f"database log settings differ ({reason}); run deploy/install first")],
+        )
+
+
 def load_data(
     admin_dsn: str,
     academy: dict[str, Any],
@@ -2481,6 +2514,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if word == "load":
+            with db.connect(dsn) as conn:
+                check_db_log_settings(conn)
             res = load_data(dsn, data, again=False, force_draft=True, record_manifest=True, file_sha256=file_sha)
             _emit(res)
             return 0

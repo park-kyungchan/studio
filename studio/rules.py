@@ -316,6 +316,33 @@ def _candidate_field_value(row: dict[str, Any], field: str) -> Any:
     return val
 
 
+def _effective_field_history(
+    candidates: list[tuple[datetime, int, dict[str, Any]]],
+    field: str,
+) -> list[tuple[datetime, int, dict[str, Any]]]:
+    """Fold undo entries that restored the exact prior value back onto that prior press."""
+    stack: list[tuple[datetime, int, dict[str, Any]]] = []
+    for item in sorted(candidates, key=lambda x: (x[0], x[1])):
+        _, _, row = item
+        undo_of = row.get("undo_of")
+        if undo_of and row.get("press_action") == "undo":
+            if stack and stack[-1][2].get("press") == undo_of:
+                if len(stack) == 1:
+                    stack.pop()
+                    continue
+                val = _candidate_field_value(row, field)
+                prev_val = _candidate_field_value(stack[-2][2], field)
+                if val == prev_val or (
+                    field == "presence"
+                    and val in ("none", "came")
+                    and prev_val in ("none", "came")
+                ):
+                    stack.pop()
+                    continue
+        stack.append(item)
+    return stack
+
+
 def newest_field_writer(
     day_changes: list[dict[str, Any]],
     arrivals: list[dict[str, Any]],
@@ -372,11 +399,13 @@ def newest_field_writer(
                 candidates.append((ch["at"], int(ch.get("seq", 0)), ch))
     if not candidates:
         return None
-    candidates.sort(key=lambda item: (item[0], item[1]))
+    effective = _effective_field_history(candidates, field)
+    if not effective:
+        return None
     # Walk backwards so a no-op press that echoed an already-set value cannot launder ownership.
-    last_val = _candidate_field_value(candidates[-1][2], field)
-    owner_row = candidates[-1][2]
-    for _, _, row in reversed(candidates[:-1]):
+    last_val = _candidate_field_value(effective[-1][2], field)
+    owner_row = effective[-1][2]
+    for _, _, row in reversed(effective[:-1]):
         if _candidate_field_value(row, field) == last_val:
             owner_row = row
         else:
@@ -445,38 +474,27 @@ def later_field_decisions(
     target_eff: datetime,
     aliases: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return every decision on one field written after target_press, whatever action made it."""
+    """Return every effective decision on one field written after target_press, whatever action made it."""
     cids = child_ids(child_id, aliases)
-    target_rows: list[tuple[datetime, int]] = []
-    candidates: list[tuple[datetime, int, dict[str, Any]]] = []
+    all_entries: list[tuple[datetime, int, dict[str, Any]]] = []
     for ch in day_changes:
         if ch["date"] != date_str or ch["child"] not in cids:
             continue
         if not _change_touches_field(ch, way, field):
             continue
-        at_dt = ch["at"]
-        seq_i = int(ch.get("seq", 0))
-        if ch["press"] == target_press:
-            target_rows.append((at_dt, seq_i))
-        else:
-            candidates.append((at_dt, seq_i, ch))
+        all_entries.append((ch["at"], int(ch.get("seq", 0)), ch))
     if field == "presence":
         c_arrs = [ar for ar in arrivals if ar["date"] == date_str and ar["child"] in cids]
         undone = {a["arrival_press"] for a in c_arrs if a["kind"] == "came_undo"}
         for a in c_arrs:
             if a["kind"] == "came" and a["press"] not in undone:
-                at_dt = a["at"]
-                seq_i = int(a.get("seq", 0))
-                if a["press"] == target_press:
-                    target_rows.append((at_dt, seq_i))
-                else:
-                    candidates.append((at_dt, seq_i, a))
-    if target_rows:
-        cut_at, cut_seq = max(target_rows)
-        later = [row for at_dt, seq_i, row in candidates if (at_dt > cut_at) or (at_dt == cut_at and seq_i > cut_seq)]
-    else:
-        later = [row for at_dt, _seq_i, row in candidates if at_dt >= target_eff]
-    return later
+                all_entries.append((a["at"], int(a.get("seq", 0)), a))
+    effective = _effective_field_history(all_entries, field)
+    target_idxs = [i for i, (_, _, row) in enumerate(effective) if row.get("press") == target_press]
+    if target_idxs:
+        cut_idx = target_idxs[-1]
+        return [row for _, _, row in effective[cut_idx + 1 :]]
+    return [row for at_dt, _seq_i, row in effective if at_dt >= target_eff]
 
 
 def resolve_child_day_states(

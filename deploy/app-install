@@ -796,6 +796,26 @@ def _check_db_login_rules(
     )
 
 
+def _check_db_log_settings(
+    *,
+    source: Path,
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+) -> None:
+    """Compare live pg_settings against the shared quiet logging list in deploy/pg/check_rules.py."""
+    cr = _load_check_rules_module(source)
+    res = _psql_run(container, db_user, db_name, db_socket, cr.LOG_SETTINGS_SQL, timeout=30)
+    if res.returncode != 0:
+        raise InstallError(
+            f"cannot read pg_settings ({_one_line(res.stderr or res.stdout)}); run deploy/install first"
+        )
+    ok, reason = cr.verify_pg_log_settings_json(res.stdout.strip())
+    if not ok:
+        raise InstallError(f"database log settings differ ({_one_line(reason)}); run deploy/install first")
+
+
 def _check_db_fresh_for_trial(container: str, db_user: str, db_name: str, db_socket: str) -> None:
     """Allow --trial on a fresh DB or a marked DB whose app/raw tables hold no rows."""
     meta_res = _psql_run(
@@ -1278,10 +1298,17 @@ def _run_preflight_checks(
             f"inside academy hours 12:00-20:00 KST Mon-Fri (now {local.strftime('%Y-%m-%d %H:%M KST')})"
         )
 
-    # 0. Verify live PostgreSQL login rules match deploy/install BEFORE touching anything.
+    # 0. Verify live PostgreSQL login rules and quiet log settings match deploy/install BEFORE touching anything.
     _check_db_login_rules(
         source=source,
         root=root,
+        container=a.container,
+        db_user=a.db_user,
+        db_name=a.db_name,
+        db_socket=a.db_socket,
+    )
+    _check_db_log_settings(
+        source=source,
         container=a.container,
         db_user=a.db_user,
         db_name=a.db_name,
@@ -1345,6 +1372,7 @@ def _print_plan(
     print(f"  page:               {page_short}")
     print(f"  install id:         {install_id}")
     print(f"  login rules:        ok (matches deploy/install)")
+    print(f"  log settings:       ok (matches deploy/install)")
     if trial:
         print(f"  trial mark:         yes (studio_meta.trial_mark if DB is empty)")
     print(f"  origin:             {origin_label}")
