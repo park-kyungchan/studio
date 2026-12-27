@@ -99,7 +99,7 @@ jobs:
       - name: Check test module partitions
         run: python3 ci/check_parts.py
       - name: Install verified dependencies
-        run: pip install --require-hashes -r requirements.txt
+        run: pip install --require-hashes -r requirements.txt -r ci/requirements.txt
       - name: Run tests
         run: |
           set -o pipefail
