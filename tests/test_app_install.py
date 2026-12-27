@@ -827,6 +827,7 @@ sys.exit(0)
                 and "does not exist" not in ln.lower()
                 and "no such file or directory" not in ln.lower()
                 and "not found" not in ln.lower()
+                and not ln.startswith("/usr/lib/systemd/system/")  # a unit of the machine's own system, not ours
             ]
             self.assertEqual(fatal, [], f"systemd-analyze verify failed for {uf.name}: {fatal}")
 
@@ -1960,6 +1961,7 @@ sys.exit(0)
                 and "does not exist" not in ln.lower()
                 and "no such file or directory" not in ln.lower()
                 and "not found" not in ln.lower()
+                and not ln.startswith("/usr/lib/systemd/system/")  # a unit of the machine's own system, not ours
             ]
             self.assertEqual(fatal, [], f"systemd-analyze verify failed: {fatal}")
 
