@@ -2952,6 +2952,8 @@ def judge_and_build_rows(
                 if cur_ur is not None else None
             )
             want_rval = {"van": inp["van"], "way": inp["way"], "leaves": inp["leaves"], "ends": inp["ends"], "cancelled": False}
+            if any(r["way"] != inp["way"] for r in prev_runs):
+                return _pack({}, {"press": pid, "result": "refused", "code": "invalid_input"}, {})
             r_writer = extra.get("usual_run_writer")
             ur_complete = not later_urs and (cur_ur is None or cur_ur.get("to") is None)
             dec = offline_overwrite_decision(
@@ -3035,6 +3037,8 @@ def judge_and_build_rows(
                 cur_rval = None
             r_writer = ur_w
         want_rval = {"van": inp["van"], "way": inp["way"], "leaves": inp["leaves"], "ends": inp["ends"], "cancelled": kind == "cancelled"}
+        if cur_rval is not None and cur_rval["way"] != inp["way"]:
+            return _pack({}, {"press": pid, "result": "refused", "code": "invalid_input"}, {})
         dec = offline_overwrite_decision(
             online=online, cur_val=cur_rval, was_val=was, want_val=want_rval,
             writer=r_writer, cur_device=cur_device,

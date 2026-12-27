@@ -2652,6 +2652,8 @@ class Service:
                 if cur_ur is not None else None
             )
             want_rval = {"van": inp["van"], "way": inp["way"], "leaves": inp["leaves"], "ends": inp["ends"], "cancelled": False}
+            if any(r["way"] != inp["way"] for r in prev_runs):
+                return {"press": pid, "result": "refused", "code": "invalid_input"}, {}
             ur_complete = not later_urs and (cur_ur is None or cur_ur.get("to") is None)
             dec = offline_overwrite_decision(
                 online=online, cur_val=cur_rval, was_val=was, want_val=want_rval,
@@ -2718,6 +2720,8 @@ class Service:
                 cur_rval = None
             r_writer = self._meta_writers.get(("usual_run", pid_d, wd_d, inp["run"]))
         want_rval = {"van": inp["van"], "way": inp["way"], "leaves": inp["leaves"], "ends": inp["ends"], "cancelled": kind == "cancelled"}
+        if cur_rval is not None and cur_rval["way"] != inp["way"]:
+            return {"press": pid, "result": "refused", "code": "invalid_input"}, {}
         dec = offline_overwrite_decision(
             online=online, cur_val=cur_rval, was_val=was, want_val=want_rval,
             writer=r_writer, cur_device=self._cur_device,

@@ -649,6 +649,9 @@ def play_case(
 
         return _fail(case_id, step_index, "$.kind", "unknown_step_kind")
 
+    for queued in outbox.values():
+        if queued:
+            return _fail(case_id, queued[0][0], "$.outbox", "queued_left")
     return {"id": case_id, "ok": True}
 
 

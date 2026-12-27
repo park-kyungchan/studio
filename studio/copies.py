@@ -1246,7 +1246,14 @@ def _walk_data_subdir(
     out: list[tuple[str, Path, int]] = []
     root_res = root.resolve()
     idx = 0
-    for dirpath, dirnames, filenames in os.walk(root_res, followlinks=False):
+    def _on_walk_err(exc: OSError) -> None:
+        if skip_bad is not None:
+            key = f"errno_{exc.errno}"
+            skip_bad[key] = skip_bad.get(key, 0) + 1
+            return
+        raise CopyError(f"files_error os_error errno={exc.errno}") from None
+
+    for dirpath, dirnames, filenames in os.walk(root_res, followlinks=False, onerror=_on_walk_err):
         dirnames.sort()
         filenames.sort()
         dp = Path(dirpath)
@@ -2443,7 +2450,7 @@ def _tidy_copies_unlocked(
                 continue
             if x["at"] < thin_cutoff:
                 day_key = x["at"].astimezone(KST).date()
-                if day_key not in seen_days:
+                if x["whole"] and day_key not in seen_days:
                     seen_days.add(day_key)
                     keep_names.add(x["name"])
             else:

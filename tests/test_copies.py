@@ -2291,6 +2291,57 @@ sys.exit(0)
         db_archives = [n for n in store.list_files() if "-db." in n and n.endswith(".gpg")]
         self.assertTrue(db_archives, "DB archive was not created when must-not-undo list was damaged")
 
+    def test_h57_walk_onerror_counts_skipped_and_tidy_keeps_newest_whole(self) -> None:
+        import errno
+
+        copies = self._copies_mod()
+        # 1. os.walk onerror records unreadable folders in skip_bad (or raises CopyError without skip_bad)
+        def _fake_walk(root: Any, followlinks: bool = False, onerror: Any = None):
+            assert onerror is not None
+            onerror(PermissionError(errno.EACCES, "denied"))
+            return iter(())
+
+        with tempfile.TemporaryDirectory() as td:
+            skip_bad: dict[str, int] = {}
+            with mock.patch("studio.copies.os.walk", side_effect=_fake_walk):
+                entries = copies._walk_data_subdir(Path(td), skip_bad=skip_bad)
+            self.assertEqual(entries, [])
+            self.assertEqual(skip_bad.get("errno_13"), 1)
+            with mock.patch("studio.copies.os.walk", side_effect=_fake_walk):
+                with self.assertRaises(copies.CopyError):
+                    copies._walk_data_subdir(Path(td))
+
+        # 2. tidy_copies keeps the newest WHOLE archive per KST day, removing a newer damaged one
+        settings = copies.load_settings(self.settings_path)
+        store = copies.LocalCopyStore(self.copy_place)
+        now = datetime(2027, 2, 15, 5, 0, tzinfo=timezone.utc)
+        # Write 7 recent whole DB archives (protected)
+        for i in range(7):
+            ts = (now - timedelta(hours=i + 1)).strftime("%Y%m%dT%H%M%SZ")
+            name = f"{ts}-{100 + i:06d}-db.tar.zst.gpg"
+            data = b"whole-db-data"
+            (self.copy_place / name).write_bytes(data)
+            sha = hashlib.sha256(data).hexdigest()
+            (self.copy_place / f"{name}.sha256").write_text(f"{sha}  {name}\n", encoding="utf-8")
+        # On an older KST day (10 days ago): older whole + newer damaged
+        day_base = now - timedelta(days=10)
+        old_whole_name = f"{day_base.strftime('%Y%m%dT%H%M%SZ')}-000001-db.tar.zst.gpg"
+        old_data = b"old-whole-db"
+        (self.copy_place / old_whole_name).write_bytes(old_data)
+        (self.copy_place / f"{old_whole_name}.sha256").write_text(
+            f"{hashlib.sha256(old_data).hexdigest()}  {old_whole_name}\n", encoding="utf-8"
+        )
+        new_bad_name = f"{(day_base + timedelta(hours=1)).strftime('%Y%m%dT%H%M%SZ')}-000002-db.tar.zst.gpg"
+        (self.copy_place / new_bad_name).write_bytes(b"corrupt")
+        (self.copy_place / f"{new_bad_name}.sha256").write_text(
+            f"{hashlib.sha256(b'expected-different').hexdigest()}  {new_bad_name}\n", encoding="utf-8"
+        )
+        res = copies.tidy_copies(settings, now=now, store=store)
+        self.assertTrue(res["ok"], res)
+        remaining = set(store.list_files())
+        self.assertIn(old_whole_name, remaining)
+        self.assertNotIn(new_bad_name, remaining)
+
 
 if __name__ == "__main__":
     unittest.main()

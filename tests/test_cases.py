@@ -914,6 +914,46 @@ class CaseSuiteTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_h57_player_fails_on_queued_presses_at_end(self) -> None:
+        case = {
+            "id": "h57_queued_left",
+            "means": "queued press left unplayed at case end",
+            "design": {"section": "15.2"},
+            "start": {
+                "academy": "invented/academy.json",
+                "date": "2027-01-11",
+                "time": "2027-01-11T12:00:00+09:00",
+                "presses": [],
+            },
+            "steps": [
+                {"at": "2027-01-11T12:01:00+09:00", "device": "phone", "kind": "offline"},
+                {
+                    "at": "2027-01-11T12:02:00+09:00",
+                    "device": "phone",
+                    "kind": "request",
+                    "method": "POST",
+                    "path": "/api/press",
+                    "body": {
+                        "press": "h57_q1",
+                        "action": "child_absent",
+                        "input": {"child": "c01", "date": "2027-01-11"},
+                        "saw": {"gen": 1, "day": 0},
+                        "was": "none",
+                        "proposal": None,
+                        "line": False,
+                        "pressed_at": "2027-01-11T12:02:00+09:00",
+                        "clock_off": 0,
+                    },
+                    "expect": [],
+                },
+            ],
+        }
+        res = play_case(_MinimalStandIn(lambda *a: {"press": "h57_q1", "result": "done"}), case, schema=self.schema)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["step"], 1)
+        self.assertEqual(res["path"], "$.outbox")
+        self.assertEqual(res["code"], "queued_left")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1295,13 +1295,29 @@ def run_change_leaves_rides_without_run(
 
 
 def run_missing_for_ride(before_day: dict[str, Any], after_day: dict[str, Any], run_id: str) -> bool:
-    """Return True if run_id leaves after_day while a child on before_day rides it."""
+    """Return True if run_id leaves after_day while a child rides it or a non-empty list is held/handed."""
     if any(r["run"] == run_id for r in after_day["runs"]):
         return False
-    return any(
+    if any(
         (c["in"]["mode"] == "run" and c["in"]["run"] == run_id)
         or (c["home"]["mode"] == "run" and c["home"]["run"] == run_id)
         for c in before_day["children"]
+    ):
+        return True
+    r = next((x for x in before_day["runs"] if x["run"] == run_id), None)
+    if r is None:
+        return False
+    has = r.get("has")
+    if has is not None and has.get("entries"):
+        return True
+    has_time = parse_ts(has["time"]) if has is not None else None
+    return any(
+        iss.get("handed_at") is not None
+        and iss.get("given_at") is None
+        and _issue_known_for_van(iss, r["van"]) is None
+        and (has_time is None or parse_ts(iss["handed_at"]) > has_time)
+        and any(e["run"] == run_id for e in iss.get("entries", ()))
+        for iss in before_day.get("issues", ())
     )
 
 

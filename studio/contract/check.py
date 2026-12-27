@@ -486,6 +486,10 @@ class _SchemaCache:
         self.schema_errors = check_schema(root)
         self.refs: dict[str, dict[str, Any] | None] = {}
         self.compiled_refs: dict[str, _Node | None] = {}
+        if not self.schema_errors:
+            for name in root.get("$defs") or ():
+                self.compile_ref(f"#/$defs/{name.replace('~', '~0').replace('/', '~1')}")
+            self.compile_ref("#")
 
     def resolve_ref(self, ref: str) -> dict[str, Any] | None:
         if ref in self.refs:
