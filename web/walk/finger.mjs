@@ -1,0 +1,62 @@
+// Order S6, 1: never the wrong child. The page on a processor six times slower, a second device that changes the lists under the finger, and presses
+// at the very moment at which everything moves. What stood under the finger is not asked of the page: this check keeps pictures of its own, of what
+// each frame really drew, and compares them with the child on which the page acted.
+//   bash web/make/on-pc.sh web/walk/finger.mjs <dir>     ARGS="phone flat 300": a size, flat or solid, the number of presses; "400s": says what it has after that time. "without" takes the rule out (scene/aim.js): then it has to fail.
+//   LANES=4 pages at once (2 of them in 3D at most): each size and look is then shared out over them
+import fs from 'node:fs'; import { launch, visit } from './browser-help.mjs';
+fs.mkdirSync('out', { recursive: true });
+const args = (process.env.ARGS || '').split(' ').filter(Boolean), N = +(args.find(a => /^\d+$/.test(a)) || 300), has = a => args.includes(a), started = Date.now(), wait = ms => new Promise(r => setTimeout(r, ms)), D = '2027-03-15';
+const rounds = [['phone', 360, 760], ['pc', 1280, 800]].filter(([s]) => !(has('phone') || has('pc')) || has(s)).flatMap(s => ['flat', 'solid', 'auto'].filter(p => has('flat') || has('solid') || has('auto') ? has(p) : p !== 'auto').map(p => [...s, p]));
+let bad = 0; const any = a => a[Math.random() * a.length | 0], between = (a, b) => a + Math.random() * (b - a);
+
+// ---- the eyes: after the last callback of every frame, where each name stands and whose name the header shows; and where, when and on whom the page acted
+function eyes() {
+  const W = window, real = W.requestAnimationFrame.bind(W), seen = W.seen = [], acts = W.acts = [], downs = W.downs = []; let now = null;
+  const read = () => { const s = document.querySelector('.stage'), v = s && s.getBoundingClientRect(); now = { held: document.querySelector('.top.holding .word b')?.textContent || '', list: v ? [...document.querySelectorAll('button.piece')].map(e => { const r = e.getBoundingClientRect(); return [e.dataset.child, r.left, Math.max(r.top, v.top), r.right, Math.min(r.bottom, v.bottom), e.dataset.name]; }) : [] }; };
+  W.requestAnimationFrame = f => real(t => { f(t); read(); });
+  const ch = new MessageChannel(); ch.port1.onmessage = () => { seen.push(now); now.t = performance.now(); if (seen.length > 400) seen.shift(); };
+  const frame = () => { read(); ch.port2.postMessage(0); real(frame); }; real(frame);
+  W.under = (p, x, y) => { let c = null; for (const b of p.list) if (x >= b[1] && x < b[3] && y >= b[2] && y < b[4]) c = b; return c; };
+  addEventListener('pointerdown', e => { let p = null; for (const q of seen) if (q.t <= e.timeStamp) p = q; downs.push({ t: e.timeStamp, x: e.clientX, y: e.clientY, drawn: p && W.under(p, e.clientX, e.clientY), held: p && p.held }); }, true);
+  addEventListener('pointerup', e => { const d = downs.at(-1); if (d) { read(); const u = W.under(now, d.x, d.y); d.then = u && u[0]; } }, true);
+  W.watchActs = () => { for (const f of ['hold', 'absent', 'back', 'receive', 'receiveAll', 'ride']) { const g = W.studio[f]; W.studio[f] = function (...a) { if (!W.inside && !(f === 'hold' && a[0] !== 'child')) acts.push({ f, child: f === 'hold' ? a[1] : a[0], name: W.studio.day.kid(f === 'hold' ? a[1] : a[0])?.name, n: downs.length }); const was = W.inside; W.inside = true; try { return g.apply(this, a); } finally { W.inside = was; } }; } };
+}
+
+const b = await launch(), LANES = +(process.env.LANES || 2), STOP = parseInt(args.find(a => /^\d+s$/.test(a)) || '1000000') * 1000, share = Math.max(1, LANES / rounds.length | 0), sum = new Map(), todo = rounds.flatMap(r => Array.from({ length: share }, () => r));
+async function round([size, w, h, look], N) {
+  const V = await visit(b, { w, h }, look === 'solid' ? '' : '#' + look, { motion: 'no-preference', init: eyes, without: has('without') }), { p } = V, me = `${size} ${look}`, cdp = await p.context().newCDPSession(p);
+  let press = 0, right = 0, nobody = 0, moved = 0, still = 0, same = 0, lost = 0, clicks = 0; const whys = {}, tag = Math.random().toString(36).slice(2, 7), wrong = [], sheetWrong = [], other = size === 'phone' ? 'pc' : 'phone', ask = async (path, body) => (await fetch(V.home.url + path, { method: body ? 'POST' : 'GET', headers: { 'X-Device': other, 'X-Contract': '2', 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })).json();
+  const down = (x, y) => V.touch ? cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }) : cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }), up = (x, y) => V.touch ? cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }) : cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  // the second device: two to four children get another van, stay away or come after all, so that every name below them moves
+  let no = 0; const change = async () => { const day = await ask('/api/day/' + D), runs = day.runs.filter(r => r.way === 'home').map(r => r.run), send = (action, input, was) => ask('/api/press', { press: 'm' + tag + ++no, action, input, was, saw: { gen: day.gen, day: day.version }, proposal: null, line: true, pressed_at: D + 'T12:40:00+09:00', clock_off: 0 });
+    for (let i = 0, n = 2 + Math.random() * 3 | 0; i < n; i++) { const c = any(day.children.filter(c => c.home.mode === 'run')); if (!c) return; if (c.presence === 'absent') await send('child_back', { child: c.child, date: D }, 'absent'); else if (Math.random() < .35) await send('child_absent', { child: c.child, date: D }, 'none'); else await send('ride_set', { children: [c.child], way: 'home', mode: 'run', run: any(runs.filter(r => r !== c.home.run)), scope: 'today', date: D }, [{ child: c.child, mode: 'run', run: c.home.run, stop: c.stop ? c.stop.id || c.stop : null, receive: c.receive.kind === 'call' ? { kind: 'call', who: c.receive.who.id || c.receive.who } : { kind: c.receive.kind } }]); } };
+  const fresh = async (day, held) => { await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); await V.fresh(day, '12:40'); await p.evaluate(h => { if (!window.watched) { window.watched = true; watchActs(); } if (h === 'calls') studio.work('calls'); else if (h) studio.hold(h); }, held); await wait(400); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 }); };
+  const judge = async () => p.evaluate(() => { const d = downs.at(-1); return { d, aimed: studio.aimed, a: acts.filter(a => a.n === downs.length), stir: !!d && new Set(seen.filter(q => q.t > d.t - 500).map(q => (under(q, d.x, d.y) || [''])[0])).size > 1 }; });
+  // the change is on its way: until the first name moves. The finger then comes down where a name has just gone away or arrived
+  const moves = () => p.evaluate(() => { const was = new Map(seen.at(-1).list.map(b => [b[0], b])), t0 = performance.now(), mid = b => [(b[1] + b[3]) / 2, (b[2] + b[4]) / 2]; return new Promise(ok => { const f = () => { const gone = seen.at(-1).list.filter(b => { const o = was.get(b[0]); return o && b[4] - b[2] > 30 && o[4] - o[2] > 30 && Math.hypot(o[1] - b[1], o[2] - b[2]) > 4; }); if (gone.length) { const b = gone[Math.random() * gone.length | 0]; return ok(mid(Math.random() < .5 ? was.get(b[0]) : b)); } if (performance.now() - t0 > 2500) return ok(null); setTimeout(f, 15); }; f(); }); });
+  try {
+    for (let i = 0; i < N && Date.now() - started < STOP; i++) {
+      if (i && i % 10 === 0) console.log(`     ${me} ${press}: ${right} right, ${nobody} nobody, ${wrong.length} wrong, ${moved} moving; of ${same} on what stood still ${lost} did nothing ${JSON.stringify(whys)}, ${((Date.now() - started) / 1000).toFixed()} s`);
+      if (i % 50 === 0) await fresh('usual', i % 100 ? 'absent' : null);      // by turns the wall of names, where one press takes a child out, and the wall of vans, where it selects
+      let t = await p.evaluate(() => { const q = seen.at(-1).list.filter(b => b[4] - b[2] > 30); const b = q[Math.random() * q.length | 0]; return b && [(b[1] + b[3]) / 2 + (Math.random() - .5) * (b[3] - b[1]) * .6, (b[2] + b[4]) / 2 + (Math.random() - .5) * (b[4] - b[2]) * .6]; }); if (!t) { await wait(200); continue; }
+      const n0 = await p.evaluate(() => downs.length), calm = i % 6 === 5, sooner = i % 2, mate = calm ? null : change().catch(() => {});      // calm: now and then nothing changes. Half of the others come down while the change is on its way, half just when the names begin to move
+      if (!calm) { if (sooner) await wait(between(150, 1200)); else { t = await moves() || t; await wait(between(0, 220)); } } await down(...t); await wait(between(20, 260)); await up(...t); await mate; await p.evaluate(() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 250))));
+      const { d, a, stir, aimed } = await judge(); if (!d || await p.evaluate(() => downs.length) === n0) continue; press++; if (stir) moved++; if (!d.drawn) still++;
+      if (d.drawn && !stir) { same++; if (!a.length) { lost++; const w = aimed ? aimed.n === clicks ? 'no click' : aimed.why : '-'; whys[w] = (whys[w] || 0) + 1; } } if (aimed) clicks = aimed.n;
+      if (!a.length) nobody++; for (const x of a) if (d.drawn ? x.child === d.drawn[0] : x.f === 'ride' && d.held.startsWith(x.name)) right++;      /* beside every name stands a van: there it is the child in the header that is meant */ else wrong.push(`${x.f} ${x.name} for ${d.drawn ? d.drawn[5] : 'nobody'}`);
+    }
+    // the sheet: one child after the other is answered, and a second press comes right behind the first, while the next name is only on its way
+    let pairs = 0, twice = 0; await fresh('first-mon', 'calls');
+    for (let i = 0; i < Math.max(8, N / 10 | 0); i++) { const t = await p.evaluate(() => { const e = [...document.querySelectorAll('[data-act=receiver]')].find(e => e.dataset.value === '엄마'), r = e && e.getBoundingClientRect(); return r && [r.left + r.width / 2, r.top + r.height / 2]; }); if (!t) break;
+      const n = await p.evaluate(() => downs.length); await down(...t); await wait(30); await up(...t); await wait(between(10, 420)); await down(...t); await wait(30); await up(...t); await wait(300); await p.evaluate(() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 700)))); pairs++;
+      const r = await p.evaluate(n => ({ d: downs.slice(n), a: acts.filter(a => a.n > n), n }), n); twice += r.a.length; for (const a of r.a) { const d = r.d[a.n - n - 1]; if (d && !d.held.startsWith(a.name)) sheetWrong.push(`${a.f} ${a.name} for ${d.held || 'nobody'}`); } }
+    const all = sum.get(me) || { n: 0, press: 0, right: 0, nobody: 0, moved: 0, still: 0, same: 0, lost: 0, whys: {}, pairs: 0, twice: 0, wrong: [], sheetWrong: [], errors: [] }; sum.set(me, all); for (const [k, v] of Object.entries({ n: 1, press, right, nobody, moved, still, same, lost, pairs, twice })) all[k] += v; for (const [k, v] of Object.entries(whys)) all.whys[k] = (all.whys[k] || 0) + v; all.wrong.push(...wrong); all.sheetWrong.push(...sheetWrong); all.errors.push(...V.errors); if (all.n === share) say(me, all, N * share);
+  } catch (e) { bad++; console.log(`FAIL ${me} broke after ${press}: ` + String(e.stack || e).slice(0, 500)); await V.shot('finger-' + size + '-' + look).catch(() => {}); }
+  await V.close();
+}
+function say(me, a, N) {
+  const ok = !a.wrong.length && !a.sheetWrong.length && a.press >= N * .95 && a.right > a.press * .4 && a.moved > N / 10 && a.lost <= a.same / 20 && !a.errors.length; if (!ok) bad++;
+  console.log(`${ok ? 'ok   ' : 'FAIL '}${me.padEnd(12)} ${a.press} presses: ${a.right} on the child drawn there, ${a.nobody} on nobody, ${a.wrong.length} ON ANOTHER; under ${a.moved} of them the names were changing places; ${a.still} beside every name. OF ${a.same} ON WHAT STOOD STILL ${a.lost} DID NOTHING ${JSON.stringify(a.whys)}. Sheet: ${a.pairs} double presses, ${a.twice} counted, ${a.sheetWrong.length} FOR ANOTHER NAME. ${((Date.now() - started) / 1000).toFixed()} s`); for (const x of [...a.wrong.slice(0, 6), ...a.sheetWrong.slice(0, 4), ...a.errors.slice(0, 3)]) console.log('       ' + x);
+}
+await Promise.all(Array.from({ length: LANES }, async () => { for (let r; (r = todo.shift());) await round(r, Math.ceil(N / share)); }));
+await b.close(); console.log(`\nTHE FINGER ${bad ? 'FAILS' : 'HOLDS'}, processor 6 times slower, drawn by ${b.drawer}`); process.exit(bad ? 1 : 0);

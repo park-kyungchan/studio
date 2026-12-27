@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -238,17 +239,26 @@ class HostedWorkflowTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_ci_web_fails_when_web_absent(self) -> None:
-        if (REPO_ROOT / "web").exists():
-            self.skipTest("web/ exists in this tree")
-        proc = subprocess.run([str(REPO_ROOT / "ci" / "web")], capture_output=True, text=True)
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "ci").mkdir()
+            copy = shutil.copy2(REPO_ROOT / "ci" / "web", pathlib.Path(td) / "ci" / "web")
+            proc = subprocess.run([str(copy)], capture_output=True, text=True)
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn("web/", proc.stderr)
+
+    def test_the_page_has_its_part(self) -> None:
+        self.assertTrue((REPO_ROOT / "web" / "test").is_dir())
+        block = re.search(r"^  web:\n(.*?)(?=^  \S)", WORKFLOW_PATH.read_text(encoding="utf-8"), re.M | re.S)
+        self.assertIsNotNone(block)
+        self.assertIn("run: ci/web", block.group(1))
+        self.assertNotIn("continue-on-error", block.group(1))
+        self.assertIn("web", _load_workflow_yaml()["jobs"]["rust"]["needs"])
 
     def test_makefile_uses_ci_check_parts(self) -> None:
         mk = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
         for part in ("checks", "intake", "store_a", "store_b", "store_install", "store_first_load", "store_said_done", "store_load"):
             self.assertIn(f"--job {part}", mk)
-        self.assertNotIn("ci/web", mk)
+        self.assertIn("ci/web", mk)
         self.assertNotIn("STUDIO_LOAD_PRINT_ONLY", mk)
 
     def test_h49_gate_files_partitions_verify_skipped_pyyaml_and_play(self) -> None:

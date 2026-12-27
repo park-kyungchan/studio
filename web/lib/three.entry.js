@@ -1,0 +1,4 @@
+export { Scene, PerspectiveCamera, WebGLRenderer, Group, Mesh, MeshStandardMaterial, MeshPhysicalMaterial, MeshBasicMaterial, DirectionalLight, HemisphereLight, SpotLight, BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, CapsuleGeometry, LatheGeometry, TorusGeometry, ExtrudeGeometry, ShapeGeometry, Shape, Path, TubeGeometry, CatmullRomCurve3, QuadraticBezierCurve3, BufferGeometry, BufferAttribute, Color, Vector2, Vector3, Quaternion, Matrix4, Euler, Box3, PMREMGenerator, PCFSoftShadowMap, PCFShadowMap, VSMShadowMap, SRGBColorSpace, ACESFilmicToneMapping, AgXToneMapping, NeutralToneMapping, NoToneMapping, DoubleSide, BackSide } from './package/build/three.module.js';
+export { RoundedBoxGeometry } from './package/examples/jsm/geometries/RoundedBoxGeometry.js';
+export { RoomEnvironment } from './package/examples/jsm/environments/RoomEnvironment.js';
+export { mergeGeometries } from './package/examples/jsm/utils/BufferGeometryUtils.js';

@@ -1,0 +1,15 @@
+{
+  "paths": [
+    "web/**",
+    "public/**",
+    "**/*.css",
+    "**/*.html",
+    "**/*.svg",
+    "**/*.glb",
+    "**/*.gltf",
+    "**/res/layout*/**",
+    "**/res/drawable*/**",
+    "**/res/values*/**",
+    "**/res/mipmap*/**"
+  ]
+}
