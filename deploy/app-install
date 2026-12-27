@@ -1,0 +1,1895 @@
+#!/usr/bin/env python3
+"""Installer for studio-app host services (H37).
+
+Without --do: prints every file, unit, user, and action it would make,
+and changes NOTHING.
+With --do:
+- requires --origin (or --no-address-yet for the first run, refusing requests with a body)
+- refuses 12:00..20:00 KST Monday..Friday
+- applies every migration in db/migrations/*.sql in order, each in one transaction,
+  and reads back which are applied; refuses a changed file after freeze-schema
+- refuses when freeze-schema has been done and the newest copy is not whole
+  or older than 24 hours (when --copy-settings or --check-copy-cmd is given)
+- keeps previous version directory plus units, config, and helpers for one-step rollback
+- generates a 32-byte random secret once (0600 root-only), passed via
+  LoadCredential, never on argv, in logs, or in output
+- installs studio-tailscale.service WITHOUT starting or enabling it
+- enables/starts studio-copies.timer ONLY when copy settings name both
+  copy_place and recipients (and rclone_config for remote places)
+- verifies health on EVERY run with --do; rolls back units, config, helpers,
+  and link on failure and checks the previous version too (stopping the service
+  if that fails as well)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import pwd
+import re
+import secrets
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+MARKER = "# Managed by studio app-install"
+DIR_MARKER = ".studio-app-managed"
+APP_USER = "studio-app"
+APP_GECOS = "studio-app service"
+APP_HOME = "/nonexistent"
+APP_SHELLS = ("/usr/sbin/nologin", "/bin/false")
+APP_STATE_DIR = "/var/lib/studio-app"
+COPIES_ETC_DIR = "/etc/studio-copies"
+FIRST_COPY_TIMEOUT_SECONDS = 1200
+# 2x FILES_MIN_TIMEOUT_SECONDS / FIRST_COPY_TIMEOUT_SECONDS (1200s): leaves room for
+# a files copy + upload plus DB copy and daily tidy while still bounding a hung unit.
+COPIES_TIMEOUT_START_SECONDS = 2400
+KST = timezone(timedelta(hours=9))
+MAX_COPY_AGE_SECONDS = 86400
+UNIT_NAMES = (
+    "studio-app.service",
+    "studio-tailscale.service",
+    "studio-copies.service",
+    "studio-copies.timer",
+)
+_REMOTE_RE = re.compile(r"^[A-Za-z0-9._-]+:.*|^:local:.*")
+_CREDENTIAL_PREFIX = "credential:"
+_CRED_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+class InstallError(RuntimeError):
+    """Refusal or failure during install with a single clear message."""
+
+
+def _parse_now(val: str | None) -> datetime:
+    if not val:
+        return datetime.now(timezone.utc)
+    s = val.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _is_busy_window_kst(now_utc: datetime) -> bool:
+    local = now_utc.astimezone(KST)
+    if local.weekday() >= 5:
+        return False
+    hm = (local.hour, local.minute)
+    return (12, 0) <= hm <= (20, 0)
+
+
+def _root_path(root: Path, abs_path: str) -> Path:
+    return root / abs_path.lstrip("/")
+
+
+def _is_managed_file(path: Path) -> bool:
+    try:
+        head = path.read_text(encoding="utf-8", errors="replace")[:256]
+    except OSError:
+        return False
+    return MARKER in head
+
+
+def _is_managed_dir(path: Path) -> bool:
+    return (path / DIR_MARKER).is_file()
+
+
+def _detect_version(source: Path, explicit: str | None) -> str:
+    if explicit:
+        return explicit.strip()
+    res = subprocess.run(
+        ["git", "-C", str(source), "rev-parse", "--short=12", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return "dev"
+
+
+def _is_under_dir(path_str: str, prefix: str) -> bool:
+    p = os.path.normpath(path_str.strip()).rstrip("/")
+    pref = os.path.normpath(prefix).rstrip("/")
+    return p == pref or p.startswith(pref + "/")
+
+
+def _validate_copy_place(copy_place: str) -> None:
+    if not copy_place or any(ch in copy_place for ch in ("\x00", "\r", "\n")):
+        raise InstallError("copy_place is invalid")
+    if copy_place.startswith(":local:"):
+        folder = copy_place[len(":local:") :]
+        if "\\" in folder:
+            raise InstallError("copy_place must not contain backslashes")
+        parts = [p for p in folder.split("/") if p != ""]
+        if not parts:
+            raise InstallError("copy_place must include a folder path")
+        if any(p in (".", "..") for p in parts):
+            raise InstallError("copy_place must not contain '.' or '..'")
+        return
+    if _REMOTE_RE.match(copy_place):
+        _, folder = copy_place.split(":", 1)
+        if "\\" in folder:
+            raise InstallError("copy_place must not contain backslashes")
+        parts = [p for p in folder.split("/") if p != ""]
+        if not parts:
+            raise InstallError("copy_place must include a folder (remote: alone is refused)")
+        if any(p in (".", "..") for p in parts):
+            raise InstallError("copy_place must not contain '.' or '..'")
+        return
+    if "\\" in copy_place:
+        raise InstallError("copy_place must not contain backslashes")
+    if any(p == ".." for p in copy_place.split("/") if p != ""):
+        raise InstallError("copy_place must not contain '..'")
+
+
+def _parse_credential_ref(rclone_config: str) -> str | None:
+    if not rclone_config.startswith(_CREDENTIAL_PREFIX):
+        return None
+    name = rclone_config[len(_CREDENTIAL_PREFIX) :]
+    if not name or name in (".", "..") or not _CRED_NAME_RE.fullmatch(name):
+        raise InstallError(f"invalid rclone_config credential name: {name or '<empty>'}")
+    return name
+
+
+def _credential_pair_for_unit(copy_raw: dict[str, Any]) -> tuple[str, str] | None:
+    rc = str(copy_raw.get("rclone_config") or "").strip()
+    src = str(copy_raw.get("rclone_config_source") or "").strip()
+    if not rc.startswith(_CREDENTIAL_PREFIX) or not src:
+        return None
+    name = rc[len(_CREDENTIAL_PREFIX) :]
+    if not name or name in (".", "..") or not _CRED_NAME_RE.fullmatch(name):
+        return None
+    if any(ch in src for ch in ("\x00", "\r", "\n", ":")):
+        return None
+    if not src.startswith("/") or any(p == ".." for p in src.split("/")):
+        return None
+    return name, src
+
+
+def _is_under_root_home(path_str: str) -> bool:
+    return _is_under_dir(path_str, "/root")
+
+
+def _copy_settings_complete(path: str | None) -> tuple[bool, dict[str, Any]]:
+    if not path:
+        return False, {}
+    p = Path(path)
+    if not p.is_file():
+        return False, {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False, {}
+    if not isinstance(raw, dict):
+        return False, {}
+    cp = str(raw.get("copy_place") or "").strip()
+    rec = raw.get("recipients")
+    has_rec = isinstance(rec, list) and any(isinstance(x, str) and x.strip() for x in rec)
+    if not (bool(cp) and has_rec):
+        return False, raw
+    if _REMOTE_RE.match(cp):
+        rc = str(raw.get("rclone_config") or "").strip()
+        if not rc:
+            return False, raw
+        if rc.startswith(_CREDENTIAL_PREFIX) and not str(raw.get("rclone_config_source") or "").strip():
+            return False, raw
+    return True, raw
+
+
+def _validate_rclone_config_source(src: str, *, app_etc_prefixes: list[str]) -> str:
+    s = src.strip()
+    if not s or any(ch in s for ch in ("\x00", "\r", "\n", ":")):
+        raise InstallError("rclone_config_source contains invalid characters")
+    if not s.startswith("/"):
+        raise InstallError(f"rclone_config_source must be an absolute path: {s}")
+    if any(p == ".." for p in s.split("/")):
+        raise InstallError(f"rclone_config_source must not contain '..': {s}")
+    if any(_is_under_dir(s, pref) for pref in app_etc_prefixes):
+        raise InstallError(f"rclone_config_source must not lie under /etc/studio-app/: {s}")
+    try:
+        st = os.lstat(s)
+    except FileNotFoundError:
+        raise InstallError(f"rclone_config_source not found: {s}") from None
+    except OSError:
+        raise InstallError(f"cannot inspect rclone_config_source: {s}") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise InstallError(f"rclone_config_source must be a regular file: {s}")
+    if st.st_uid != 0:
+        raise InstallError(f"rclone_config_source must be owned by root: {s}")
+    if (stat.S_IMODE(st.st_mode) & ~0o600) != 0:
+        raise InstallError(f"rclone_config_source mode must be 0600 or stricter: {s}")
+    return s
+
+
+def _validate_copy_settings_paths(
+    raw: dict[str, Any],
+    *,
+    copy_settings_path: str | None = None,
+    root: Path | None = None,
+) -> None:
+    """Validate copy settings paths.
+
+    Recipients under /etc/agent-platform/ and /etc/studio-copies/ are allowed;
+    under /root/ and /etc/studio-app/ they stay refused.
+    rclone_config credential:NAME loads rclone_config_source (which may live
+    under /root/, must be a root-owned regular file with mode 0600 or stricter,
+    and is never copied by us).
+    """
+    app_etc_prefixes = ["/etc/studio-app"]
+    home_prefixes = ["/root"]
+    if root is not None and root != Path("/"):
+        app_etc_prefixes.append(str(_root_path(root, "/etc/studio-app")))
+        home_prefixes.append(str(_root_path(root, "/root")))
+
+    def _forbidden_target(p: str, label: str) -> None:
+        cands = [p]
+        try:
+            rp = str(Path(p).resolve())
+            if rp != p:
+                cands.append(rp)
+        except OSError:
+            pass
+        if any(_is_under_dir(c, pref) for c in cands for pref in home_prefixes):
+            raise InstallError(f"{label} must not lie under /root/ (use {COPIES_ETC_DIR}/): {p}")
+        if any(_is_under_dir(c, pref) for c in cands for pref in app_etc_prefixes):
+            raise InstallError(f"{label} must lie under {COPIES_ETC_DIR}/, not /etc/studio-app/: {p}")
+
+    if copy_settings_path:
+        cp_path = copy_settings_path.strip()
+        if not Path(cp_path).is_file():
+            raise InstallError(f"copy settings file not found: {cp_path}")
+        try:
+            parsed = json.loads(Path(cp_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise InstallError(f"cannot read copy settings: {_one_line(str(exc))}") from None
+        if not isinstance(parsed, dict):
+            raise InstallError(f"copy settings must be a JSON object: {cp_path}")
+        _forbidden_target(cp_path, "copy settings")
+
+    cp = str(raw.get("copy_place") or "").strip()
+    if cp:
+        _validate_copy_place(cp)
+    rc = str(raw.get("rclone_config") or "").strip()
+    rc_src = raw.get("rclone_config_source")
+    if _REMOTE_RE.match(cp) and not rc:
+        raise InstallError("remote copy_place requires rclone_config in copy settings")
+    if rc:
+        cred_name = _parse_credential_ref(rc)
+        if cred_name is not None:
+            if not isinstance(rc_src, str) or not rc_src.strip():
+                raise InstallError("rclone_config_source is required when rclone_config uses credential:")
+            _validate_rclone_config_source(rc_src, app_etc_prefixes=app_etc_prefixes)
+        else:
+            _forbidden_target(rc, "rclone_config")
+            if rc_src is not None and str(rc_src).strip():
+                raise InstallError("rclone_config_source is only used with rclone_config credential:NAME")
+    elif rc_src is not None and str(rc_src).strip():
+        raise InstallError("rclone_config_source is only used with rclone_config credential:NAME")
+    recs = raw.get("recipients") or []
+    if isinstance(recs, list):
+        for item in recs:
+            if isinstance(item, str) and item.strip():
+                _forbidden_target(item, "recipient key")
+
+
+def _copies_rw_paths(copy_raw: dict[str, Any]) -> list[str]:
+    paths: list[str] = []
+    mnu = str(copy_raw.get("must_not_undo_path") or "").strip()
+    if mnu:
+        paths.append(str(Path(mnu).parent))
+    else:
+        paths.append(APP_STATE_DIR)
+    work_dir = str(copy_raw.get("work_dir") or "").strip()
+    if work_dir:
+        paths.append(work_dir)
+    cp = str(copy_raw.get("copy_place") or "").strip()
+    if cp and not _REMOTE_RE.match(cp):
+        paths.append(cp)
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in paths:
+        if item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _build_units(
+    *,
+    python_bin: str,
+    copy_settings_dest: str | None,
+    copy_raw: dict[str, Any],
+) -> dict[str, str]:
+    app_unit = f"""{MARKER}
+[Unit]
+Description=Studio academy web application service
+After=local-fs.target
+
+[Service]
+Type=simple
+User={APP_USER}
+Group={APP_USER}
+WorkingDirectory=/opt/studio-app/current
+ExecStart=/usr/local/bin/studio-app-serve
+LoadCredential=studio_app_password:/etc/studio-app/db-password
+LoadCredential=config.json:/etc/studio-app/config.json
+StateDirectory=studio-app
+StateDirectoryMode=0700
+RuntimeDirectory=studio-app studio-app-pg
+RuntimeDirectoryMode=0750
+BindPaths=/var/lib/studio/run:/run/studio-app-pg
+InaccessiblePaths=/var/lib/studio/pg /var/lib/studio/files /var/lib/studio/inbox /var/lib/studio/export /var/lib/studio/run
+ReadWritePaths={APP_STATE_DIR} /run/studio-app
+Restart=on-failure
+RestartSec=3
+MemoryMax=300M
+CPUWeight=100
+TasksMax=128
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @obsolete @debug @module @clock @cpu-emulation @raw-io
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+KeyringMode=private
+DevicePolicy=closed
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+    tailscale_unit = f"""{MARKER}
+[Unit]
+Description=Studio dedicated Tailscale daemon (userspace networking)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+SupplementaryGroups={APP_USER}
+StateDirectory=studio-tailscale
+StateDirectoryMode=0700
+RuntimeDirectory=studio-tailscale
+RuntimeDirectoryMode=0700
+ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --port=0 --state=/var/lib/studio-tailscale/tailscaled.state --statedir=/var/lib/studio-tailscale --socket=/run/studio-tailscale/tailscaled.sock --no-logs-no-support
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+    copies_cfg = copy_settings_dest or f"{COPIES_ETC_DIR}/copies.json"
+    rw_paths = " ".join(_copies_rw_paths(copy_raw))
+    cred_pair = _credential_pair_for_unit(copy_raw)
+    cred_line = f"LoadCredential={cred_pair[0]}:{cred_pair[1]}\n" if cred_pair else ""
+    copies_service = f"""{MARKER}
+[Unit]
+Description=Studio encrypted backup due run (also runs tidy daily)
+After=local-fs.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec={COPIES_TIMEOUT_START_SECONDS}
+WorkingDirectory=/opt/studio-app/current
+Environment=PYTHONPATH=/opt/studio-app/current
+ExecStart={python_bin} -m studio.copies due --settings {copies_cfg}
+{cred_line}MemoryMax=300M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths={rw_paths}
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
+"""
+
+    copies_timer = f"""{MARKER}
+[Unit]
+Description=Run studio encrypted backup check every 10 minutes
+Requires=studio-copies.service
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+Persistent=yes
+Unit=studio-copies.service
+
+[Install]
+WantedBy=timers.target
+"""
+
+    return {
+        "studio-app.service": app_unit,
+        "studio-tailscale.service": tailscale_unit,
+        "studio-copies.service": copies_service,
+        "studio-copies.timer": copies_timer,
+    }
+
+
+def _check_existing_user(do_create: bool) -> bool:
+    """Return True if user exists and is ours, False if absent. Raise if foreign."""
+    res = subprocess.run(["getent", "passwd", APP_USER], capture_output=True, text=True)
+    if res.returncode != 0:
+        if do_create:
+            cr = subprocess.run(
+                [
+                    "useradd",
+                    "--system",
+                    "--user-group",
+                    "--no-create-home",
+                    "-d",
+                    APP_HOME,
+                    "-s",
+                    "/usr/sbin/nologin",
+                    "-c",
+                    APP_GECOS,
+                    APP_USER,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if cr.returncode != 0:
+                raise InstallError(f"failed to create user {APP_USER}: {cr.stderr.strip()}")
+            return True
+        return False
+    line = res.stdout.strip().splitlines()[0]
+    parts = line.split(":")
+    if len(parts) < 7:
+        raise InstallError(f"unexpected passwd entry for user {APP_USER}")
+    gecos, home, shell = parts[4], parts[5], parts[6]
+    if gecos != APP_GECOS or home != APP_HOME or shell not in APP_SHELLS:
+        raise InstallError(
+            f"existing user {APP_USER} is not managed by studio app-install "
+            f"(gecos={gecos!r}, home={home!r}, shell={shell!r})"
+        )
+    return True
+
+
+def _write_atomic(path: Path, content: str | bytes, mode: int) -> bool:
+    """Atomically write file if changed, refusing symlinks and using unguessable temp names."""
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    if path.is_symlink():
+        raise InstallError(f"refusing to write through symlink: {path}")
+    if path.is_file():
+        try:
+            if path.read_bytes() == data and (os.stat(path).st_mode & 0o777) == mode:
+                return False
+        except OSError:
+            pass
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    tmp = path.parent / f".{path.name}.tmp.{secrets.token_hex(16)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(tmp), flags, mode)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    else:
+        os.close(fd)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    return True
+
+
+def _psql_run(
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+    sql: str,
+    *,
+    tuples_only: bool = True,
+    timeout: int = 120,
+) -> subprocess.CompletedProcess[str]:
+    argv = [
+        "docker", "exec", "-i", container,
+        "psql", "-X", "-q", "-w",
+        "-v", "ON_ERROR_STOP=1",
+        "-h", db_socket,
+        "-U", db_user,
+        "-d", db_name,
+    ]
+    if tuples_only:
+        argv.extend(["-t", "-A"])
+    return subprocess.run(argv, input=sql, capture_output=True, text=True, timeout=timeout)
+
+
+def _redact_error_detail(msg: str) -> str:
+    s = _one_line(msg)
+    s = re.sub(r"(://[^:/\s]+:)[^@\s]+@", r"\1<redacted>@", s)
+    s = re.sub(
+        r"(?i)\b(password|passwd|secret|token)(\s*[=:]\s*|\s+)('[^']*'|\"[^\"]*\"|\S+)",
+        r"\1\2<redacted>",
+        s,
+    )
+    s = re.sub(r"\b[0-9a-fA-F]{64}\b", "<redacted-hex>", s)
+    return s[:300]
+
+
+def _read_applied_migrations(container: str, db_user: str, db_name: str, db_socket: str) -> dict[str, str]:
+    """Return {name: sha256_or_empty} from app.applied_migration, or {} if table absent."""
+    try:
+        res = _psql_run(
+            container, db_user, db_name, db_socket,
+            "SELECT CASE WHEN to_regclass('app.applied_migration') IS NULL THEN '' "
+            "ELSE COALESCE((SELECT string_agg((xpath('/row/line/text()', r))[1]::text, E'\\n') "
+            "FROM unnest(xpath('/table/row', query_to_xml("
+            "$q$SELECT name || '=' || COALESCE(sha256, '') AS line "
+            "FROM app.applied_migration ORDER BY name$q$, false, false, ''))) AS r), '') END;",
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        raise InstallError("cannot read app.applied_migration (timed out after 15s)") from None
+    except OSError as exc:
+        raise InstallError(f"cannot read app.applied_migration ({_redact_error_detail(str(exc))})") from None
+    if res.returncode != 0:
+        reason = _redact_error_detail(res.stderr or res.stdout) or f"exit {res.returncode}"
+        raise InstallError(f"cannot read app.applied_migration ({reason})")
+    out: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        s = line.strip()
+        if not s or "=" not in s:
+            continue
+        name, sha = s.split("=", 1)
+        out[name.strip()] = sha.strip()
+    return out
+
+
+def _wrap_single_tx(sql: str) -> str:
+    stripped = sql.strip()
+    lines = [ln.strip() for ln in stripped.splitlines() if ln.strip() and not ln.strip().startswith("--")]
+    if lines and re.match(r"^BEGIN\s*;", lines[0], re.IGNORECASE) and re.match(r"^COMMIT\s*;", lines[-1], re.IGNORECASE):
+        return sql
+    return "BEGIN;\n" + sql + "\nCOMMIT;\n"
+
+
+def _apply_migrations(
+    source: Path,
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+) -> list[str]:
+    """Apply every db/migrations/*.sql in order, each in one transaction; refuse changed frozen files."""
+    mig_dir = source / "db" / "migrations"
+    if not mig_dir.is_dir():
+        return []
+    files = sorted(p for p in mig_dir.glob("*.sql") if p.is_file())
+    if not files:
+        return []
+
+    applied_before = _read_applied_migrations(container, db_user, db_name, db_socket)
+    for mf in files:
+        raw = mf.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        frozen_sha = applied_before.get(mf.name, "")
+        if frozen_sha and frozen_sha != sha:
+            raise InstallError(f"schema_frozen_mismatch: {mf.name} differs from frozen sha256")
+        if mf.name not in applied_before and mf.name >= "002_":
+            newer = sorted(k for k in applied_before if k > mf.name)
+            if newer:
+                raise InstallError(f"migration_order_refused: newer migration {newer[-1]} already applied before {mf.name}")
+
+    for mf in files:
+        sql = _wrap_single_tx(mf.read_text(encoding="utf-8"))
+        res = _psql_run(container, db_user, db_name, db_socket, sql, tuples_only=False, timeout=180)
+        if res.returncode != 0:
+            raise InstallError(f"migration failed ({mf.name}): {(res.stderr or res.stdout).strip()[:300]}")
+
+    applied_after = _read_applied_migrations(container, db_user, db_name, db_socket)
+    return sorted(applied_after.keys())
+
+
+def _load_check_rules_module(source: Path):
+    mod_path = source / "deploy" / "pg" / "check_rules.py"
+    if not mod_path.is_file():
+        raise InstallError("missing deploy/pg/check_rules.py; run deploy/install from a complete source tree")
+    spec = importlib.util.spec_from_file_location("studio_deploy_check_rules", str(mod_path))
+    if spec is None or spec.loader is None:
+        raise InstallError("cannot load deploy/pg/check_rules.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _one_line(msg: str) -> str:
+    return " ".join(str(msg).splitlines()).strip()
+
+
+def _resolve_target_path(root: Path, abs_path: str) -> Path:
+    p = Path(abs_path)
+    if root == Path("/"):
+        return p
+    try:
+        if p.is_relative_to(root):
+            return p
+    except ValueError:
+        pass
+    return _root_path(root, abs_path)
+
+
+def _probe_app_studio_refused(
+    *,
+    source: Path,
+    root: Path,
+    container: str,
+    db_name: str,
+    db_socket: str,
+) -> None:
+    """Verify login 'studio' without a password from the app's socket/user is refused."""
+    host_sock = db_socket if db_socket != "/var/run/postgresql" else str(_root_path(root, "/var/lib/studio/run"))
+    sock_file = Path(host_sock) / ".s.PGSQL.5432"
+    tested_host = False
+
+    if os.geteuid() == 0 and sock_file.exists():
+        pw = None
+        for cand in (APP_USER, "nobody"):
+            try:
+                pw = pwd.getpwnam(cand)
+                break
+            except KeyError:
+                continue
+        if pw is not None:
+            if str(source) not in sys.path:
+                sys.path.insert(0, str(source))
+            from studio.db import PGConn, PGError
+
+            r_fd, w_fd = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(r_fd)
+                status, detail = "ERR", ""
+                try:
+                    os.setgroups([])
+                    os.setgid(pw.pw_gid)
+                    os.setuid(pw.pw_uid)
+                    dsn = f"postgres://studio@/{db_name}?host={host_sock}"
+                    with PGConn(dsn) as conn:
+                        conn.one("SELECT 1")
+                    status, detail = "OPEN", "login studio without password succeeded"
+                except PGError as exc:
+                    if exc.code in ("28000", "28P01"):
+                        status, detail = "REFUSED", exc.code
+                    else:
+                        status, detail = "ERR", f"{exc.code}: {exc.message}"
+                except PermissionError as exc:
+                    status, detail = "ACCESS", str(exc)
+                except Exception as exc:
+                    status, detail = "ERR", f"{type(exc).__name__}: {exc}"
+                os.write(w_fd, f"{status}\t{detail}".encode("utf-8", "replace"))
+                os.close(w_fd)
+                os._exit(0)
+            os.close(w_fd)
+            chunks: list[bytes] = []
+            while True:
+                chunk = os.read(r_fd, 4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            os.close(r_fd)
+            os.waitpid(pid, 0)
+            raw = b"".join(chunks).decode("utf-8", "replace")
+            status, detail = raw.split("\t", 1) if "\t" in raw else ("ERR", raw)
+            if status == "OPEN":
+                raise InstallError("login studio without password is open from the app; run deploy/install first")
+            if status == "REFUSED":
+                tested_host = True
+            elif status != "ACCESS":
+                raise InstallError(f"cannot verify studio login refusal ({_one_line(detail)}); run deploy/install first")
+
+    if not tested_host:
+        env = dict(os.environ)
+        env["LC_ALL"] = "C"
+        res = subprocess.run(
+            [
+                "docker", "exec", "-e", "LC_ALL=C", "--user", "nobody", container,
+                "psql", "-X", "-q", "-w", "-h", db_socket, "-U", "studio", "-d", db_name, "-c", "SELECT 1",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if res.returncode == 0:
+            raise InstallError("login studio without password is open from the app; run deploy/install first")
+        err_text = (res.stderr or res.stdout).strip()
+        refused_markers = (
+            'Peer authentication failed for user "studio"',
+            'password authentication failed for user "studio"',
+            "no password supplied",
+            "pg_hba.conf rejects connection",
+            "no pg_hba.conf entry",
+        )
+        if res.returncode != 2 or not any(m in err_text for m in refused_markers):
+            raise InstallError(
+                f"cannot verify studio login refusal (exit {res.returncode}: {_one_line(err_text)}); run deploy/install first"
+            )
+
+
+def _check_db_login_rules(
+    *,
+    source: Path,
+    root: Path,
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+) -> None:
+    """Compare live pg_hba_file_rules & pg_ident_file_mappings with deploy/pg via shared checker."""
+    cr = _load_check_rules_module(source)
+    pg_src = source / "deploy" / "pg"
+    hba_res = _psql_run(container, db_user, db_name, db_socket, cr.HBA_SQL, timeout=30)
+    if hba_res.returncode != 0:
+        raise InstallError(
+            f"cannot read pg_hba_file_rules ({_one_line(hba_res.stderr or hba_res.stdout)}); run deploy/install first"
+        )
+    ident_res = _psql_run(container, db_user, db_name, db_socket, cr.IDENT_SQL, timeout=30)
+    if ident_res.returncode != 0:
+        raise InstallError(
+            f"cannot read pg_ident_file_mappings ({_one_line(ident_res.stderr or ident_res.stdout)}); run deploy/install first"
+        )
+    ok, reason = cr.verify_pg_rules_json(hba_res.stdout.strip(), ident_res.stdout.strip(), pg_src)
+    if not ok:
+        raise InstallError(f"database login rules differ ({_one_line(reason)}); run deploy/install first")
+    _probe_app_studio_refused(
+        source=source,
+        root=root,
+        container=container,
+        db_name=db_name,
+        db_socket=db_socket,
+    )
+
+
+def _check_db_log_settings(
+    *,
+    source: Path,
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+) -> None:
+    """Compare live pg_settings against the shared quiet logging list in deploy/pg/check_rules.py."""
+    cr = _load_check_rules_module(source)
+    res = _psql_run(container, db_user, db_name, db_socket, cr.LOG_SETTINGS_SQL, timeout=30)
+    if res.returncode != 0:
+        raise InstallError(
+            f"cannot read pg_settings ({_one_line(res.stderr or res.stdout)}); run deploy/install first"
+        )
+    ok, reason = cr.verify_pg_log_settings_json(res.stdout.strip())
+    if not ok:
+        raise InstallError(f"database log settings differ ({_one_line(reason)}); run deploy/install first")
+
+
+def _check_db_fresh_for_trial(container: str, db_user: str, db_name: str, db_socket: str) -> None:
+    """Allow --trial on a fresh DB or a marked DB whose app/raw tables hold no rows."""
+    meta_res = _psql_run(
+        container, db_user, db_name, db_socket,
+        "SELECT json_build_object("
+        "'has_mark', to_regclass('studio_meta.trial_mark') IS NOT NULL, "
+        "'has_manifest', to_regclass('studio_meta.first_load_manifest') IS NOT NULL, "
+        "'has_mig', to_regclass('app.applied_migration') IS NOT NULL"
+        ")::text;",
+        timeout=30,
+    )
+    if meta_res.returncode != 0:
+        raise InstallError(f"cannot inspect database for --trial: {_one_line(meta_res.stderr or meta_res.stdout)}")
+    try:
+        meta = json.loads(meta_res.stdout.strip())
+    except json.JSONDecodeError:
+        raise InstallError("cannot inspect database for --trial: invalid response")
+    if meta.get("has_manifest"):
+        raise InstallError("--trial refused: studio_meta.first_load_manifest already exists")
+    if meta.get("has_mig"):
+        fr = _psql_run(
+            container, db_user, db_name, db_socket,
+            "SELECT count(*) FROM app.applied_migration WHERE sha256 IS NOT NULL AND sha256 <> '';",
+            timeout=15,
+        )
+        if fr.returncode != 0 or int((fr.stdout or "0").strip() or "0") > 0:
+            raise InstallError("--trial refused: schema is already frozen")
+
+    tbl_res = _psql_run(
+        container, db_user, db_name, db_socket,
+        "SELECT schemaname, tablename FROM pg_tables WHERE schemaname IN ('app', 'raw') ORDER BY schemaname, tablename;",
+        timeout=30,
+    )
+    if tbl_res.returncode != 0:
+        raise InstallError(f"cannot list tables for --trial: {_one_line(tbl_res.stderr or tbl_res.stdout)}")
+    for line in tbl_res.stdout.splitlines():
+        s = line.strip()
+        if not s or "|" not in s:
+            continue
+        sch, tbl = s.split("|", 1)
+        if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", sch) or not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", tbl):
+            continue
+        if sch == "app" and tbl == "generation":
+            q = 'SELECT count(*) FROM "app"."generation" WHERE id <> 1;'
+        elif sch == "app" and tbl == "applied_migration":
+            q = "SELECT count(*) FROM \"app\".\"applied_migration\" WHERE sha256 IS NOT NULL AND sha256 <> '';"
+        else:
+            q = f'SELECT count(*) FROM "{sch}"."{tbl}";'
+        cr = _psql_run(container, db_user, db_name, db_socket, q, timeout=15)
+        if cr.returncode != 0:
+            raise InstallError(f"cannot inspect {sch}.{tbl} for --trial")
+        cnt = int((cr.stdout or "0").strip() or "0")
+        if cnt != 0:
+            raise InstallError(f"--trial refused: database already contains rows ({sch}.{tbl})")
+
+
+def _mark_trial_db(container: str, db_user: str, db_name: str, db_socket: str) -> None:
+    sql = (
+        "CREATE SCHEMA IF NOT EXISTS studio_meta;\n"
+        "REVOKE ALL ON SCHEMA studio_meta FROM PUBLIC;\n"
+        "CREATE TABLE IF NOT EXISTS studio_meta.trial_mark (\n"
+        "  id boolean PRIMARY KEY CHECK (id),\n"
+        "  marked_at timestamptz NOT NULL DEFAULT now()\n"
+        ");\n"
+        "REVOKE ALL ON TABLE studio_meta.trial_mark FROM PUBLIC;\n"
+        "INSERT INTO studio_meta.trial_mark(id) VALUES (true) ON CONFLICT (id) DO NOTHING;\n"
+    )
+    res = _psql_run(container, db_user, db_name, db_socket, sql, tuples_only=False, timeout=30)
+    if res.returncode != 0:
+        raise InstallError(f"failed to mark trial database: {_one_line(res.stderr or res.stdout)}")
+
+
+def _is_schema_frozen(container: str, db_user: str, db_name: str, db_socket: str) -> bool:
+    applied = _read_applied_migrations(container, db_user, db_name, db_socket)
+    return any(bool(sha) for sha in applied.values())
+
+
+def _check_newest_copy(
+    source: Path,
+    copy_settings: str | None,
+    check_copy_cmd: str | None,
+) -> None:
+    if check_copy_cmd:
+        try:
+            res = subprocess.run([check_copy_cmd], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise InstallError("newest copy check timed out after 60s; refusing install") from None
+    elif copy_settings:
+        try:
+            res = subprocess.run(
+                [sys.executable, "-m", "studio.copies", "check", "--settings", copy_settings, "--newest-only"],
+                cwd=str(source),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            raise InstallError("newest copy check timed out after 120s; refusing install") from None
+    else:
+        raise InstallError("freeze-schema is active: --copy-settings is required to verify newest copy")
+    if res.returncode != 0:
+        raise InstallError(f"newest copy check failed: {(res.stderr or res.stdout).strip()}")
+    try:
+        info = json.loads(res.stdout.strip())
+    except json.JSONDecodeError as exc:
+        raise InstallError("newest copy check returned invalid JSON") from exc
+    if not info.get("ok") or not info.get("newest_whole"):
+        raise InstallError("newest copy is not whole; refusing install")
+    age = info.get("newest_age_seconds")
+    if age is None or float(age) > MAX_COPY_AGE_SECONDS:
+        raise InstallError(f"newest copy is older than 24 hours ({age}s); refusing install")
+
+
+def _set_db_role_password(container: str, db_user: str, db_name: str, db_socket: str, password_hex: str) -> None:
+    """Create/update studio_app role password via psql stdin (never argv, env, or log)."""
+    if not all(c in "0123456789abcdef" for c in password_hex) or len(password_hex) != 64:
+        raise InstallError("invalid secret format")
+    sql = (
+        "DO $$ BEGIN\n"
+        "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'studio_app') THEN\n"
+        "    CREATE ROLE studio_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;\n"
+        "  END IF;\n"
+        "END $$;\n"
+        f"ALTER ROLE studio_app WITH PASSWORD '{password_hex}';\n"
+    )
+    res = _psql_run(container, db_user, db_name, db_socket, sql, tuples_only=False, timeout=30)
+    if res.returncode != 0:
+        raise InstallError("failed to apply studio_app database password (detail suppressed)")
+
+
+def _build_web_manifest(web_dir: Path) -> dict[str, Any]:
+    files: dict[str, dict[str, Any]] = {}
+    if web_dir.is_dir():
+        for dirpath, dirnames, filenames in os.walk(web_dir, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if not (Path(dirpath) / d).is_symlink())
+            for fn in sorted(filenames):
+                fp = Path(dirpath) / fn
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                rel = fp.relative_to(web_dir).as_posix()
+                data = fp.read_bytes()
+                files[rel] = {
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size": len(data),
+                }
+    return {"files": files}
+
+
+def _compute_web_fingerprint(web_dir: Path | None) -> tuple[str, dict[str, Any]]:
+    manifest = _build_web_manifest(web_dir) if web_dir is not None else {"files": {}}
+    digest = hashlib.sha256(
+        json.dumps(manifest["files"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return digest, manifest
+
+
+def _pick_denied_html(ver_dir: Path) -> bytes | None:
+    fp = ver_dir / "web" / "denied.html"
+    if fp.is_file() and not fp.is_symlink():
+        try:
+            return fp.read_bytes()
+        except OSError:
+            return None
+    return None
+
+
+def _read_page_sha256(ver_dir: Path) -> tuple[str | None, str | None]:
+    manifest_path = ver_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return None, "manifest_missing"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, "manifest_unreadable"
+    if not isinstance(manifest, dict):
+        return None, "manifest_unreadable"
+    val = manifest.get("page_sha256")
+    if isinstance(val, str) and val:
+        return val, None
+    return None, "manifest_no_page_sha256"
+
+
+def _expected_page_sha256(ver_dir: Path) -> str | None:
+    return _read_page_sha256(ver_dir)[0]
+
+
+def _stage_version(
+    source: Path,
+    web_src: Path | None,
+    ver_dir: Path,
+    install_id: str,
+    *,
+    service_version: str | None = None,
+    page_sha256: str | None = None,
+) -> bool:
+    """Copy studio, deploy, and static web files into versioned directory. Returns True if newly staged."""
+    if (ver_dir / ".commit").is_file() and (ver_dir / ".commit").read_text(encoding="utf-8").strip() == install_id:
+        return False
+    stage = ver_dir.parent / f".stage-{install_id}-{secrets.token_hex(8)}"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True, mode=0o755)
+    try:
+        shutil.copytree(source / "studio", stage / "studio", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.copytree(source / "deploy", stage / "deploy", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        mig_src = source / "db" / "migrations"
+        if mig_src.is_dir():
+            shutil.copytree(mig_src, stage / "db" / "migrations", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        web_dst = stage / "web"
+        if web_src is not None and web_src.is_dir():
+            shutil.copytree(web_src, web_dst, symlinks=False)
+        else:
+            web_dst.mkdir(mode=0o755)
+        manifest = _build_web_manifest(web_dst)
+        manifest["version"] = install_id
+        manifest["service_version"] = service_version or install_id
+        manifest["page_sha256"] = page_sha256 or hashlib.sha256(
+            json.dumps(manifest["files"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        manifest["page"] = manifest["page_sha256"][:12]
+        (stage / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        (stage / ".commit").write_text(install_id + "\n", encoding="utf-8")
+        if ver_dir.exists():
+            shutil.rmtree(ver_dir)
+        os.replace(stage, ver_dir)
+        return True
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+
+def _swap_symlink(link: Path, target_name: str) -> None:
+    tmp = link.parent / f".{link.name}.tmp.{secrets.token_hex(8)}"
+    if tmp.exists() or tmp.is_symlink():
+        tmp.unlink()
+    os.symlink(target_name, tmp)
+    os.replace(tmp, link)
+
+
+def _cleanup_leftovers(versions_dir: Path, *dirs: Path) -> None:
+    if versions_dir.is_dir():
+        for p in versions_dir.iterdir():
+            if p.name.startswith(".stage-"):
+                shutil.rmtree(p, ignore_errors=True)
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for p in d.iterdir():
+            if p.is_file() and p.name.startswith(".") and ".tmp." in p.name:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+
+def _save_rollback_snapshot(
+    rollback_dir: Path,
+    *,
+    prev_target: str | None,
+    config_path: Path,
+    copies_dest_path: Path,
+    serve_bin: Path,
+    unit_dir: Path,
+    unit_names: tuple[str, ...],
+) -> None:
+    if rollback_dir.exists():
+        shutil.rmtree(rollback_dir)
+    rollback_dir.mkdir(parents=True, mode=0o700)
+    meta: dict[str, Any] = {"prev_target": prev_target, "files": []}
+
+    def _copy_if_exists(src: Path, rel: str) -> None:
+        if src.is_file() and not src.is_symlink():
+            dst = rollback_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            data = src.read_bytes()
+            mode = os.stat(src).st_mode & 0o777
+            dst.write_bytes(data)
+            os.chmod(dst, mode)
+            meta["files"].append({"rel": rel, "dst": str(src), "mode": mode})
+
+    _copy_if_exists(config_path, "etc/config.json")
+    _copy_if_exists(copies_dest_path, "etc/copies.json")
+    _copy_if_exists(serve_bin, "bin/studio-app-serve")
+    for uname in unit_names:
+        _copy_if_exists(unit_dir / uname, f"units/{uname}")
+    (rollback_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+
+def _restore_rollback_snapshot(
+    rollback_dir: Path,
+    current_link: Path,
+    opt_dir: Path,
+) -> str | None:
+    meta_path = rollback_dir / "meta.json"
+    if not meta_path.is_file():
+        return None
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    for entry in meta.get("files", []):
+        src = rollback_dir / entry["rel"]
+        dst = Path(entry["dst"])
+        if src.is_file():
+            _write_atomic(dst, src.read_bytes(), int(entry["mode"]))
+    prev_target = meta.get("prev_target")
+    if prev_target and (opt_dir / prev_target).is_dir():
+        _swap_symlink(current_link, prev_target)
+        return str(prev_target)
+    return None
+
+
+def _decode_chunked(data: bytes) -> bytes:
+    out = bytearray()
+    pos = 0
+    while pos < len(data):
+        end = data.find(b"\r\n", pos)
+        if end < 0:
+            break
+        size_line = data[pos:end].split(b";", 1)[0].strip()
+        try:
+            chunk_len = int(size_line, 16)
+        except ValueError:
+            break
+        pos = end + 2
+        if chunk_len == 0:
+            break
+        out.extend(data[pos : pos + chunk_len])
+        pos += chunk_len + 2
+    return bytes(out)
+
+
+def _http_get_unix(
+    sock_path: Path,
+    path: str,
+    timeout_s: float = 2.0,
+    headers: list[tuple[str, str]] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout_s)
+        s.connect(str(sock_path))
+        hdr_lines = [f"GET {path} HTTP/1.1", "Host: localhost", "Connection: close"]
+        if headers:
+            for k, v in headers:
+                hdr_lines.append(f"{k}: {v}")
+        req = ("\r\n".join(hdr_lines) + "\r\n\r\n").encode("ascii")
+        s.sendall(req)
+        chunks: list[bytes] = []
+        while True:
+            buf = s.recv(65536)
+            if not buf:
+                break
+            chunks.append(buf)
+        raw = b"".join(chunks)
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+    sep = raw.find(b"\r\n\r\n")
+    if sep < 0:
+        raise OSError("incomplete HTTP response")
+    head = raw[:sep].decode("latin-1", errors="replace").split("\r\n")
+    if not head or not head[0].startswith("HTTP/1."):
+        raise OSError("invalid HTTP status line")
+    parts = head[0].split(" ", 2)
+    status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+    headers: dict[str, str] = {}
+    for ln in head[1:]:
+        if ":" in ln:
+            k, v = ln.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    body = raw[sep + 4 :]
+    if "chunked" in headers.get("transfer-encoding", "").lower():
+        body = _decode_chunked(body)
+    return status, headers, body
+
+
+def _check_health(
+    sock_path: Path,
+    timeout_s: float,
+    health_cmd: str | None,
+    *,
+    expected_denied: bytes | None = None,
+    expected_page_sha256: str | None = None,
+) -> tuple[bool, str]:
+    deadline = time.monotonic() + timeout_s
+    last_reason = "no answer"
+    while time.monotonic() < deadline:
+        if health_cmd:
+            res = subprocess.run([health_cmd], capture_output=True, text=True, timeout=10)
+            if res.returncode == 0:
+                return True, "ok"
+            last_reason = f"health command failed (exit {res.returncode})"
+        else:
+            if sock_path.exists():
+                try:
+                    status, _, body = _http_get_unix(
+                        sock_path,
+                        "/",
+                        timeout_s=2.0,
+                        headers=[("Accept", "text/html")],
+                    )
+                    if status != 403:
+                        last_reason = f"GET / without login returned HTTP {status}, expected 403"
+                    elif expected_denied is not None and body != expected_denied:
+                        last_reason = "denied.html bytes differ from installed version"
+                    elif expected_page_sha256 is not None:
+                        h_status, _, h_body = _http_get_unix(sock_path, "/api/health", timeout_s=2.0)
+                        if h_status != 200:
+                            last_reason = f"GET /api/health returned HTTP {h_status}"
+                        else:
+                            try:
+                                h_data = json.loads(h_body.decode("utf-8"))
+                            except (UnicodeDecodeError, json.JSONDecodeError):
+                                h_data = {}
+                            got_page = h_data.get("page") if isinstance(h_data, dict) else None
+                            if got_page == expected_page_sha256:
+                                return True, "ok"
+                            last_reason = "page fingerprint differs from installed version"
+                    else:
+                        return True, "ok"
+                except OSError as exc:
+                    last_reason = str(exc) or "socket error"
+        time.sleep(0.1)
+    return False, last_reason
+
+
+def _systemctl(*args: str, check: bool = True, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    res = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=timeout)
+    if check and res.returncode != 0:
+        raise InstallError(f"systemctl {' '.join(args)} failed: {(res.stderr or res.stdout).strip()}")
+    return res
+
+
+def _prepare_copies_etc(root: Path) -> Path:
+    copies_etc = _root_path(root, COPIES_ETC_DIR)
+    if copies_etc.is_symlink():
+        raise InstallError(f"refusing symlink for {COPIES_ETC_DIR}: {copies_etc}")
+    copies_etc.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(copies_etc, 0o700)
+    if os.geteuid() == 0:
+        os.chown(copies_etc, 0, 0)
+    return copies_etc
+
+
+def _check_migrations_preflight(
+    source: Path,
+    container: str,
+    db_user: str,
+    db_name: str,
+    db_socket: str,
+) -> None:
+    mig_dir = source / "db" / "migrations"
+    if not mig_dir.is_dir():
+        return
+    files = sorted(p for p in mig_dir.glob("*.sql") if p.is_file())
+    if not files:
+        return
+    applied_before = _read_applied_migrations(container, db_user, db_name, db_socket)
+    for mf in files:
+        raw = mf.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        frozen_sha = applied_before.get(mf.name, "")
+        if frozen_sha and frozen_sha != sha:
+            raise InstallError(f"schema_frozen_mismatch: {mf.name} differs from frozen sha256")
+        if mf.name not in applied_before and mf.name >= "002_":
+            newer = sorted(k for k in applied_before if k > mf.name)
+            if newer:
+                raise InstallError(f"migration_order_refused: newer migration {newer[-1]} already applied before {mf.name}")
+
+
+def _run_preflight_checks(
+    *,
+    a: argparse.Namespace,
+    source: Path,
+    root: Path,
+    units: dict[str, str],
+    copy_raw: dict[str, Any],
+    etc_dir: Path,
+    opt_dir: Path,
+    app_data_dir: Path,
+    ts_state_dir: Path,
+    unit_dir: Path,
+    serve_bin: Path,
+    secret_path: Path,
+) -> bool:
+    if a.origin and a.no_address_yet:
+        raise InstallError("pass either --origin or --no-address-yet, not both")
+    if not a.origin and not a.no_address_yet:
+        raise InstallError("--origin is required with --do (or pass --no-address-yet for the first run)")
+    if a.origin and not a.origin.startswith("https://"):
+        raise InstallError("--origin must start with https://")
+
+    now_u = _parse_now(a.now)
+    if _is_busy_window_kst(now_u):
+        local = now_u.astimezone(KST)
+        raise InstallError(
+            f"inside academy hours 12:00-20:00 KST Mon-Fri (now {local.strftime('%Y-%m-%d %H:%M KST')})"
+        )
+
+    # 0. Verify live PostgreSQL login rules and quiet log settings match deploy/install BEFORE touching anything.
+    _check_db_login_rules(
+        source=source,
+        root=root,
+        container=a.container,
+        db_user=a.db_user,
+        db_name=a.db_name,
+        db_socket=a.db_socket,
+    )
+    _check_db_log_settings(
+        source=source,
+        container=a.container,
+        db_user=a.db_user,
+        db_name=a.db_name,
+        db_socket=a.db_socket,
+    )
+
+    # 1. Foreign file/dir/unit/user checks BEFORE touching anything.
+    _check_existing_user(do_create=False)
+    for d in (etc_dir, opt_dir, app_data_dir, ts_state_dir):
+        if d.exists() and not _is_managed_dir(d):
+            raise InstallError(f"existing directory is not managed by studio app-install: {d}")
+    for uname in units:
+        up = unit_dir / uname
+        if up.exists() and not _is_managed_file(up):
+            raise InstallError(f"existing unit file is not managed by studio app-install: {up}")
+    if serve_bin.exists() and not _is_managed_file(serve_bin):
+        raise InstallError(f"existing file is not managed by studio app-install: {serve_bin}")
+    if a.copy_settings:
+        _validate_copy_settings_paths(copy_raw, copy_settings_path=a.copy_settings, root=root)
+    if secret_path.is_file():
+        secret_hex = secret_path.read_text(encoding="utf-8").strip()
+        if len(secret_hex) != 64 or not all(c in "0123456789abcdef" for c in secret_hex):
+            raise InstallError(f"existing secret file is invalid: {secret_path}")
+
+    # 1b. If --trial, refuse unless DB is fresh or marked with zero app/raw rows.
+    if a.trial:
+        _check_db_fresh_for_trial(a.container, a.db_user, a.db_name, a.db_socket)
+
+    # 2. If schema is frozen, verify newest copy and migration hashes.
+    frozen = _is_schema_frozen(a.container, a.db_user, a.db_name, a.db_socket)
+    if frozen:
+        _check_newest_copy(source, a.copy_settings, a.check_copy_cmd)
+    _check_migrations_preflight(source, a.container, a.db_user, a.db_name, a.db_socket)
+    return frozen
+
+
+def _print_plan(
+    *,
+    root: Path,
+    version: str,
+    install_id: str,
+    page_short: str,
+    trial: bool,
+    units: dict[str, str],
+    copies_timer_on: bool,
+    web_src: Path | None,
+    origin: str | None,
+    no_address_yet: bool,
+    copy_settings: str | None,
+    copy_work_dir: str | None = None,
+    rclone_credential: tuple[str, str] | None = None,
+) -> None:
+    origin_label = (
+        "(none yet; --no-address-yet: service refuses requests with a body)"
+        if no_address_yet
+        else (origin or "(REQUIRED with --do unless --no-address-yet)")
+    )
+    print("DRY RUN (no changes made; pass --do to apply):")
+    print(f"  root prefix:        {root}")
+    print(f"  version:            {version}")
+    print(f"  page:               {page_short}")
+    print(f"  install id:         {install_id}")
+    print(f"  login rules:        ok (matches deploy/install)")
+    print(f"  log settings:       ok (matches deploy/install)")
+    if trial:
+        print(f"  trial mark:         yes (studio_meta.trial_mark if DB is empty)")
+    print(f"  origin:             {origin_label}")
+    print(f"  user:               {APP_USER} (system, no shell, no home)")
+    print(f"  secret file:        {_root_path(root, '/etc/studio-app/db-password')} (32 random bytes, 0600 root-only, via LoadCredential)")
+    print(f"  config file:        {_root_path(root, '/etc/studio-app/config.json')} (0600 root-only, via LoadCredential)")
+    print(f"  app data dir:       {_root_path(root, APP_STATE_DIR)} (0700 {APP_USER}:{APP_USER}, StateDirectory)")
+    print(f"  must-not-undo list: {_root_path(root, f'{APP_STATE_DIR}/must-not-undo.jsonl')} (initialized if absent)")
+    print(f"  tailscale state:    {_root_path(root, '/var/lib/studio-tailscale')} (0700 root-only)")
+    if copy_work_dir:
+        print(f"  copies work_dir:    {_resolve_target_path(root, copy_work_dir)} (0700 root, created if missing)")
+    if rclone_credential:
+        print(f"  rclone credential:  LoadCredential={rclone_credential[0]}:{rclone_credential[1]}")
+    print(f"  versioned dir:      {_root_path(root, f'/opt/studio-app/versions/{install_id}')}")
+    print(f"  web source:         {web_src or '(empty)'}")
+    print(f"  web manifest:       {_root_path(root, f'/opt/studio-app/versions/{install_id}/manifest.json')}")
+    print(f"  current symlink:    {_root_path(root, '/opt/studio-app/current')} -> versions/{install_id}")
+    print(f"  previous symlink:   {_root_path(root, '/opt/studio-app/previous')} (kept for one-step rollback)")
+    print(f"  helper bin:         {_root_path(root, '/usr/local/bin/studio-app-serve')}")
+    for uname in units:
+        action = "install (not started, not enabled)"
+        if uname == "studio-app.service":
+            action = "install, enable, start/restart when changed, always check health and page bytes"
+        elif uname == "studio-copies.timer":
+            action = (
+                "install, enable, start timer and run studio-copies.service once (copy settings complete)"
+                if copies_timer_on
+                else "install (not started: copy place, keys, or rclone_config missing)"
+            )
+        print(f"  unit:               {_root_path(root, f'/etc/systemd/system/{uname}')} [{action}]")
+    if copy_settings:
+        print(f"  copy settings:      {copy_settings} -> {_root_path(root, '/etc/studio-app/copies.json')}")
+    else:
+        print("  copy settings:      (none)")
+
+
+def _extract_files_skipped(text: str) -> dict[str, int] | None:
+    for ln in reversed(text.splitlines()):
+        ln = ln.strip()
+        if not ln.startswith("{"):
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("files_skipped"), dict):
+            return {
+                k: v
+                for k, v in obj["files_skipped"].items()
+                if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+            }
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="app-install", allow_abbrev=False)
+    p.add_argument("--do", dest="apply", action="store_true")
+    p.add_argument("--prepare", action="store_true")
+    p.add_argument("--root", default="/")
+    p.add_argument("--source", default=None)
+    p.add_argument("--web-dir", default=None)
+    p.add_argument("--version", default=None)
+    p.add_argument("--origin", default=None)
+    p.add_argument("--no-address-yet", action="store_true")
+    p.add_argument("--trial", action="store_true")
+    p.add_argument("--copy-settings", default=None)
+    p.add_argument("--container", default="studio-pg")
+    p.add_argument("--db-user", default="studio")
+    p.add_argument("--db-name", default="studio")
+    p.add_argument("--db-socket", default="/var/run/postgresql")
+    p.add_argument("--now", default=None)
+    p.add_argument("--health-timeout", type=float, default=30.0)
+    p.add_argument("--copy-timeout", type=float, default=float(FIRST_COPY_TIMEOUT_SECONDS))
+    p.add_argument("--health-cmd", default=None)
+    p.add_argument("--skip-health", action="store_true")
+    p.add_argument("--check-copy-cmd", default=None)
+    a = p.parse_args(argv)
+
+    source = Path(a.source).resolve() if a.source else Path(__file__).resolve().parent.parent
+    root = Path(a.root).resolve()
+
+    if a.prepare:
+        if os.geteuid() != 0 and os.environ.get("STUDIO_APP_ALLOW_NONROOT_TEST") != "1":
+            print("app-install --prepare requires root", file=sys.stderr)
+            return 1
+        try:
+            prepared_dir = _prepare_copies_etc(root)
+        except InstallError as exc:
+            print(f"refused: {_one_line(str(exc))}", file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, "prepared": str(prepared_dir)}, sort_keys=True))
+        return 0
+
+    web_src = Path(a.web_dir).resolve() if a.web_dir else None
+    version = _detect_version(source, a.version)
+    page_sha256, _ = _compute_web_fingerprint(web_src)
+    page_short = page_sha256[:12]
+    install_id = f"{version}-{page_short}"
+    copies_timer_on, copy_raw = _copy_settings_complete(a.copy_settings)
+    copies_dest = "/etc/studio-app/copies.json" if a.copy_settings else None
+    copy_work_dir = str(copy_raw.get("work_dir") or "").strip() or None
+    units = _build_units(
+        python_bin="/usr/bin/python3",
+        copy_settings_dest=copies_dest,
+        copy_raw=copy_raw,
+    )
+
+    etc_dir = _root_path(root, "/etc/studio-app")
+    opt_dir = _root_path(root, "/opt/studio-app")
+    versions_dir = opt_dir / "versions"
+    rollback_dir = opt_dir / "rollback"
+    pending_marker = opt_dir / ".install-pending"
+    app_data_dir = _root_path(root, APP_STATE_DIR)
+    ts_state_dir = _root_path(root, "/var/lib/studio-tailscale")
+    unit_dir = _root_path(root, "/etc/systemd/system")
+    bin_dir = _root_path(root, "/usr/local/bin")
+    secret_path = etc_dir / "db-password"
+    config_path = etc_dir / "config.json"
+    copies_dest_path = etc_dir / "copies.json"
+    mnu_path = app_data_dir / "must-not-undo.jsonl"
+    serve_bin = bin_dir / "studio-app-serve"
+    current_link = opt_dir / "current"
+    previous_link = opt_dir / "previous"
+
+    if not a.apply:
+        try:
+            _run_preflight_checks(
+                a=a,
+                source=source,
+                root=root,
+                units=units,
+                copy_raw=copy_raw,
+                etc_dir=etc_dir,
+                opt_dir=opt_dir,
+                app_data_dir=app_data_dir,
+                ts_state_dir=ts_state_dir,
+                unit_dir=unit_dir,
+                serve_bin=serve_bin,
+                secret_path=secret_path,
+            )
+        except InstallError as exc:
+            print(f"refused: {_one_line(str(exc))}", file=sys.stderr)
+            return 1
+        _print_plan(
+            root=root,
+            version=version,
+            install_id=install_id,
+            page_short=page_short,
+            trial=bool(a.trial),
+            units=units,
+            copies_timer_on=copies_timer_on,
+            web_src=web_src,
+            origin=a.origin,
+            no_address_yet=a.no_address_yet,
+            copy_settings=a.copy_settings,
+            copy_work_dir=copy_work_dir,
+            rclone_credential=_credential_pair_for_unit(copy_raw),
+        )
+        return 0
+
+    if os.geteuid() != 0 and os.environ.get("STUDIO_APP_ALLOW_NONROOT_TEST") != "1":
+        print("app-install --do requires root", file=sys.stderr)
+        return 1
+
+    if str(source) not in sys.path:
+        sys.path.insert(0, str(source))
+    from studio.undo_list import init_must_not_undo
+
+    try:
+        # 0-2. Run all preflight checks (identical to dry run) BEFORE touching anything.
+        _run_preflight_checks(
+            a=a,
+            source=source,
+            root=root,
+            units=units,
+            copy_raw=copy_raw,
+            etc_dir=etc_dir,
+            opt_dir=opt_dir,
+            app_data_dir=app_data_dir,
+            ts_state_dir=ts_state_dir,
+            unit_dir=unit_dir,
+            serve_bin=serve_bin,
+            secret_path=secret_path,
+        )
+
+        # 3. Apply every migration in order, each in one transaction; refuse changed frozen files.
+        applied_migrations = _apply_migrations(source, a.container, a.db_user, a.db_name, a.db_socket)
+
+        # 3b. Mark database as trial after migrations when --trial was requested.
+        if a.trial:
+            _mark_trial_db(a.container, a.db_user, a.db_name, a.db_socket)
+
+        # 4. Create system user studio-app if missing.
+        _check_existing_user(do_create=True)
+
+        # 5. Create managed directories (strict modes).
+        for d, mode in (
+            (etc_dir, 0o700),
+            (opt_dir, 0o755),
+            (versions_dir, 0o755),
+            (app_data_dir, 0o700),
+            (ts_state_dir, 0o700),
+            (unit_dir, 0o755),
+            (bin_dir, 0o755),
+        ):
+            d.mkdir(parents=True, exist_ok=True, mode=mode)
+            os.chmod(d, mode)
+            if d in (etc_dir, opt_dir, app_data_dir, ts_state_dir):
+                marker_f = d / DIR_MARKER
+                if not marker_f.exists():
+                    marker_f.write_text(MARKER + "\n", encoding="utf-8")
+                    os.chmod(marker_f, 0o600 if mode == 0o700 else 0o644)
+        subprocess.run(["chown", f"{APP_USER}:{APP_USER}", str(app_data_dir)], capture_output=True)
+
+        # Clean up leftovers from any previously interrupted run.
+        _cleanup_leftovers(versions_dir, etc_dir, opt_dir, unit_dir, bin_dir)
+        was_pending = pending_marker.exists()
+
+        # Save rollback snapshot (units, config, helper, current target) before mutating them.
+        prev_target: str | None = os.readlink(current_link) if current_link.is_symlink() else None
+        _save_rollback_snapshot(
+            rollback_dir,
+            prev_target=prev_target,
+            config_path=config_path,
+            copies_dest_path=copies_dest_path,
+            serve_bin=serve_bin,
+            unit_dir=unit_dir,
+            unit_names=UNIT_NAMES,
+        )
+        pending_marker.write_text(version + "\n", encoding="utf-8")
+
+        # 6. Secret (32 random bytes, root-only 0600, created ONCE, never printed or logged).
+        secret_created = False
+        if not secret_path.is_file():
+            secret_hex = secrets.token_bytes(32).hex()
+            _write_atomic(secret_path, secret_hex + "\n", 0o600)
+            secret_created = True
+        else:
+            os.chmod(secret_path, 0o600)
+            secret_hex = secret_path.read_text(encoding="utf-8").strip()
+            if len(secret_hex) != 64 or not all(c in "0123456789abcdef" for c in secret_hex):
+                raise InstallError(f"existing secret file is invalid: {secret_path}")
+        _set_db_role_password(a.container, a.db_user, a.db_name, a.db_socket, secret_hex)
+
+        # 7. Initialize must-not-undo list if absent.
+        if not mnu_path.exists():
+            init_must_not_undo(mnu_path)
+            subprocess.run(["chown", f"{APP_USER}:{APP_USER}", str(mnu_path)], capture_output=True)
+
+        # 8. Non-secret config JSON (LoadCredential into studio-app.service).
+        cfg_obj: dict[str, Any] = {
+            "socket_path": "/run/studio-app/app.sock",
+            "static_dir": "/opt/studio-app/current/web",
+            "origin": "" if a.no_address_yet else a.origin.rstrip("/"),
+            "no_address_yet": bool(a.no_address_yet),
+            "log_path": f"{APP_STATE_DIR}/access.log",
+            "must_not_undo_path": f"{APP_STATE_DIR}/must-not-undo.jsonl",
+            "db_socket_dir": "/run/studio-app-pg",
+            "db_user": "studio_app",
+            "db_name": a.db_name,
+            "container": a.container,
+        }
+        cfg_changed = _write_atomic(config_path, json.dumps(cfg_obj, sort_keys=True, indent=2) + "\n", 0o600)
+
+        if a.copy_settings:
+            _write_atomic(copies_dest_path, Path(a.copy_settings).read_bytes(), 0o600)
+            if copy_work_dir:
+                wd_path = _resolve_target_path(root, copy_work_dir)
+                wd_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+                os.chmod(wd_path, 0o700)
+                if os.geteuid() == 0:
+                    os.chown(wd_path, 0, 0)
+
+        # 9. Install helper script.
+        bin_changed = _write_atomic(serve_bin, (source / "deploy/studio-app-serve").read_bytes(), 0o755)
+
+        # 10. Install systemd units (never start/enable studio-tailscale.service).
+        units_changed = False
+        for uname, content in units.items():
+            units_changed |= _write_atomic(unit_dir / uname, content, 0o644)
+
+        # 11. Stage version directory (service version + page fingerprint) and update symlinks (keeping previous!).
+        ver_dir = versions_dir / install_id
+        ver_changed = _stage_version(
+            source,
+            web_src,
+            ver_dir,
+            install_id,
+            service_version=version,
+            page_sha256=page_sha256,
+        )
+        new_target = f"versions/{install_id}"
+        link_changed = (prev_target != new_target)
+        if link_changed:
+            if prev_target is not None:
+                _swap_symlink(previous_link, prev_target)
+            _swap_symlink(current_link, new_target)
+
+        need_restart = bool(
+            was_pending or secret_created or cfg_changed or bin_changed or units_changed or ver_changed or link_changed
+        )
+
+        # 12. Reload systemd and manage units.
+        if units_changed or need_restart:
+            _systemctl("daemon-reload")
+        _systemctl("enable", "studio-app.service")
+
+        if need_restart:
+            _systemctl("restart", "studio-app.service")
+
+        # 13. Health + denied.html bytes + /api/health page fingerprint on EVERY run with --do.
+        skipped_checks: list[str] = []
+        if a.now:
+            skipped_checks.append("academy_hours")
+        if a.check_copy_cmd:
+            skipped_checks.append("check_copy_cmd")
+        health_checked = False
+        if a.skip_health:
+            skipped_checks.append("health")
+        else:
+            expected_denied = _pick_denied_html(ver_dir)
+            expected_fp, manifest_issue = _read_page_sha256(ver_dir)
+            if a.health_cmd:
+                skipped_checks.append("page_check")
+            elif manifest_issue is not None:
+                skipped_checks.append(manifest_issue)
+                skipped_checks.append("page_check")
+            else:
+                health_checked = True
+            healthy, h_reason = _check_health(
+                _root_path(root, "/run/studio-app/app.sock"),
+                a.health_timeout,
+                a.health_cmd,
+                expected_denied=expected_denied,
+                expected_page_sha256=expected_fp,
+            )
+            if not healthy:
+                if prev_target is not None and (opt_dir / prev_target).is_dir():
+                    _restore_rollback_snapshot(rollback_dir, current_link, opt_dir)
+                    _systemctl("daemon-reload", check=False)
+                    _systemctl("restart", "studio-app.service", check=False)
+                    prev_dir = opt_dir / prev_target
+                    prev_ok, prev_reason = _check_health(
+                        _root_path(root, "/run/studio-app/app.sock"),
+                        a.health_timeout,
+                        a.health_cmd,
+                        expected_denied=_pick_denied_html(prev_dir),
+                        expected_page_sha256=_expected_page_sha256(prev_dir),
+                    )
+                    if prev_ok:
+                        raise InstallError(
+                            f"new version {install_id} failed check ({h_reason}); "
+                            f"rolled back to {prev_target} (units, config, and helpers restored)"
+                        )
+                    _systemctl("stop", "studio-app.service", check=False)
+                    raise InstallError(
+                        f"new version {install_id} failed check ({h_reason}) and rollback to {prev_target} "
+                        f"also failed ({prev_reason}); studio-app.service stopped"
+                    )
+                _systemctl("stop", "studio-app.service", check=False)
+                raise InstallError(
+                    f"new version {install_id} failed check ({h_reason}) "
+                    "(no previous version); studio-app.service stopped"
+                )
+
+        copies_service_result: str | None = None
+        copies_files_skipped: dict[str, int] | None = None
+        if copies_timer_on:
+            _systemctl("enable", "--now", "studio-copies.timer")
+            try:
+                start_res = _systemctl("start", "studio-copies.service", check=False, timeout=a.copy_timeout)
+            except subprocess.TimeoutExpired:
+                still_running = False
+                try:
+                    show_t = _systemctl(
+                        "show",
+                        "studio-copies.service",
+                        "--property=ActiveState,SubState",
+                        check=False,
+                        timeout=15,
+                    )
+                    still_running = any(
+                        ln.strip() in ("ActiveState=activating", "ActiveState=active")
+                        for ln in show_t.stdout.splitlines()
+                    )
+                except subprocess.TimeoutExpired:
+                    still_running = True
+                if still_running:
+                    raise InstallError(
+                        f"studio-copies.service is still running after {int(a.copy_timeout)}s; "
+                        "first copy is not proved yet"
+                    ) from None
+                raise InstallError(
+                    f"studio-copies.service timed out after {int(a.copy_timeout)}s; "
+                    "first copy is not proved"
+                ) from None
+            try:
+                show_res = _systemctl(
+                    "show",
+                    "studio-copies.service",
+                    "--property=Result,ExecMainStatus,ExecMainCode,ActiveState,SubState,InvocationID",
+                    check=False,
+                    timeout=15,
+                )
+            except subprocess.TimeoutExpired:
+                raise InstallError("studio-copies.service status check timed out; first copy is not proved") from None
+            props: dict[str, str] = {}
+            for ln in show_res.stdout.splitlines():
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    props[k.strip()] = v.strip()
+            sd_result = props.get("Result", "")
+            sd_status = props.get("ExecMainStatus", "")
+            if start_res.returncode != 0:
+                reason = _one_line(start_res.stderr or start_res.stdout)
+                extra = f" (Result={sd_result}, ExecMainStatus={sd_status})" if (sd_result or sd_status) else ""
+                raise InstallError(f"studio-copies.service failed to start: {reason}{extra}")
+            if sd_result and sd_result != "success":
+                raise InstallError(f"studio-copies.service failed: Result={sd_result}, ExecMainStatus={sd_status}")
+            if sd_status and sd_status != "0":
+                raise InstallError(f"studio-copies.service failed: Result={sd_result}, ExecMainStatus={sd_status}")
+            copies_service_result = sd_result or "success"
+            copies_files_skipped = _extract_files_skipped(start_res.stdout)
+            inv_id = props.get("InvocationID", "").strip()
+            if copies_files_skipped is None and inv_id and re.fullmatch(r"[0-9a-fA-F-]{8,64}", inv_id) and shutil.which("journalctl"):
+                try:
+                    jc_res = subprocess.run(
+                        ["journalctl", "--no-pager", "-o", "cat", "-n", "10", f"_SYSTEMD_INVOCATION_ID={inv_id}"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    if jc_res.returncode == 0:
+                        copies_files_skipped = _extract_files_skipped(jc_res.stdout)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+        try:
+            pending_marker.unlink()
+        except OSError:
+            pass
+
+        if a.no_address_yet:
+            print(
+                "NOTE: --no-address-yet is active; the service refuses every request with a body "
+                "until re-run with --origin https://<host>.",
+                file=sys.stderr,
+            )
+
+        out_obj: dict[str, Any] = {
+            "ok": not a.skip_health,
+            "health_checked": health_checked,
+            "skipped_checks": sorted(set(skipped_checks)),
+            "version": version,
+            "install_id": install_id,
+            "page": page_short,
+            "page_sha256": page_sha256,
+            "restarted": need_restart,
+            "secret_created": secret_created,
+            "copies_timer_enabled": copies_timer_on,
+            "tailscale_started": False,
+            "no_address_yet": bool(a.no_address_yet),
+            "trial": bool(a.trial),
+            "applied_migrations": applied_migrations,
+        }
+        if copies_service_result is not None:
+            out_obj["copies_service_result"] = copies_service_result
+        if copies_files_skipped:
+            out_obj["files_skipped"] = copies_files_skipped
+        print(json.dumps(out_obj, sort_keys=True))
+        return 0
+    except InstallError as exc:
+        print(f"refused: {_one_line(str(exc))}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
