@@ -1191,12 +1191,15 @@ class TestCopies(unittest.TestCase):
         copies = self._copies_mod()
         remote_dir = self.tmp / "rclone-remote"
         remote_dir.mkdir()
-        rc_settings = dict(self.settings, copy_place=f":local:{remote_dir}")
+        rc_conf = self.tmp / "rclone.conf"
+        rc_conf.write_text("", encoding="utf-8")
+        os.chmod(rc_conf, 0o600)
+        rc_settings = dict(self.settings, copy_place=f":local:{remote_dir}", rclone_config=str(rc_conf))
         res = copies.make_copy(copies.validate_settings(rc_settings), runner=self.runner)
         self.assertTrue(res["ok"])
         chk = copies.check_copies(copies.validate_settings(rc_settings))
         self.assertTrue(chk["ok"])
-        self.assertEqual(chk["count"], 1)
+        self.assertEqual(chk["count"], 2)
 
     def test_19_multiple_recipients_both_can_open(self) -> None:
         copies = self._copies_mod()
@@ -2073,6 +2076,206 @@ sys.exit(0)
         self.assertFalse(own_tmp.exists())
         self.assertTrue(foreign.exists())
         self.assertTrue(foreign_tmp.exists())
+
+    def test_33_h49_run_due_db_first_odd_names_and_errors(self) -> None:
+        import errno
+
+        copies = self._copies_mod()
+        settings = copies.load_settings(self.settings_path)
+        inbox = self.data_dir / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "good.csv").write_text("ok", encoding="utf-8")
+        t0 = datetime(2027, 1, 11, 5, 0, tzinfo=timezone.utc)
+
+        # 1. Symlink: DB and files archives are made, returns ok with files_skipped counted once and no name
+        sym = inbox / "secret-child-sym"
+        sym.symlink_to("/etc/passwd")
+        res_sym = copies.run_due(settings, now=t0, runner=self.runner)
+        self.assertTrue(res_sym["ok"])
+        self.assertEqual(res_sym.get("files_skipped"), {"symlink": 1})
+        self.assertNotIn("secret-child-sym", json.dumps(res_sym))
+        self.assertTrue(any("-db." in a.name for a in self._list_archives()))
+        self.assertTrue(any("-files." in a.name for a in self._list_archives()))
+        # Second run 10 min later (files_due=False): still ok with symlink counted once
+        res_sym2 = copies.run_due(settings, now=t0 + timedelta(minutes=10), runner=self.runner)
+        self.assertTrue(res_sym2["ok"])
+        self.assertEqual(res_sym2.get("files_skipped"), {"symlink": 1})
+        sym.unlink()
+
+        # 2. Backslash: DB and files archives made, returns ok with unsafe_name counted once and no name
+        bad_bs = inbox / "secret-child\\bs.csv"
+        bad_bs.write_text("x", encoding="utf-8")
+        t1 = t0 + timedelta(days=2)
+        res_bs = copies.run_due(settings, now=t1, runner=self.runner)
+        self.assertTrue(res_bs["ok"])
+        self.assertEqual(res_bs.get("files_skipped"), {"unsafe_name": 1})
+        self.assertNotIn("secret-child", json.dumps(res_bs))
+        self.assertNotIn("bs.csv", json.dumps(res_bs))
+        self.assertGreaterEqual(sum(1 for a in self._list_archives() if "-db." in a.name), 2)
+        # Real failure (tidy raises) must NOT be hidden by skipped files
+        sym2 = inbox / "secret-sym-with-tidy-err"
+        sym2.symlink_to("/etc/passwd")
+        with mock.patch.object(copies, "tidy_copies", side_effect=copies.CopyError("tidy_boom")):
+            with self.assertRaisesRegex(copies.CopyError, "tidy_boom"):
+                copies.run_due(settings, now=t1 + timedelta(days=2), runner=self.runner)
+        sym2.unlink()
+        bad_bs.unlink()
+
+        # 3. Non-UTF-8 (CP949) name beside literal %XX spelling: both carried 1-to-1 and restored exact
+        cp949_raw = b"minsu_\xc7\xd1.csv"
+        lit_pct_raw = b"minsu_%C7%D1.csv"
+        cp949_path = os.path.join(os.fsencode(inbox), cp949_raw)
+        lit_pct_path = os.path.join(os.fsencode(inbox), lit_pct_raw)
+        with open(cp949_path, "wb") as f:
+            f.write(b"cp949-data")
+        with open(lit_pct_path, "wb") as f:
+            f.write(b"literal-pct-data")
+        t2 = t1 + timedelta(days=4)
+        res_cp = copies.run_due(settings, now=t2, runner=self.runner)
+        self.assertTrue(res_cp["ok"])
+        self.assertIn("archive", res_cp)
+        self.assertIn("files_archive", res_cp)
+        self._start_dst()
+        restore_into = self.tmp / "restore-cp949-pair"
+        restore_into.mkdir(exist_ok=True)
+        copies.restore_copy(
+            settings,
+            str(self.copy_place / res_cp["archive"]),
+            files_archive=str(self.copy_place / res_cp["files_archive"]),
+            into=restore_into,
+            container="dst-pg",
+            gnupghome=self.gpg_home,
+            runner=self.runner,
+        )
+        restored_inbox = os.fsencode(restore_into / "inbox")
+        restored_names = set(os.listdir(restored_inbox))
+        self.assertIn(cp949_raw, restored_names)
+        self.assertIn(lit_pct_raw, restored_names)
+        self.assertEqual(Path(os.fsdecode(os.path.join(restored_inbox, cp949_raw))).read_bytes(), b"cp949-data")
+        self.assertEqual(Path(os.fsdecode(os.path.join(restored_inbox, lit_pct_raw))).read_bytes(), b"literal-pct-data")
+        os.unlink(cp949_path)
+        os.unlink(lit_pct_path)
+
+        # 4. Vanishing file: DB archive made first, error reports errno without filename
+        vanish = inbox / "secret-vanish.csv"
+        vanish.write_text("bye", encoding="utf-8")
+        real_open = Path.open
+
+        def flaky_open(self_p: Path, *args: Any, **kwargs: Any) -> Any:
+            if self_p.name == "secret-vanish.csv":
+                raise FileNotFoundError(errno.ENOENT, "No such file", str(self_p))
+            return real_open(self_p, *args, **kwargs)
+
+        t3 = t2 + timedelta(days=2)
+        with mock.patch.object(Path, "open", flaky_open):
+            with self.assertRaises(copies.CopyError) as ctx_v:
+                copies.run_due(settings, now=t3, runner=self.runner)
+        self.assertNotIn("secret-vanish", str(ctx_v.exception))
+        self.assertIn(str(errno.ENOENT), str(ctx_v.exception))
+
+        # 5. Raw OSError in setup/lock/restore never escapes with path
+        with mock.patch.object(copies.tempfile, "mkdtemp", side_effect=OSError(errno.ENOSPC, "no space", "/var/lib/fake/child_kim")):
+            with self.assertRaises(copies.CopyError) as ctx_os:
+                copies.make_copy(settings, kind="db", runner=self.runner)
+        self.assertIn(str(errno.ENOSPC), str(ctx_os.exception))
+        self.assertNotIn("child_kim", str(ctx_os.exception))
+        with mock.patch.object(Path, "mkdir", side_effect=OSError(errno.EACCES, "denied", "/var/lib/fake/child_park")):
+            with self.assertRaises(copies.CopyError) as ctx_lk:
+                with copies._work_dir_lock(self.work_dir):
+                    pass
+        self.assertIn(str(errno.EACCES), str(ctx_lk.exception))
+        self.assertNotIn("child_park", str(ctx_lk.exception))
+
+    def test_34_h49_newest_only_no_db_lock_and_corrupt_state(self) -> None:
+        import fcntl
+
+        copies = self._copies_mod()
+        settings = copies.load_settings(self.settings_path)
+        t0 = datetime(2027, 1, 11, 5, 0, tzinfo=timezone.utc)
+
+        # Files-only copy -> check_copies MUST report ok=False
+        copies.make_copy(settings, kind="files", now=t0, runner=self.runner)
+        chk_files = copies.check_copies(settings, now=t0)
+        self.assertFalse(chk_files["ok"])
+        self.assertFalse(chk_files["newest_whole"])
+        self.assertIsNone(chk_files["newest"])
+
+        # Three DB copies -> check_copies(newest_only=True) checks only 1 archive
+        for i in range(3):
+            copies.make_copy(settings, kind="db", now=t0 + timedelta(minutes=10 * (i + 1)), runner=self.runner)
+        store = copies.LocalCopyStore(self.copy_place)
+        with (
+            mock.patch.object(store, "compute_sha256", wraps=store.compute_sha256) as m_sha,
+            mock.patch.object(store, "read_sha256_sidecar", wraps=store.read_sha256_sidecar) as m_sc,
+        ):
+            chk_one = copies.check_copies(settings, now=t0 + timedelta(minutes=40), store=store, newest_only=True)
+        self.assertTrue(chk_one["ok"])
+        self.assertEqual(m_sha.call_count, 1)
+        self.assertEqual(m_sc.call_count, 1)
+
+        # Lock on work_dir: second run ends quietly with a code; restore_copy refuses without deleting temp dirs
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        active_tmp = self.work_dir / ".tmp.active_backup_12345"
+        active_tmp.mkdir(exist_ok=True)
+        lock_fd = os.open(self.work_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(copies.CopyError) as ctx_busy:
+                copies.make_copy(settings, kind="db", runner=self.runner)
+            self.assertIn("busy", str(ctx_busy.exception).lower())
+            rc = copies.main(["due", "--settings", str(self.settings_path)])
+            self.assertNotEqual(rc, 0)
+            newest_db = sorted(a.name for a in self._list_archives() if "-db." in a.name)[-1]
+            with self.assertRaises(copies.CopyBusyError):
+                copies.restore_copy(
+                    settings,
+                    str(self.copy_place / newest_db),
+                    into=self.tmp / "restore-busy",
+                    container="dst-pg",
+                    gnupghome=self.gpg_home,
+                    runner=self.runner,
+                )
+            self.assertTrue(active_tmp.exists())
+        finally:
+            os.close(lock_fd)
+
+        # check_copies NEVER moves corrupt or unreadable state.json; says state_unreadable
+        state_p = self.copy_place / copies.STATE_FILENAME
+        state_p.write_text("{not-json", encoding="utf-8")
+        with self.assertRaisesRegex(copies.CopyError, "state_unreadable"):
+            copies.check_copies(settings, now=t0 + timedelta(minutes=40), store=store, newest_only=True)
+        self.assertTrue(state_p.exists())
+        self.assertEqual([p.name for p in self.copy_place.iterdir() if p.name.startswith("state.json.bad-")], [])
+
+        # Read failure (CopyError, not corrupt content) is NOT moved aside even with repair=True
+        with mock.patch.object(store, "read_text", side_effect=copies.CopyError("permission denied")):
+            with self.assertRaisesRegex(copies.CopyError, "state_unreadable"):
+                copies._read_state(store, repair=True)
+        self.assertTrue(state_p.exists())
+        self.assertEqual([p.name for p in self.copy_place.iterdir() if p.name.startswith("state.json.bad-")], [])
+
+        # Corrupt state.json is set aside only when repair=True; last_seq recovered from archives
+        stderr_buf = io.StringIO()
+        with mock.patch("sys.stderr", stderr_buf):
+            st = copies._read_state(store, repair=True)
+        self.assertEqual(st.get("last_seq"), 4)
+        self.assertIn("last_db_at", st)
+        aside = [p.name for p in self.copy_place.iterdir() if p.name.startswith("state.json.bad-")]
+        self.assertEqual(len(aside), 1)
+        self.assertIn("state", stderr_buf.getvalue().lower())
+
+        # Invalid UTF-8 bytes in state.json also set aside only when repair=True
+        state_p.write_bytes(b"\xff\xfe\x00bad")
+        with self.assertRaisesRegex(copies.CopyError, "state_unreadable"):
+            copies.check_copies(settings, now=t0 + timedelta(minutes=40), store=store, newest_only=True)
+        self.assertTrue(state_p.exists())
+        stderr_buf2 = io.StringIO()
+        with mock.patch("sys.stderr", stderr_buf2):
+            st2 = copies._read_state(store, repair=True)
+        self.assertEqual(st2.get("last_seq"), 4)
+        aside2 = [p.name for p in self.copy_place.iterdir() if p.name.startswith("state.json.bad-")]
+        self.assertEqual(len(aside2), 2)
+        self.assertIn("state", stderr_buf2.getvalue().lower())
 
 
 if __name__ == "__main__":

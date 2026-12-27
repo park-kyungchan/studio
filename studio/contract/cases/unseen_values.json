@@ -1,0 +1,1132 @@
+{
+  "contract": 2,
+  "subject": "unseen_values",
+  "cases": [
+    {
+      "id": "unseen_run_set_today_refused",
+      "means": "PC cancels mon-r10 at 12:30; phone lost line at 12:00, presses time_today 15:55 at 13:00 with was.cancelled false, arrives at 14:00: refused changed_since and mon-r10 stays cancelled.",
+      "design": {
+        "section": "H52",
+        "point": "run_set today unseen write before press refused"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_rt_pc",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "cancelled",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:50",
+              "ends": "16:10"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_rt_ph",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "time_today",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:55",
+              "ends": "16:15"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {"path": "$.runs[?run=mon-r10].cancelled", "eq": true},
+            {"path": "$.runs[?run=mon-r10].leaves", "eq": "15:50"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unseen_run_set_usual_refused",
+      "means": "PC moves mon-r10 usual run at 12:30; phone presses usual run at 13:00 without seeing it, arrives at 14:00: refused changed_since and PC value stays.",
+      "design": {
+        "section": "H52",
+        "point": "run_set usual unseen write before press refused"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ru_pc",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "usual",
+              "date": "2027-02-08",
+              "period": "term-2027-1",
+              "weekday": "mon",
+              "van": "v1",
+              "way": "home",
+              "leaves": "16:05",
+              "ends": "16:25"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ru_ph",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "usual",
+              "date": "2027-02-08",
+              "period": "term-2027-1",
+              "weekday": "mon",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:55",
+              "ends": "16:15"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {"path": "$.runs[?run=mon-r10].van", "eq": "v1"},
+            {"path": "$.runs[?run=mon-r10].leaves", "eq": "16:05"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unseen_person_set_before_press_refused",
+      "means": "PC bars p02 (may_call false) at 12:30; phone presses person_set with may_call true at 13:00 without seeing it, arrives at 14:00: refused changed_since and may_call stays false.",
+      "design": {
+        "section": "H52",
+        "point": "person_set unseen write before press refused"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ps_pc",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0099",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": false
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ps_ph",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0022",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/keep",
+          "expect": [
+            {"path": "$.children[?child=c02].guardians[?person=p02].phone", "eq": "010-0000-0099"},
+            {"path": "$.children[?child=c02].guardians[?person=p02].may_call", "eq": false}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unseen_day_closed_before_press_refused",
+      "means": "PC closes 2027-05-05 at 12:30; phone presses open at 13:00 without seeing it, arrives at 14:00: refused changed_since and 2027-05-05 stays closed.",
+      "design": {
+        "section": "H52",
+        "point": "day_closed unseen write before press refused"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_dc_pc",
+            "action": "day_closed",
+            "input": {"date": "2027-05-05", "state": "closed"},
+            "saw": {"gen": 1, "day": 0},
+            "was": "undecided",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_dc_ph",
+            "action": "day_closed",
+            "input": {"date": "2027-05-05", "state": "open"},
+            "saw": {"gen": 1, "day": 0},
+            "was": "undecided",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-05-05",
+          "expect": [{"path": "$.closed.state", "eq": "closed"}]
+        }
+      ]
+    },
+    {
+      "id": "unseen_short_name_set_refused",
+      "means": "PC updates sn01 child to c02 at 12:30; phone presses sn01 at 13:00 without seeing it, arrives at 14:00: refused changed_since.",
+      "design": {
+        "section": "H52",
+        "point": "short_name_set unseen write before press refused"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_sn_pc",
+            "action": "short_name_set",
+            "input": {"short_name": "sn01", "word": "누리1", "child": "c02"},
+            "saw": {"gen": 1, "day": 0},
+            "was": "c01",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_sn_ph",
+            "action": "short_name_set",
+            "input": {"short_name": "sn01", "word": "누리2", "child": "c01"},
+            "saw": {"gen": 1, "day": 0},
+            "was": "c01",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unseen_short_name_word_only_refused",
+      "means": "PC changes only the word of sn01 (child stays c01) at 12:30; phone did not see day 1 and presses a new word at 13:00 with was=c01: refused changed_since.",
+      "design": {
+        "section": "H52",
+        "point": "short_name_set word-only unseen change refused by saw version"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_snw_pc",
+            "action": "short_name_set",
+            "input": {"short_name": "sn01", "word": "누리X", "child": "c01"},
+            "saw": {"gen": 1, "day": 0},
+            "was": "c01",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_snw_ph",
+            "action": "short_name_set",
+            "input": {"short_name": "sn01", "word": "누리2", "child": "c01"},
+            "saw": {"gen": 1, "day": 0},
+            "was": "c01",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "seen_short_name_word_only_done",
+      "means": "PC changes only the word of sn01 at 12:30 (day 1); phone saw day 1 and presses a new word at 13:00 with was=c01: done.",
+      "design": {
+        "section": "H52",
+        "point": "short_name_set word-only seen change applies"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_snws_pc",
+            "action": "short_name_set",
+            "input": {"short_name": "sn01", "word": "누리X", "child": "c01"},
+            "saw": {"gen": 1, "day": 0},
+            "was": "c01",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}, {"path": "$.day", "eq": 1}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_snws_ph",
+            "action": "short_name_set",
+            "input": {"short_name": "sn01", "word": "누리2", "child": "c01"},
+            "saw": {"gen": 1, "day": 1},
+            "was": "c01",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        }
+      ]
+    },
+    {
+      "id": "unseen_enrolment_set_refused",
+      "means": "PC changes en01 to 3x/week at 12:30; phone presses 2x/week at 13:00 without seeing it, arrives at 14:00: refused changed_since and 3x/week stays.",
+      "design": {
+        "section": "H52",
+        "point": "enrolment_set unseen write before press refused"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_es_pc",
+            "action": "enrolment_set",
+            "input": {
+              "enrolment": "en01",
+              "child": "c01",
+              "subject": "music",
+              "times_per_week": 3,
+              "weekdays": ["mon", "wed", "fri"],
+              "from": "2027-02-15",
+              "preview": false
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"times_per_week": 5, "weekdays": ["mon", "tue", "wed", "thu", "fri"]},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_es_ph",
+            "action": "enrolment_set",
+            "input": {
+              "enrolment": "en01",
+              "child": "c01",
+              "subject": "music",
+              "times_per_week": 2,
+              "weekdays": ["tue", "thu"],
+              "from": "2027-02-15",
+              "preview": false
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"times_per_week": 5, "weekdays": ["mon", "tue", "wed", "thu", "fri"]},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/enrolments",
+          "expect": [
+            {"path": "$.enrolments[?enrolment=en01].terms[?from=2027-02-15].times_per_week", "eq": 3}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unseen_enrolment_end_refused",
+      "means": "PC ends en01 on 2027-02-19 at 12:30; phone presses end 2027-02-26 at 13:00 with was=null without seeing it, arrives at 14:00: refused changed_since and 2027-02-19 stays.",
+      "design": {
+        "section": "H52",
+        "point": "enrolment_end unseen write before press refused"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ee_pc",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-19", "reason": "moved"},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ee_ph",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-26", "reason": "other"},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/enrolments",
+          "expect": [
+            {"path": "$.enrolments[?enrolment=en01].left", "eq": "2027-02-19"},
+            {"path": "$.enrolments[?enrolment=en01].leave_reason", "eq": "moved"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "undo_run_set_today_refuses_stale_phone",
+      "means": "PC cancels mon-r10 today; phone sees cancelled, loses line, presses 15:55 with was.cancelled true; PC undoes cancellation; phone press arrives: refused changed_since and run stays at usual 15:50.",
+      "design": {
+        "section": "H52",
+        "point": "undo of today run_set counts as a write"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:00:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ut_cancel",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "cancelled",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:50",
+              "ends": "16:10"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T13:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ut_undo",
+            "action": "undo",
+            "input": {"press": "h52_ut_cancel"},
+            "saw": {"gen": 1, "day": 1},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T13:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ut_ph",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "time_today",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:55",
+              "ends": "16:15"
+            },
+            "saw": {"gen": 1, "day": 1},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": true},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {"path": "$.runs[?run=mon-r10].cancelled", "eq": false},
+            {"path": "$.runs[?run=mon-r10].leaves", "eq": "15:50"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "undo_run_set_usual_refuses_stale_phone",
+      "means": "PC moves mon-r10 usual run to 16:05; phone sees it, loses line, presses 15:55 with was=16:05; PC undoes the usual change; phone press arrives: refused changed_since and run stays at 15:50.",
+      "design": {
+        "section": "H52",
+        "point": "undo of usual run_set counts as a write"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:00:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_uu_move",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "usual",
+              "date": "2027-02-08",
+              "period": "term-2027-1",
+              "weekday": "mon",
+              "van": "v1",
+              "way": "home",
+              "leaves": "16:05",
+              "ends": "16:25"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T13:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_uu_undo",
+            "action": "undo",
+            "input": {"press": "h52_uu_move"},
+            "saw": {"gen": 1, "day": 1},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T13:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_uu_ph",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "usual",
+              "date": "2027-02-08",
+              "period": "term-2027-1",
+              "weekday": "mon",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:55",
+              "ends": "16:15"
+            },
+            "saw": {"gen": 1, "day": 1},
+            "was": {"van": "v1", "way": "home", "leaves": "16:05", "ends": "16:25", "cancelled": false},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "changed_since"}
+          ]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {"path": "$.runs[?run=mon-r10].van", "eq": "v2"},
+            {"path": "$.runs[?run=mon-r10].leaves", "eq": "15:50"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "offline_two_run_set_same_phone_both_done",
+      "means": "Two queued offline run_set presses from the same phone in the same queue both apply and the second time wins.",
+      "design": {
+        "section": "H52",
+        "point": "same_queue_writer allows second offline press of same phone"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T14:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_q_r1",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "time_today",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "15:55",
+              "ends": "16:15"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:01+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_q_r2",
+            "action": "run_set",
+            "input": {
+              "run": "mon-r10",
+              "kind": "time_today",
+              "date": "2027-02-08",
+              "van": "v2",
+              "way": "home",
+              "leaves": "16:00",
+              "ends": "16:20"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": false},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {"path": "$.runs[?run=mon-r10].leaves", "eq": "16:00"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "offline_two_person_set_both_done",
+      "means": "Two queued offline person_set presses from the same phone in the same queue both apply and the second phone number wins.",
+      "design": {
+        "section": "H52",
+        "point": "same_queue_writer allows second offline person_set"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T14:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_q_p1",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0022",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:01+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_q_p2",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0033",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/keep",
+          "expect": [
+            {"path": "$.children[?child=c02].guardians[?person=p02].phone", "eq": "010-0000-0033"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "late_person_set_changes_phone_done",
+      "means": "Offline person_set that genuinely changes p02 phone from 010-0000-0001 to 010-0000-0044 with no conflicting write succeeds and persists.",
+      "design": {
+        "section": "H52",
+        "point": "late person_set changing phone number done"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T14:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_ps_chg",
+            "action": "person_set",
+            "input": {
+              "person": "p02",
+              "label": "다솔·가온 어머니",
+              "phone": "010-0000-0044",
+              "child": "c02",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"label": "다솔·가온 어머니", "phone": "010-0000-0001", "relation": "mother", "is_contact": true, "may_call": true},
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/keep",
+          "expect": [
+            {"path": "$.children[?child=c02].guardians[?person=p02].phone", "eq": "010-0000-0044"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "enrolment_end_after_other_set_done",
+      "means": "PC changes en01 terms starting 2027-02-15; phone offline presses enrolment_end on 2027-02-26 with was=null: different fields and no term dropped, so enrolment_end is done and the 3x/week term remains up to 2027-02-26.",
+      "design": {
+        "section": "H52",
+        "point": "enrolment_end does not conflict with enrolment_set on non-dropped term"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:30:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:30:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_es_ee_pc",
+            "action": "enrolment_set",
+            "input": {
+              "enrolment": "en01",
+              "child": "c01",
+              "subject": "music",
+              "times_per_week": 3,
+              "weekdays": ["mon", "wed", "fri"],
+              "from": "2027-02-15",
+              "preview": false
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"times_per_week": 5, "weekdays": ["mon", "tue", "wed", "thu", "fri"]},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:30:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h52_es_ee_ph",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-26", "reason": "moved"},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T13:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T14:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/enrolments",
+          "expect": [
+            {"path": "$.enrolments[?enrolment=en01].left", "eq": "2027-02-26"},
+            {"path": "$.enrolments[?enrolment=en01].leave_reason", "eq": "moved"},
+            {"path": "$.enrolments[?enrolment=en01].terms[?from=2027-02-15].times_per_week", "eq": 3},
+            {"path": "$.enrolments[?enrolment=en01].terms[?from=2027-02-15].to", "eq": "2027-02-26"}
+          ]
+        }
+      ]
+    }
+  ]
+}

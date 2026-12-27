@@ -791,6 +791,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     results = play_all(adapter, cases_dir=Path(args.cases))
+    if not results:
+        print("ERROR no cases played", file=sys.stderr)
+        return 1
     ok = True
     for res in results:
         print(format_result(res))

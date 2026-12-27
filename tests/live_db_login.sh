@@ -286,6 +286,7 @@ BAD_SRC="$TMP/bad_pg"
 mkdir -p "$BAD_SRC"
 printf 'local all studio bogus_auth_method\n' > "$BAD_SRC/pg_hba.conf"
 cp "$REPO_ROOT/deploy/pg/pg_ident.conf" "$BAD_SRC/pg_ident.conf"
+cp "$REPO_ROOT/deploy/pg/check_rules.py" "$BAD_SRC/check_rules.py"
 cp -p "$ROOT_OLD/pg/pg_hba.conf" "$TMP/orig_trust_hba"
 cp -p "$ROOT_OLD/pg/pg_ident.conf" "$TMP/orig_trust_ident"
 INST_BAD="$TMP/install_bad"
@@ -296,6 +297,9 @@ bad_rc=$?
 set -e
 [ "$bad_rc" -ne 0 ] || { echo "FAIL [rollback-invalid]: installer succeeded" >&2; exit 1; }
 echo "$bad_err" | grep -Fq "$MSG_RULES_REVERTED" || { echo "FAIL [rollback-invalid]: missing Korean line: $bad_err" >&2; exit 1; }
+rule_chk_2a="$(python3 "$BAD_SRC/check_rules.py" '[{"type":"local","database":["all"],"user_name":["studio"],"address":null,"netmask":null,"auth_method":"peer","options":["map=studio_root"],"error":"bad"}]' '[{"map_name":"studio_root","sys_name":"root","pg_username":"studio","error":null}]' "$BAD_SRC" 2>&1 || true)"
+echo "$rule_chk_2a" | grep -Fq "pg_hba_file_rules" || { echo "FAIL [rollback-invalid]: check_rules.py did not name bad rule: $rule_chk_2a" >&2; exit 1; }
+echo "Case 2a refused by rule check: $rule_chk_2a"
 cmp -s "$TMP/orig_trust_hba" "$ROOT_OLD/pg/pg_hba.conf" || { echo "FAIL [rollback-invalid]: pg_hba.conf not restored" >&2; exit 1; }
 cmp -s "$TMP/orig_trust_ident" "$ROOT_OLD/pg/pg_ident.conf" || { echo "FAIL [rollback-invalid]: pg_ident.conf not restored" >&2; exit 1; }
 docker exec --user nobody "$C_OLD" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null \
@@ -308,6 +312,7 @@ mkdir -p "$EXTRA_SRC"
 cat "$REPO_ROOT/deploy/pg/pg_hba.conf" > "$EXTRA_SRC/pg_hba.conf"
 printf 'local all all trust\n' >> "$EXTRA_SRC/pg_hba.conf"
 cp "$REPO_ROOT/deploy/pg/pg_ident.conf" "$EXTRA_SRC/pg_ident.conf"
+cp "$REPO_ROOT/deploy/pg/check_rules.py" "$EXTRA_SRC/check_rules.py"
 INST_EXTRA="$TMP/install_extra"
 make_install_copy "$INST_EXTRA" "$C_OLD" "$ROOT_OLD" "$OPT_OLD" "$BIN_OLD" "$EXTRA_SRC"
 set +e
@@ -316,6 +321,9 @@ extra_rc=$?
 set -e
 [ "$extra_rc" -ne 0 ] || { echo "FAIL [rollback-extra]: installer succeeded" >&2; exit 1; }
 echo "$extra_err" | grep -Fq "$MSG_RULES_REVERTED" || { echo "FAIL [rollback-extra]: missing Korean line: $extra_err" >&2; exit 1; }
+rule_chk_2b="$(python3 "$EXTRA_SRC/check_rules.py" '[{"type":"local","database":["all"],"user_name":["studio"],"address":null,"netmask":null,"auth_method":"peer","options":["map=studio_root"],"error":null},{"type":"local","database":["studio"],"user_name":["studio_app"],"address":null,"netmask":null,"auth_method":"scram-sha-256","options":null,"error":null},{"type":"local","database":["all"],"user_name":["all"],"address":null,"netmask":null,"auth_method":"trust","options":null,"error":null}]' '[{"map_name":"studio_root","sys_name":"root","pg_username":"studio","error":null}]' "$EXTRA_SRC" 2>&1 || true)"
+echo "$rule_chk_2b" | grep -Fq "pg_hba_file_rules" || { echo "FAIL [rollback-extra]: check_rules.py did not name extra rule: $rule_chk_2b" >&2; exit 1; }
+echo "Case 2b refused by rule check: $rule_chk_2b"
 cmp -s "$TMP/orig_trust_hba" "$ROOT_OLD/pg/pg_hba.conf" || { echo "FAIL [rollback-extra]: pg_hba.conf not restored" >&2; exit 1; }
 cmp -s "$TMP/orig_trust_ident" "$ROOT_OLD/pg/pg_ident.conf" || { echo "FAIL [rollback-extra]: pg_ident.conf not restored" >&2; exit 1; }
 docker exec --user nobody "$C_OLD" psql -X -q -w -h /var/run/postgresql -U studio -d studio -c "SELECT 1" >/dev/null \

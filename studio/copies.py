@@ -88,6 +88,94 @@ class CopyError(RuntimeError):
     """Expected operational or validation failure with a single safe message line."""
 
 
+class CopyBusyError(CopyError):
+    """Raised when another copy process already holds the work_dir lock."""
+
+
+class _BadEncodingError(CopyError):
+    """File exists and was read, but its bytes are not valid UTF-8."""
+
+
+_LOCK_LOCAL = threading.local()
+
+
+@contextmanager
+def _work_dir_lock(work_dir: Path):
+    try:
+        work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key = str(work_dir.resolve())
+    except OSError as exc:
+        raise CopyError(f"lock_error errno={exc.errno}") from None
+    held: dict[str, int] = getattr(_LOCK_LOCAL, "held", None) or {}
+    _LOCK_LOCAL.held = held
+    if held.get(key, 0) > 0:
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(work_dir, flags)
+    except OSError as exc:
+        raise CopyError(f"lock_error errno={exc.errno}") from None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                raise CopyBusyError("copies_busy") from None
+            raise CopyError(f"lock_error errno={exc.errno}") from None
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held[key] = 0
+    finally:
+        with suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _encode_member_rel(rel: str) -> str:
+    raw = os.fsencode(rel)
+    return "".join(
+        "%25" if b == 0x25 else (chr(b) if (0x20 <= b < 0x7F and b != 0x5C) else f"%{b:02X}")
+        for b in raw
+    )
+
+
+def _decode_member_path(norm: str, *, index: int = 0) -> str:
+    parts = norm.split("/")
+    if parts[0] not in ("files", "inbox"):
+        return norm
+    out_parts = [parts[0]]
+    for part in parts[1:]:
+        raw = bytearray()
+        i, n = 0, len(part)
+        while i < n:
+            ch = part[i]
+            if ch == "%":
+                hx = part[i + 1 : i + 3]
+                if len(hx) != 2 or not all(c in "0123456789ABCDEF" for c in hx):
+                    raise CopyError(f"invalid escaped archive member name (entry {index})")
+                raw.append(int(hx, 16))
+                i += 3
+            else:
+                b = ord(ch)
+                if b >= 0x80:
+                    raise CopyError(f"invalid escaped archive member name (entry {index})")
+                raw.append(b)
+                i += 1
+        raw_b = bytes(raw)
+        if not raw_b or b"\x00" in raw_b or b"/" in raw_b or b"\\" in raw_b or raw_b in (b".", b".."):
+            raise CopyError(f"unsafe decoded archive member name (entry {index})")
+        out_parts.append(os.fsdecode(raw_b))
+    return "/".join(out_parts)
+
+
 def _one_line(msg: str) -> str:
     s = msg.replace("\r", " ").replace("\n", " ").strip()
     return s or "copy error"
@@ -160,7 +248,7 @@ def _check_free_space(path: Path, min_free_bytes: int = MIN_FREE_BYTES) -> None:
     try:
         free = shutil.disk_usage(target).free
     except OSError as exc:
-        raise CopyError(f"cannot check free disk space: {_one_line(str(exc))}") from None
+        raise CopyError(f"cannot check free disk space: os_error errno={exc.errno}") from None
     if free < min_free_bytes:
         raise CopyError(
             f"no room: {free // (1024 * 1024)} MiB free, "
@@ -618,8 +706,10 @@ class LocalCopyStore:
             return p.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        except (OSError, UnicodeDecodeError) as exc:
-            raise CopyError(f"cannot read from copy place: {_one_line(str(exc))}") from None
+        except UnicodeDecodeError:
+            raise _BadEncodingError("cannot read from copy place: bad_encoding") from None
+        except OSError as exc:
+            raise CopyError(f"cannot read from copy place: os_error errno={exc.errno}") from None
 
     def write_text_atomic(self, name: str, text: str) -> None:
         self._require_root()
@@ -1135,14 +1225,23 @@ def _validate_member_name(name: str, *, index: int = 0) -> str:
     return norm
 
 
-def _walk_data_subdir(root: Path, *, validate_prefix: str | None = None) -> list[tuple[str, Path, int]]:
+def _walk_data_subdir(
+    root: Path,
+    *,
+    validate_prefix: str | None = None,
+    skip_bad: dict[str, int] | None = None,
+) -> list[tuple[str, Path, int]]:
     """Return sorted (relative_posix, abs_path, size) for regular files under root.
 
     Refuses symlinks and unsafe member names by number, never printing filenames.
+    When skip_bad is provided, skips and counts uncarryable entries instead of raising.
     """
     if not root.exists():
         return []
     if root.is_symlink():
+        if skip_bad is not None:
+            skip_bad["symlink"] = skip_bad.get("symlink", 0) + 1
+            return []
         raise CopyError("data directory entry must not be a symlink (entry 0)")
     out: list[tuple[str, Path, int]] = []
     root_res = root.resolve()
@@ -1151,25 +1250,53 @@ def _walk_data_subdir(root: Path, *, validate_prefix: str | None = None) -> list
         dirnames.sort()
         filenames.sort()
         dp = Path(dirpath)
+        keep_dirs: list[str] = []
         for dname in dirnames:
             idx += 1
             dpath = dp / dname
             if dpath.is_symlink():
+                if skip_bad is not None:
+                    skip_bad["symlink"] = skip_bad.get("symlink", 0) + 1
+                    continue
                 raise CopyError(f"symlink not permitted inside data directory (entry {idx})")
             if validate_prefix:
                 rel_d = dpath.relative_to(root_res).as_posix()
-                _validate_member_name(f"{validate_prefix}/{rel_d}", index=idx)
+                try:
+                    _validate_member_name(f"{validate_prefix}/{rel_d}", index=idx)
+                except CopyError:
+                    if skip_bad is not None:
+                        skip_bad["unsafe_name"] = skip_bad.get("unsafe_name", 0) + 1
+                        continue
+                    raise
+            keep_dirs.append(dname)
+        dirnames[:] = keep_dirs
         for fname in filenames:
             idx += 1
             fpath = dp / fname
             if fpath.is_symlink():
+                if skip_bad is not None:
+                    skip_bad["symlink"] = skip_bad.get("symlink", 0) + 1
+                    continue
                 raise CopyError(f"symlink not permitted inside data directory (entry {idx})")
-            st = fpath.stat()
+            try:
+                st = fpath.stat()
+            except OSError as exc:
+                if skip_bad is not None:
+                    key = f"errno_{exc.errno}"
+                    skip_bad[key] = skip_bad.get(key, 0) + 1
+                    continue
+                raise CopyError(f"files_error os_error errno={exc.errno}") from None
             if not fpath.is_file():
                 continue
             rel = fpath.relative_to(root_res).as_posix()
             if validate_prefix:
-                _validate_member_name(f"{validate_prefix}/{rel}", index=idx)
+                try:
+                    _validate_member_name(f"{validate_prefix}/{rel}", index=idx)
+                except CopyError:
+                    if skip_bad is not None:
+                        skip_bad["unsafe_name"] = skip_bad.get("unsafe_name", 0) + 1
+                        continue
+                    raise
             out.append((rel, fpath, int(st.st_size)))
     return out
 
@@ -1232,7 +1359,7 @@ SELECT COALESCE((
     return h.hexdigest()
 
 
-def _compute_files_fingerprint(settings: dict[str, Any]) -> str:
+def _compute_files_fingerprint(settings: dict[str, Any], *, skip_bad: dict[str, int] | None = None) -> str:
     """Compute a deterministic files/ + inbox/ change fingerprint without reading contents."""
     h = hashlib.sha256()
     data_dir = Path(settings["data_dir"])
@@ -1240,9 +1367,16 @@ def _compute_files_fingerprint(settings: dict[str, Any]) -> str:
         sub_root = data_dir / sub
         if not sub_root.exists():
             continue
-        for rel, fpath, size in _walk_data_subdir(sub_root, validate_prefix=sub):
-            st = fpath.stat()
-            h.update(f"|{sub}/{rel}:{size}:{st.st_mtime_ns}".encode("utf-8"))
+        for rel, fpath, size in _walk_data_subdir(sub_root, validate_prefix=sub, skip_bad=skip_bad):
+            try:
+                st = fpath.stat()
+            except OSError as exc:
+                if skip_bad is not None:
+                    key = f"errno_{exc.errno}"
+                    skip_bad[key] = skip_bad.get(key, 0) + 1
+                    continue
+                raise CopyError(f"files_error os_error errno={exc.errno}") from None
+            h.update(f"|{sub}/{rel}:{size}:{st.st_mtime_ns}".encode("utf-8", "surrogateescape"))
     return h.hexdigest()
 
 
@@ -1398,9 +1532,17 @@ def _stream_chunked_tar(
     return entries, meta
 
 
-def _stream_file_to_tar(tf: tarfile.TarFile, arc_name: str, path: Path, expected_size: int) -> dict[str, Any]:
+def _stream_file_to_tar(
+    tf: tarfile.TarFile,
+    arc_name: str,
+    path: Path,
+    expected_size: int,
+    *,
+    skip_bad: dict[str, int] | None = None,
+) -> dict[str, Any] | None:
     h = hashlib.sha256()
     written = 0
+    safe_name = _encode_member_rel(arc_name)
 
     class _HashingReader:
         def read(self, n: int = -1) -> bytes:
@@ -1411,28 +1553,95 @@ def _stream_file_to_tar(tf: tarfile.TarFile, arc_name: str, path: Path, expected
                 written += len(data)
             return data
 
-    ti = tarfile.TarInfo(arc_name)
+    try:
+        fp = path.open("rb")
+    except OSError as exc:
+        if skip_bad is not None:
+            key = f"errno_{exc.errno}"
+            skip_bad[key] = skip_bad.get(key, 0) + 1
+            return None
+        raise CopyError(f"files_error os_error errno={exc.errno}") from None
+    ti = tarfile.TarInfo(safe_name)
     ti.size = expected_size
     ti.mode = 0o600
-    with path.open("rb") as fp:
+    with fp:
         tf.addfile(ti, _HashingReader())
     if written != expected_size:
         raise CopyError("file changed size while copying")
-    return {"name": arc_name, "size": expected_size, "sha256": h.hexdigest()}
+    return {"name": safe_name, "size": expected_size, "sha256": h.hexdigest()}
 
 
-def _read_state(store: CopyStore) -> dict[str, Any]:
+def _set_aside_state(store: CopyStore, raw: str | None = None) -> str | None:
+    backup = f"{STATE_FILENAME}.bad-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+    try:
+        if isinstance(store, LocalCopyStore):
+            os.replace(store.root / STATE_FILENAME, store.root / backup)
+            return backup
+        if isinstance(store, RcloneCopyStore):
+            res = store._run(["moveto", store._join(STATE_FILENAME), store._join(backup)])
+            return backup if res.returncode == 0 else None
+        if raw is not None:
+            store.write_text_atomic(backup, raw)
+            return backup
+    except (CopyError, OSError):
+        return None
+    return None
+
+
+def _state_from_archives(store: CopyStore) -> dict[str, Any]:
+    last_seq = 0
+    last_db_at: datetime | None = None
+    last_files_at: datetime | None = None
+    with suppress(CopyError):
+        for name in store.list_files():
+            info = _parse_archive_info(name)
+            if info is None:
+                continue
+            dt, seq, kind = info
+            last_seq = max(last_seq, seq)
+            if kind in ("db", "both") and (last_db_at is None or dt > last_db_at):
+                last_db_at = dt
+            if kind == "files" and (last_files_at is None or dt > last_files_at):
+                last_files_at = dt
+    recovered: dict[str, Any] = {}
+    if last_seq:
+        recovered["last_seq"] = last_seq
+    if last_db_at is not None:
+        iso = _format_utc(last_db_at)
+        recovered["last_at"] = iso
+        recovered["last_db_at"] = iso
+    if last_files_at is not None:
+        recovered["last_files_at"] = _format_utc(last_files_at)
+    return recovered
+
+
+def _read_state(store: CopyStore, *, repair: bool = False) -> dict[str, Any]:
+    def _repair(raw: str | None = None) -> dict[str, Any]:
+        if repair:
+            backup = _set_aside_state(store, raw=raw)
+            if backup is not None:
+                print(f"state_unreadable: moved aside to {backup}", file=sys.stderr)
+                recovered = _state_from_archives(store)
+                with suppress(CopyError):
+                    _write_state(store, recovered)
+                return recovered
+        raise CopyError("state_unreadable") from None
+
     try:
         raw = store.read_text(STATE_FILENAME)
+    except _BadEncodingError:
+        return _repair()
     except CopyError:
-        return {}
+        raise CopyError("state_unreadable") from None
     if not raw:
         return {}
     try:
         obj = json.loads(raw)
-        return obj if isinstance(obj, dict) else {}
     except json.JSONDecodeError:
-        return {}
+        return _repair(raw)
+    if not isinstance(obj, dict):
+        return _repair(raw)
+    return obj
 
 
 def _write_state(store: CopyStore, state: dict[str, Any]) -> None:
@@ -1449,7 +1658,7 @@ def _update_state(
     proved: tuple[str, str, str] | None = None,
     archive_meta: tuple[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    st = _read_state(store)
+    st = _read_state(store, repair=True)
     st.update(updates)
     if proved is not None:
         name, at_iso, sha = proved
@@ -1466,7 +1675,7 @@ def _update_state(
 
 
 def _next_seq(store: CopyStore) -> int:
-    state = _read_state(store)
+    state = _read_state(store, repair=True)
     seq = int(state.get("last_seq", 0))
     with suppress(CopyError):
         for name in store.list_files():
@@ -1532,22 +1741,28 @@ def _make_single_archive(
     r: ContainerRunner,
     s: CopyStore,
     lock_wait: float = 30.0,
+    skip_bad: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Create, encrypt, upload, and verify one archive ('db' or 'files')."""
     if kind not in ("db", "files"):
         raise CopyError(f"unknown archive kind: {kind}")
 
     work_dir = Path(settings["work_dir"])
-    work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _check_free_space(work_dir)
-    _cleanup_work_tmp(work_dir)
-    s.clean_temp()
+    try:
+        work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _check_free_space(work_dir)
+        _cleanup_work_tmp(work_dir)
+        s.clean_temp()
 
-    # Check copy place is reachable before doing heavy work
-    s.list_files()
+        # Check copy place is reachable before doing heavy work
+        s.list_files()
 
-    # Validate recipient public keys before acquiring lock or dumping
-    gpg_tmp = _make_ephemeral_gnupghome(work_dir)
+        # Validate recipient public keys before acquiring lock or dumping
+        gpg_tmp = _make_ephemeral_gnupghome(work_dir)
+    except CopyError:
+        raise
+    except OSError as exc:
+        raise CopyError(f"copy failed: os_error errno={exc.errno}") from None
     tmp_cipher = work_dir / f".tmp.{os.getpid()}.{secrets.token_hex(8)}.gpg"
     lock_sess: _SnapshotLockSession | None = None
     dump_proc: subprocess.Popen[bytes] | None = None
@@ -1593,9 +1808,9 @@ def _make_single_archive(
             # Take files fingerprint and validate every member name BEFORE archiving.
             # Refuses bad names (e.g. backslash, traversal, symlink) by number only.
             data_dir = Path(settings["data_dir"])
-            files_list = _walk_data_subdir(data_dir / "files", validate_prefix="files")
-            inbox_list = _walk_data_subdir(data_dir / "inbox", validate_prefix="inbox")
-            fp_before = _compute_files_fingerprint(settings)
+            files_list = _walk_data_subdir(data_dir / "files", validate_prefix="files", skip_bad=skip_bad)
+            inbox_list = _walk_data_subdir(data_dir / "inbox", validate_prefix="inbox", skip_bad=skip_bad)
+            fp_before = _compute_files_fingerprint(settings, skip_bad={} if skip_bad is not None else None)
             counts = {
                 "files": len(files_list),
                 "file_bytes": sum(sz for _, _, sz in files_list),
@@ -1673,9 +1888,13 @@ def _make_single_archive(
                 parts_meta["roles.sql"] = r_meta
             else:
                 for rel, fpath, fsize in files_list:
-                    entries.append(_stream_file_to_tar(tf, f"files/{rel}", fpath, fsize))
+                    ent = _stream_file_to_tar(tf, f"files/{rel}", fpath, fsize)
+                    if ent is not None:
+                        entries.append(ent)
                 for rel, fpath, fsize in inbox_list:
-                    entries.append(_stream_file_to_tar(tf, f"inbox/{rel}", fpath, fsize))
+                    ent = _stream_file_to_tar(tf, f"inbox/{rel}", fpath, fsize)
+                    if ent is not None:
+                        entries.append(ent)
 
             manifest: dict[str, Any] = {
                 "version": 2,
@@ -1780,6 +1999,10 @@ def _make_single_archive(
         raise
     except (KeyboardInterrupt, SystemExit):
         raise
+    except OSError as exc:
+        raise CopyError(f"copy failed: os_error errno={exc.errno}") from None
+    except UnicodeError:
+        raise CopyError("copy failed: bad_encoding") from None
     except Exception as exc:
         raise CopyError(f"copy failed: {_one_line(str(exc))}") from None
     finally:
@@ -1813,13 +2036,19 @@ def make_copy(
     now_u = _now_utc(now)
     r = runner or DockerContainer()
     s = store or make_store(settings)
-    if kind in ("db", "files"):
-        return _make_single_archive(settings, kind=kind, now_u=now_u, r=r, s=s, lock_wait=lock_wait)
-    if kind != "both":
-        raise CopyError(f"unknown archive kind: {kind}")
+    try:
+        with _work_dir_lock(Path(settings["work_dir"])):
+            if kind in ("db", "files"):
+                return _make_single_archive(settings, kind=kind, now_u=now_u, r=r, s=s, lock_wait=lock_wait)
+            if kind != "both":
+                raise CopyError(f"unknown archive kind: {kind}")
 
-    db_res = _make_single_archive(settings, kind="db", now_u=now_u, r=r, s=s, lock_wait=lock_wait)
-    files_res = _make_single_archive(settings, kind="files", now_u=now_u, r=r, s=s, lock_wait=lock_wait)
+            db_res = _make_single_archive(settings, kind="db", now_u=now_u, r=r, s=s, lock_wait=lock_wait)
+            files_res = _make_single_archive(settings, kind="files", now_u=now_u, r=r, s=s, lock_wait=lock_wait)
+    except CopyError:
+        raise
+    except OSError as exc:
+        raise CopyError(f"copy failed: os_error errno={exc.errno}") from None
     combined_counts = dict(db_res["counts"])
     combined_counts.update(files_res["counts"])
     return {
@@ -1843,6 +2072,21 @@ def run_due(
     runner: ContainerRunner | None = None,
     store: CopyStore | None = None,
 ) -> dict[str, Any]:
+    try:
+        return _run_due_inner(settings, now=now, runner=runner, store=store)
+    except CopyError:
+        raise
+    except OSError as exc:
+        raise CopyError(f"copy failed: os_error errno={exc.errno}") from None
+
+
+def _run_due_inner(
+    settings: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    runner: ContainerRunner | None = None,
+    store: CopyStore | None = None,
+) -> dict[str, Any]:
     """Run scheduled copies:
     - syncs host must-not-undo list beside the copies on every turn
     - database archive every 10 min (busy window) / 1 h (outside) when changed, or daily
@@ -1852,64 +2096,78 @@ def run_due(
     now_u = _now_utc(now)
     r = runner or DockerContainer()
     s = store or make_store(settings)
-    undo_sync: dict[str, Any] | None = None
-    host_mnu = settings.get("must_not_undo_path")
-    if host_mnu and Path(host_mnu).exists():
-        from studio.undo_list import sync_to_copy_place
+    with _work_dir_lock(Path(settings["work_dir"])):
+        undo_sync: dict[str, Any] | None = None
+        host_mnu = settings.get("must_not_undo_path")
+        if host_mnu and Path(host_mnu).exists():
+            from studio.undo_list import sync_to_copy_place
 
-        undo_sync = sync_to_copy_place(host_mnu, s, best_effort=True, timeout_seconds=settings["timeout_seconds"])
+            undo_sync = sync_to_copy_place(host_mnu, s, best_effort=True, timeout_seconds=settings["timeout_seconds"])
 
-    state = _read_state(s)
+        state = _read_state(s, repair=True)
 
-    def _parse_opt(key: str) -> datetime | None:
-        val = state.get(key)
-        if not val:
+        def _parse_opt(key: str) -> datetime | None:
+            val = state.get(key)
+            if not val:
+                return None
+            with suppress(ValueError):
+                return _parse_ts(val)
             return None
-        with suppress(ValueError):
-            return _parse_ts(val)
-        return None
 
-    last_db_at = _parse_opt("last_db_at") or _parse_opt("last_at")
-    last_files_at = _parse_opt("last_files_at")
-    last_tidy_at = _parse_opt("last_tidy_at")
+        last_db_at = _parse_opt("last_db_at") or _parse_opt("last_at")
+        last_files_at = _parse_opt("last_files_at")
+        last_tidy_at = _parse_opt("last_tidy_at")
 
-    cur_db_fp = _compute_db_fingerprint(settings, r)
-    prev_db_fp = state.get("db_fingerprint") if "db_fingerprint" in state else state.get("fingerprint")
-    db_changed = (prev_db_fp != cur_db_fp)
-    db_due, db_reason = is_due(now_u, last_db_at, db_changed)
+        # Database archive ALWAYS runs first.
+        cur_db_fp = _compute_db_fingerprint(settings, r)
+        prev_db_fp = state.get("db_fingerprint") if "db_fingerprint" in state else state.get("fingerprint")
+        db_changed = (prev_db_fp != cur_db_fp)
+        db_due, db_reason = is_due(now_u, last_db_at, db_changed)
 
-    cur_files_fp = _compute_files_fingerprint(settings)
-    files_changed = (state.get("files_fingerprint") != cur_files_fp)
-    files_elapsed = (now_u - last_files_at).total_seconds() if last_files_at is not None else None
-    files_due = files_changed and (files_elapsed is None or files_elapsed >= DAILY_SECONDS)
-
-    made_db: dict[str, Any] | None = None
-    made_files: dict[str, Any] | None = None
-    make_err: CopyError | None = None
-    if db_due:
-        try:
-            made_db = _make_single_archive(settings, kind="db", now_u=now_u, r=r, s=s)
-        except CopyError as exc:
-            make_err = exc
-    if files_due:
-        try:
-            made_files = _make_single_archive(settings, kind="files", now_u=now_u, r=r, s=s)
-        except CopyError as exc:
-            if make_err is None:
+        made_db: dict[str, Any] | None = None
+        made_files: dict[str, Any] | None = None
+        make_err: CopyError | None = None
+        if db_due:
+            try:
+                made_db = _make_single_archive(settings, kind="db", now_u=now_u, r=r, s=s)
+            except CopyError as exc:
                 make_err = exc
 
-    tidy_res: dict[str, Any] | None = None
-    tidy_elapsed = (now_u - last_tidy_at).total_seconds() if last_tidy_at is not None else None
-    if tidy_elapsed is None or tidy_elapsed >= DAILY_SECONDS:
+        # Files archive runs second; errors/odd names never block the DB copy.
+        files_due = False
+        files_err: CopyError | None = None
+        fp_skip: dict[str, int] = {}
+        arc_skip: dict[str, int] = {}
         try:
-            tidy_res = tidy_copies(settings, now=now_u, store=s)
-            _update_state(s, {"last_tidy_at": _format_utc(now_u)})
-        except CopyError:
-            if make_err is None:
-                raise
+            cur_files_fp = _compute_files_fingerprint(settings, skip_bad=fp_skip)
+            files_changed = (state.get("files_fingerprint") != cur_files_fp)
+            files_elapsed = (now_u - last_files_at).total_seconds() if last_files_at is not None else None
+            files_due = files_changed and (files_elapsed is None or files_elapsed >= DAILY_SECONDS)
+            if files_due:
+                made_files = _make_single_archive(settings, kind="files", now_u=now_u, r=r, s=s, skip_bad=arc_skip)
+        except CopyError as exc:
+            files_err = exc
+        except OSError as exc:
+            files_err = CopyError(f"files_error: os_error errno={exc.errno}")
+        except UnicodeError:
+            files_err = CopyError("files_error: bad_encoding")
 
-    if make_err is not None:
-        raise make_err
+        skipped = arc_skip or fp_skip
+        if make_err is None and files_err is not None:
+            make_err = files_err
+
+        tidy_res: dict[str, Any] | None = None
+        tidy_elapsed = (now_u - last_tidy_at).total_seconds() if last_tidy_at is not None else None
+        if tidy_elapsed is None or tidy_elapsed >= DAILY_SECONDS:
+            try:
+                tidy_res = tidy_copies(settings, now=now_u, store=s)
+                _update_state(s, {"last_tidy_at": _format_utc(now_u)})
+            except CopyError:
+                if make_err is None:
+                    raise
+
+        if make_err is not None:
+            raise make_err
 
     made = bool(made_db or made_files)
     out: dict[str, Any] = {
@@ -1917,6 +2175,8 @@ def run_due(
         "made": made,
         "reason": db_reason if db_due else ("files_changed_daily" if files_due else db_reason),
     }
+    if skipped:
+        out["files_skipped"] = dict(sorted(skipped.items()))
     if made_db is not None:
         out["archive"] = made_db["archive"]
         out["sha256"] = made_db["sha256"]
@@ -1998,20 +2258,74 @@ def check_copies(
     *,
     now: datetime | None = None,
     store: CopyStore | None = None,
+    newest_only: bool = False,
 ) -> dict[str, Any]:
-    """Report count, age of newest, and whether the newest archive is whole."""
+    """Report count, age of newest, and whether the newest DB archive is whole."""
     now_u = _now_utc(now)
     s = store or make_store(settings)
     state = _read_state(s)
     archive_meta = state.get("archive_meta") if isinstance(state.get("archive_meta"), dict) else {}
+    if newest_only:
+        listed: list[dict[str, Any]] = []
+        for name in s.list_files():
+            info = _parse_archive_info(name)
+            if info is not None:
+                listed.append({"name": name, "at": info[0], "seq": info[1], "kind": info[2]})
+        listed.sort(key=lambda x: (x["at"], x["seq"]), reverse=True)
+        db_listed = [x for x in listed if x["kind"] in ("db", "both")]
+        file_listed = [x for x in listed if x["kind"] == "files"]
+        if not db_listed:
+            return {
+                "ok": False,
+                "count": len(listed),
+                "proved_count": 0,
+                "newest": None,
+                "newest_age_seconds": None,
+                "newest_whole": False,
+                "newest_whole_archive": None,
+                "newest_whole_at": None,
+                "newest_whole_generation": None,
+                "newest_whole_children": None,
+                "damaged": [],
+                "read_errors": [],
+            }
+        top = db_listed[0]
+        read_errors: list[str] = []
+        whole = False
+        try:
+            expected = s.read_sha256_sidecar(top["name"])
+            if expected:
+                actual = s.compute_sha256(top["name"])
+                whole = (actual == expected)
+        except CopyError:
+            read_errors.append(top["name"])
+        age = max(0.0, (now_u - top["at"]).total_seconds())
+        nw_meta = archive_meta.get(top["name"]) if whole and isinstance(archive_meta.get(top["name"]), dict) else {}
+        out_one: dict[str, Any] = {
+            "ok": whole and not read_errors,
+            "count": len(listed),
+            "proved_count": 1 if whole else 0,
+            "newest": top["name"],
+            "newest_age_seconds": round(age, 1),
+            "newest_whole": whole,
+            "newest_whole_archive": top["name"] if whole else None,
+            "newest_whole_at": _format_utc(top["at"]) if whole else None,
+            "newest_whole_generation": nw_meta.get("generation") if nw_meta else None,
+            "newest_whole_children": nw_meta.get("children") if nw_meta else None,
+            "damaged": [] if (whole or read_errors) else [top["name"]],
+            "read_errors": read_errors,
+        }
+        if file_listed:
+            out_one["newest_files"] = file_listed[0]["name"]
+        return out_one
     items, read_errors, _ = _inspect_archives(s, now_utc=now_u, use_cache=False)
     db_items = [x for x in items if x["kind"] in ("db", "both")]
     file_items = [x for x in items if x["kind"] == "files"]
-    if not db_items and not file_items:
+    if not db_items:
         return {
             "ok": False,
-            "count": 0,
-            "proved_count": 0,
+            "count": len(items),
+            "proved_count": sum(1 for x in items if x["whole"]),
             "newest": None,
             "newest_age_seconds": None,
             "newest_whole": False,
@@ -2019,10 +2333,10 @@ def check_copies(
             "newest_whole_at": None,
             "newest_whole_generation": None,
             "newest_whole_children": None,
-            "damaged": [],
+            "damaged": [x["name"] for x in items if not x["whole"] and not x["read_error"]],
             "read_errors": read_errors,
         }
-    newest = db_items[0] if db_items else items[0]
+    newest = db_items[0]
     age = max(0.0, (now_u - newest["at"]).total_seconds())
     damaged = [x["name"] for x in items if not x["whole"] and not x["read_error"]]
     proved = sum(1 for x in items if x["whole"])
@@ -2053,6 +2367,16 @@ def check_copies(
 
 
 def tidy_copies(
+    settings: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    store: CopyStore | None = None,
+) -> dict[str, Any]:
+    with _work_dir_lock(Path(settings["work_dir"])):
+        return _tidy_copies_unlocked(settings, now=now, store=store)
+
+
+def _tidy_copies_unlocked(
     settings: dict[str, Any],
     *,
     now: datetime | None = None,
@@ -2385,7 +2709,8 @@ def _extract_archive_to(
                 norm = _validate_tar_member(ti, index=member_idx)
                 if norm == ".":
                     continue
-                target = (extract_root / norm).resolve()
+                rel_fs = _decode_member_path(norm, index=member_idx)
+                target = (extract_root / rel_fs).resolve()
                 if not _is_within(target, extract_root):
                     raise CopyError(f"path escapes staging directory (entry {member_idx})")
                 if ti.isdir():
@@ -2451,6 +2776,39 @@ def _extract_archive_to(
 
 
 def restore_copy(
+    settings: dict[str, Any],
+    archive_ref: str,
+    *,
+    files_archive: str | None = None,
+    into: str | Path,
+    container: str,
+    session_key_file: str | Path | None = None,
+    gnupghome: str | Path | None = None,
+    runner: ContainerRunner | None = None,
+    store: CopyStore | None = None,
+) -> dict[str, Any]:
+    try:
+        with _work_dir_lock(Path(settings["work_dir"])):
+            return _restore_copy_inner(
+                settings,
+                archive_ref,
+                files_archive=files_archive,
+                into=into,
+                container=container,
+                session_key_file=session_key_file,
+                gnupghome=gnupghome,
+                runner=runner,
+                store=store,
+            )
+    except CopyError:
+        raise
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except OSError as exc:
+        raise CopyError(f"restore failed: os_error errno={exc.errno}") from None
+
+
+def _restore_copy_inner(
     settings: dict[str, Any],
     archive_ref: str,
     *,
@@ -2715,6 +3073,8 @@ def restore_copy(
         raise
     except (KeyboardInterrupt, SystemExit):
         raise
+    except OSError as exc:
+        raise CopyError(f"restore failed: os_error errno={exc.errno}") from None
     except Exception as exc:
         raise CopyError(f"restore failed: {_one_line(str(exc))}") from None
     finally:
@@ -2743,6 +3103,8 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--kind", choices=("db", "files", "both"), default="both")
         if word in ("due", "tidy", "check"):
             sp.add_argument("--now", default=None)
+        if word == "check":
+            sp.add_argument("--newest-only", action="store_true")
 
     rp = sub.add_parser("restore")
     rp.add_argument("archive")
@@ -2777,7 +3139,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(out, ensure_ascii=True))
             return 0
         if args.cmd == "check":
-            out = check_copies(settings, now=now_dt)
+            out = check_copies(settings, now=now_dt, newest_only=args.newest_only)
             print(json.dumps(out, ensure_ascii=True))
             return 0 if out["ok"] else 1
         out = restore_copy(
@@ -2794,6 +3156,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return 130
+    except CopyBusyError as exc:
+        print(_one_line(str(exc)), file=sys.stderr)
+        return 75
     except CopyError as exc:
         print(_one_line(str(exc)), file=sys.stderr)
         return 1

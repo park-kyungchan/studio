@@ -574,6 +574,18 @@ def _check_keys(
             wrong.append(_issue(section, row, f"{prefix}{k}", "missing_field"))
 
 
+_KNOWN_SCAN_KEYS = TOP_KEYS | frozenset({
+    "person", "label", "role", "device", "kind", "state", "last_seen",
+    "period", "title", "spans", "active", "copied_from", "from", "to",
+    "date", "van", "number", "seats", "place", "phone", "child", "tell",
+    "birth_year", "preschool", "provisional", "relation", "is_contact",
+    "may_call", "enrolment", "subject", "joined", "left", "leave_reason",
+    "terms", "times_per_week", "weekdays", "short_name", "word", "weekday",
+    "run", "way", "leaves", "ends", "in", "home", "mode", "stop", "receive",
+    "source", "please_look", "at", "who", "id",
+})
+
+
 def _scan_control_chars(
     wrong: list[dict[str, Any]],
     value: Any,
@@ -586,10 +598,10 @@ def _scan_control_chars(
             wrong.append(_issue(section, row, field, "control_char"))
     elif isinstance(value, dict):
         for k, v in value.items():
-            safe_k = k if (isinstance(k, str) and not _has_control_char(k) and len(k) <= 64) else "<key>"
-            if isinstance(k, str) and _has_control_char(k):
-                wrong.append(_issue(section, row, f"{field}.{safe_k}" if field else safe_k, "control_char"))
+            safe_k = k if (isinstance(k, str) and k in _KNOWN_SCAN_KEYS) else "<key>"
             sub_field = f"{field}.{safe_k}" if field else safe_k
+            if isinstance(k, str) and _has_control_char(k):
+                wrong.append(_issue(section, row, sub_field, "control_char"))
             _scan_control_chars(wrong, v, section, row, sub_field)
     elif isinstance(value, list):
         for i, v in enumerate(value):
@@ -2320,9 +2332,10 @@ def _verify_readback(
 ) -> None:
     if force_mismatch:
         raise FirstLoadError("readback_mismatch", [_issue("child", 0, "row", "readback_mismatch")])
+    sort_key = lambda row: tuple((type(v).__name__, repr(v)) for v in row)
     for tbl in TARGET_TABLES:
-        got = [_norm_row_for_cmp(r) for r in conn.query(_TABLE_SELECTS[tbl])]
-        exp = [_norm_row_for_cmp(r) for r in expected[tbl]]
+        got = sorted((_norm_row_for_cmp(r) for r in conn.query(_TABLE_SELECTS[tbl])), key=sort_key)
+        exp = sorted((_norm_row_for_cmp(r) for r in expected[tbl]), key=sort_key)
         if got != exp:
             # Find first differing row index without printing values
             diff_row: int | None = None
@@ -2513,15 +2526,10 @@ def main(argv: list[str] | None = None) -> int:
             _emit(diff)
             return 0
 
-        if word == "load":
+        if word in ("load", "again"):
             with db.connect(dsn) as conn:
                 check_db_log_settings(conn)
-            res = load_data(dsn, data, again=False, force_draft=True, record_manifest=True, file_sha256=file_sha)
-            _emit(res)
-            return 0
-
-        if word == "again":
-            res = load_data(dsn, data, again=True, force_draft=True, record_manifest=True, file_sha256=file_sha)
+            res = load_data(dsn, data, again=(word == "again"), force_draft=True, record_manifest=True, file_sha256=file_sha)
             _emit(res)
             return 0
 

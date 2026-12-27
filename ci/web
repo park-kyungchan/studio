@@ -10,8 +10,8 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WEB_DIR="$REPO_ROOT/web"
 
 if [ ! -d "$WEB_DIR" ]; then
-    echo "web/ is not in the tree; skipping web tests."
-    exit 0
+    echo "web/ is not in the tree; failing web tests." >&2
+    exit 1
 fi
 
 WANT_NODE="$(python3 - "$WEB_DIR/README.md" <<'PY'

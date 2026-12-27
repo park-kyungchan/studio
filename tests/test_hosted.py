@@ -29,7 +29,7 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "rust.yml"
 def _load_workflow_yaml() -> dict:
     text = WORKFLOW_PATH.read_text(encoding="utf-8")
     if yaml is None:
-        raise unittest.SkipTest("PyYAML not installed in this Python environment")
+        raise AssertionError("PyYAML is required to validate workflow YAML")
     data = yaml.safe_load(text)
     if not isinstance(data, dict):
         raise AssertionError("workflow YAML root must be a mapping")
@@ -163,19 +163,61 @@ class HostedWorkflowTests(unittest.TestCase):
         self.assertIn('SAID_DONE_REAL_SEQUENCES: "25"', self.text)
         self.assertIn("GITHUB_SHA", self.text)
 
+        parts_blocks = re.split(r"(?m)^  (?=[A-Za-z0-9_-]+:\s*$)", self.text.split("\njobs:\n", 1)[1])
+        job_specs: dict[str, str] = {}
+        for blk in parts_blocks:
+            m_j = re.match(r"^([A-Za-z0-9_-]+):\s*\n", blk)
+            if m_j:
+                job_specs[m_j.group(1)] = blk
+        pg_service_jobs = [name for name, blk in job_specs.items() if "\n    services:\n" in blk]
+        self.assertEqual(pg_service_jobs, ["intake"])
+        for name, blk in job_specs.items():
+            if "      MODULES:" in blk:
+                self.assertIn("name: Verify tests ran", blk, f"{name} missing Verify tests ran")
+        self._assert_print_only_only_in_store_load(self.text)
+
+    def _assert_print_only_only_in_store_load(self, text: str) -> None:
+        head, jobs_text = text.split("\njobs:\n", 1)
+        self.assertNotIn("STUDIO_LOAD_PRINT_ONLY", head)
+        parts_blocks = re.split(r"(?m)^  (?=[A-Za-z0-9_-]+:\s*$)", jobs_text)
+        for blk in parts_blocks:
+            m_j = re.match(r"^([A-Za-z0-9_-]+):\s*\n", blk)
+            if not m_j:
+                continue
+            name = m_j.group(1)
+            if name == "store_load":
+                self.assertRegex(blk, r'(?m)^\s*STUDIO_LOAD_PRINT_ONLY:\s*(?:"1"|\'1\'|1)\s*$')
+            else:
+                self.assertNotIn("STUDIO_LOAD_PRINT_ONLY", blk)
         if yaml is not None:
-            jobs = yaml.safe_load(self.text)["jobs"]
-            pg_service_jobs = [name for name, spec in jobs.items() if "services" in spec]
-            self.assertEqual(pg_service_jobs, ["intake"])
-            for name, spec in jobs.items():
+            data = yaml.safe_load(text)
+            for name, spec in (data.get("jobs") or {}).items():
                 env = spec.get("env") or {}
-                if "MODULES" in env:
-                    step_names = [s.get("name", "") for s in spec.get("steps", [])]
-                    self.assertIn("Verify tests ran", step_names, f"{name} missing Verify tests ran")
+                found = "STUDIO_LOAD_PRINT_ONLY" in env or any(
+                    isinstance(s, dict) and "STUDIO_LOAD_PRINT_ONLY" in (s.get("env") or {})
+                    for s in (spec.get("steps") or [])
+                )
                 if name == "store_load":
+                    self.assertTrue(found)
                     self.assertEqual(str(env.get("STUDIO_LOAD_PRINT_ONLY")), "1")
                 else:
-                    self.assertNotIn("STUDIO_LOAD_PRINT_ONLY", env)
+                    self.assertFalse(found, f"{name} sets STUDIO_LOAD_PRINT_ONLY")
+
+    def test_h50_print_only_check_quoted_and_bare(self) -> None:
+        self._assert_print_only_only_in_store_load(self.text)
+        # Bare spelling in store_load is accepted
+        bare_ok = self.text.replace('STUDIO_LOAD_PRINT_ONLY: "1"', "STUDIO_LOAD_PRINT_ONLY: 1", 1)
+        self._assert_print_only_only_in_store_load(bare_ok)
+        # Bare or quoted spelling in another job is rejected
+        for snippet in ("STUDIO_LOAD_PRINT_ONLY: 1", 'STUDIO_LOAD_PRINT_ONLY: "1"'):
+            injected = self.text.replace(
+                "    env:\n      MODULES:",
+                f"    env:\n      {snippet}\n      MODULES:",
+                1,
+            )
+            self.assertNotEqual(injected, self.text)
+            with self.assertRaises(AssertionError):
+                self._assert_print_only_only_in_store_load(injected)
 
     def test_pg_message_names_ci_pg17_and_gitignore_has_archive(self) -> None:
         gi = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
@@ -195,19 +237,64 @@ class HostedWorkflowTests(unittest.TestCase):
         proc = subprocess.run(["bash", "-n", str(REPO_ROOT / "ci" / "pg17")], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
-    def test_ci_web_skips_when_web_absent(self) -> None:
+    def test_ci_web_fails_when_web_absent(self) -> None:
         if (REPO_ROOT / "web").exists():
             self.skipTest("web/ exists in this tree")
         proc = subprocess.run([str(REPO_ROOT / "ci" / "web")], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("web/", proc.stdout)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn("web/", proc.stderr)
 
     def test_makefile_uses_ci_check_parts(self) -> None:
         mk = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
         for part in ("checks", "intake", "store_a", "store_b", "store_install", "store_first_load", "store_said_done", "store_load"):
             self.assertIn(f"--job {part}", mk)
-        self.assertIn("ci/web", mk)
+        self.assertNotIn("ci/web", mk)
         self.assertNotIn("STUDIO_LOAD_PRINT_ONLY", mk)
+
+    def test_h49_gate_files_partitions_verify_skipped_pyyaml_and_play(self) -> None:
+        # 1. ci/** is in ci/gate-files.json
+        gates = json.loads((REPO_ROOT / "ci" / "gate-files.json").read_text(encoding="utf-8"))
+        self.assertIn("ci/**", gates["paths"])
+
+        # 2. ci/check_parts.py catches testfoo.py (test*.py, not only test_*.py)
+        with tempfile.TemporaryDirectory() as td:
+            tdir = pathlib.Path(td)
+            (tdir / "test_a.py").write_text("", encoding="utf-8")
+            (tdir / "testfoo.py").write_text("", encoding="utf-8")
+            wf = 'jobs:\n  p1:\n    env:\n      MODULES: "tests.test_a"\n'
+            self.assertTrue(any("tests.testfoo" in e for e in check_parts.check_partitions(wf, tdir)))
+
+        # 3. Verify tests ran counts without skipped ones
+        m_v = re.search(r"name: Verify tests ran\n\s+run: \|\n(.*?)(?=\n  [a-z_]+:|\Z)", self.text, re.S)
+        self.assertIsNotNone(m_v)
+        v_py = re.search(r"<<'PY'\n(.*?)\nPY", textwrap.dedent(m_v.group(1)), re.S)
+        self.assertIsNotNone(v_py)
+        with tempfile.TemporaryDirectory() as td:
+            log = pathlib.Path(td) / "unittest.log"
+            log.write_text("Ran 2 tests in 0.01s\n\nOK (skipped=2)\n", encoding="utf-8")
+            r_skip = subprocess.run(
+                [sys.executable, "-c", v_py.group(1)],
+                env={**os.environ, "RUNNER_TEMP": td},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_skip.returncode, 0, "all-skipped run must fail Verify tests ran")
+
+        # 4. PyYAML missing must fail (not silently skip)
+        import importlib
+        import tests.test_hosted as th_mod
+        try:
+            with mock.patch.dict(sys.modules, {"yaml": None}):
+                reloaded = importlib.reload(th_mod)
+                with self.assertRaises(AssertionError):
+                    reloaded._load_workflow_yaml()
+        finally:
+            importlib.reload(th_mod)
+
+        # 5. studio.contract.play fails when no case is played
+        from studio.contract import play as play_mod
+        with tempfile.TemporaryDirectory() as td:
+            rc = play_mod.main(["--url", "http://127.0.0.1:1", "--cases", td])
+            self.assertNotEqual(rc, 0)
 
     def test_hosted_env_knobs_defaults(self) -> None:
         from tests import test_store_load, test_store_said_done

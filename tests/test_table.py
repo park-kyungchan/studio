@@ -1237,11 +1237,13 @@ class TellingTableTests(unittest.TestCase):
                             causes[ck] = (cnt + 1, lbl, stp)
 
         # Print summary table: event by state, passed of all
+        tested_cells = passed_cells + len(failed_cells)
         print(f"\nTotal cells: {total_cells}")
         print(f"Impossible cells: {len(impossible_cells)}")
-        print(f"Tested cells: {passed_cells + len(failed_cells)}")
+        print(f"Tested cells: {tested_cells}")
         print(f"Passed cells: {passed_cells}")
         print(f"Failed cells: {len(failed_cells)}")
+        self.assertGreaterEqual(tested_cells, 1988, f"too few tested cells: {tested_cells} < 1988")
 
         header = f"{'event':<30}" + "".join(f"{st[:10]:>12}" for st in STATES)
         print("\n" + header)

@@ -113,17 +113,21 @@ jobs:
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
               text = f.read()
 
-          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
           if not matches:
               print("Could not find unittest summary line.", file=sys.stderr)
               sys.exit(1)
 
-          count = int(matches[-1])
-          if count <= 0:
-              print(f"No tests ran (count={count}).", file=sys.stderr)
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Verified {count} test(s) ran.")
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
   intake:
@@ -169,17 +173,21 @@ jobs:
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
               text = f.read()
 
-          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
           if not matches:
               print("Could not find unittest summary line.", file=sys.stderr)
               sys.exit(1)
 
-          count = int(matches[-1])
-          if count <= 0:
-              print(f"No tests ran (count={count}).", file=sys.stderr)
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Verified {count} test(s) ran.")
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
   store_a:
@@ -212,17 +220,21 @@ jobs:
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
               text = f.read()
 
-          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
           if not matches:
               print("Could not find unittest summary line.", file=sys.stderr)
               sys.exit(1)
 
-          count = int(matches[-1])
-          if count <= 0:
-              print(f"No tests ran (count={count}).", file=sys.stderr)
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Verified {count} test(s) ran.")
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
   store_b:
@@ -255,17 +267,21 @@ jobs:
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
               text = f.read()
 
-          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
           if not matches:
               print("Could not find unittest summary line.", file=sys.stderr)
               sys.exit(1)
 
-          count = int(matches[-1])
-          if count <= 0:
-              print(f"No tests ran (count={count}).", file=sys.stderr)
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Verified {count} test(s) ran.")
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
   store_install:
@@ -299,17 +315,21 @@ jobs:
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
               text = f.read()
 
-          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
           if not matches:
               print("Could not find unittest summary line.", file=sys.stderr)
               sys.exit(1)
 
-          count = int(matches[-1])
-          if count <= 0:
-              print(f"No tests ran (count={count}).", file=sys.stderr)
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Verified {count} test(s) ran.")
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
   store_first_load:
@@ -342,17 +362,21 @@ jobs:
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
               text = f.read()
 
-          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
           if not matches:
               print("Could not find unittest summary line.", file=sys.stderr)
               sys.exit(1)
 
-          count = int(matches[-1])
-          if count <= 0:
-              print(f"No tests ran (count={count}).", file=sys.stderr)
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Verified {count} test(s) ran.")
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
   store_said_done:
@@ -390,17 +414,21 @@ jobs:
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
               text = f.read()
 
-          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
           if not matches:
               print("Could not find unittest summary line.", file=sys.stderr)
               sys.exit(1)
 
-          count = int(matches[-1])
-          if count <= 0:
-              print(f"No tests ran (count={count}).", file=sys.stderr)
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Verified {count} test(s) ran.")
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
   store_load:
@@ -434,29 +462,24 @@ jobs:
           with open(log_path, "r", encoding="utf-8", errors="replace") as f:
               text = f.read()
 
-          matches = re.findall(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE)
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
           if not matches:
               print("Could not find unittest summary line.", file=sys.stderr)
               sys.exit(1)
 
-          count = int(matches[-1])
-          if count <= 0:
-              print(f"No tests ran (count={count}).", file=sys.stderr)
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Verified {count} test(s) ran.")
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
-  web:
-    name: web
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Run web tests
-        run: ci/web
+  # The web job (run: ci/web) goes here when web/ arrives, and joins rust.needs.
 
   rust:
     name: rust
@@ -472,7 +495,6 @@ jobs:
       - store_first_load
       - store_said_done
       - store_load
-      - web
     steps:
       - name: Require every part to succeed
         env:
@@ -490,7 +512,6 @@ jobs:
               "store_first_load",
               "store_said_done",
               "store_load",
-              "web",
           ]
           needs = json.loads(os.environ["NEEDS_JSON"])
           bad = []

@@ -36,6 +36,7 @@ from studio.rules import (
     live_choice_current,
     later_field_decisions,
     newest_field_writer,
+    offline_overwrite_decision,
     parse_ts,
     period_for_date,
     pressed_presence_for_child,
@@ -208,6 +209,7 @@ class Service:
         self._weekday_states: dict[tuple[str, str], dict[str, str]] = {}
         self._deleted_children: set[str] = set()
         self._aliases: dict[str, str] = {}
+        self._meta_writers: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._arrivals_used = False
         self._cur_device: str | None = None
         self._cur_line: bool = True
@@ -254,6 +256,7 @@ class Service:
         self._fresh_rides = {}
         self._deleted_children = set()
         self._aliases = {}
+        self._meta_writers = {}
         self._arrivals_used = False
         self._seq = 0
 
@@ -1058,6 +1061,21 @@ class Service:
             "saw_day": self._cur_saw.get("day") if self._cur_saw else None,
         }
 
+    def _meta_writer(self, target_date: str | None, day_version: int | None, at: datetime) -> dict[str, Any] | None:
+        if self._cur_device is None:
+            return None
+        return {
+            "device": self._cur_device,
+            "line": self._cur_line,
+            "saw_gen": self._cur_saw.get("gen") if self._cur_saw is not None else None,
+            "saw_day": self._cur_saw.get("day") if self._cur_saw is not None else None,
+            "at": at,
+            "day": target_date,
+            "day_version": day_version,
+            "gen": self._gen,
+            "seq": self._next_seq(),
+        }
+
     def _child_states_for(self, date_str: str) -> dict[str, dict[str, Any]]:
         acad = self._academy
         period_obj = period_for_date(acad["periods"], date_str)
@@ -1156,9 +1174,9 @@ class Service:
         if action == "driver_knows":
             return self._act_driver_knows(pid, inp, press_ts, actor)
         if action == "run_set":
-            return self._act_run_set(pid, inp, was, online, press_ts)
+            return self._act_run_set(pid, inp, was, online, press_ts, recorded_at)
         if action == "day_closed":
-            return self._act_day_closed(pid, inp)
+            return self._act_day_closed(pid, inp, was, online, press_ts, recorded_at)
         if action == "period_open":
             return self._act_period_open(pid, inp)
         if action == "period_close":
@@ -1172,17 +1190,17 @@ class Service:
         if action == "person_new":
             return self._act_person_new(pid, inp, recorded_at)
         if action == "person_set":
-            return self._act_person_set(pid, inp, recorded_at)
+            return self._act_person_set(pid, inp, was, online, press_ts, recorded_at)
         if action == "place_new":
             return self._act_place_new(pid, inp, recorded_at)
         if action == "short_name_set":
-            return self._act_short_name_set(pid, inp, recorded_at)
+            return self._act_short_name_set(pid, inp, was, online, press_ts, recorded_at)
         if action == "same_child":
             return self._act_same_child(pid, inp, recorded_at)
         if action == "enrolment_set":
-            return self._act_enrolment_set(pid, inp)
+            return self._act_enrolment_set(pid, inp, was, online, press_ts, recorded_at)
         if action == "enrolment_end":
-            return self._act_enrolment_end(pid, inp)
+            return self._act_enrolment_end(pid, inp, was, online, press_ts, recorded_at)
         if action == "came":
             return self._act_came(pid, inp, press_ts)
         if action == "came_undo":
@@ -2577,6 +2595,7 @@ class Service:
         was: Any,
         online: bool,
         press_ts: datetime,
+        recorded_at: datetime,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         date_str = inp["date"]
         kind = inp["kind"]
@@ -2589,6 +2608,26 @@ class Service:
             prev_runs = copy.deepcopy(
                 [r for r in self._academy["runs"] if r["period"] == period_id and r["weekday"] == wd and r["run"] == inp["run"]]
             )
+            cur_ur = next((r for r in prev_runs if in_date_range(date_str, r["from"], r["to"])), None)
+            later_urs = [r for r in prev_runs if r["from"] > date_str]
+            cur_rval = (
+                {"van": cur_ur["van"], "way": cur_ur["way"], "leaves": cur_ur["leaves"], "ends": cur_ur.get("ends"), "cancelled": False}
+                if cur_ur is not None else None
+            )
+            want_rval = {"van": inp["van"], "way": inp["way"], "leaves": inp["leaves"], "ends": inp["ends"], "cancelled": False}
+            ur_complete = not later_urs and (cur_ur is None or cur_ur.get("to") is None)
+            dec = offline_overwrite_decision(
+                online=online, cur_val=cur_rval, was_val=was, want_val=want_rval,
+                writer=self._meta_writers.get(("usual_run", period_id, wd, inp["run"])),
+                cur_device=self._cur_device, press_at=press_ts,
+                cur_saw=self._cur_saw, target_date=date_str,
+                was_complete=ur_complete, can_noop=ur_complete,
+                partial_diff=(not ur_complete and cur_rval != was),
+            )
+            if dec == "refuse":
+                return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+            if dec == "noop":
+                return {"press": pid, "result": "done", "scope": "from_date", "day": self._day_versions.get(date_str, 0), "runs": [], "undo": False}, {"date": date_str}
             new_row = {
                 "period": period_id,
                 "weekday": wd,
@@ -2609,6 +2648,9 @@ class Service:
                 new_row,
             )
             day_ver = self._bump_day(date_str)
+            mw = self._meta_writer(date_str, day_ver, recorded_at)
+            if mw is not None:
+                self._meta_writers[("usual_run", period_id, wd, inp["run"])] = mw
             after_day = self._compute_day_snapshot(date_str)
             return {
                 "press": pid,
@@ -2618,6 +2660,39 @@ class Service:
                 "runs": self._run_deltas(before_day, after_day),
                 "undo": True,
             }, {"date": date_str, "run": inp["run"], "kind": "usual", "period": period_id, "weekday": wd, "prev_runs": prev_runs}
+
+        rds = [ov for ov in self._run_day_overrides if not ov.get("undone") and ov["date"] == date_str and ov["run"] == inp["run"]]
+        rds.sort(key=lambda ov: (ov["at"], ov["seq"]))
+        rd_own_w = self._meta_writers.get(("run_day_own", date_str, inp["run"]))
+        if rds:
+            cur_ov = rds[-1]
+            cur_rval = {"van": cur_ov["van"], "way": cur_ov["way"], "leaves": cur_ov["leaves"], "ends": cur_ov.get("ends"), "cancelled": cur_ov["kind"] == "cancelled"}
+            r_writer = rd_own_w
+        else:
+            p_obj = period_for_date(self._academy["periods"], date_str)
+            pid_d = p_obj["period"] if p_obj is not None else None
+            wd_d = weekday_of(date_str)
+            ur_cur = next(
+                (r for r in self._academy["runs"] if r["period"] == pid_d and r["weekday"] == wd_d and r["run"] == inp["run"] and in_date_range(date_str, r["from"], r["to"])),
+                None,
+            )
+            if ur_cur is not None:
+                cur_rval = {"van": ur_cur["van"], "way": ur_cur["way"], "leaves": ur_cur["leaves"], "ends": ur_cur.get("ends"), "cancelled": False}
+            else:
+                cur_rval = None
+            ur_w = self._meta_writers.get(("usual_run", pid_d, wd_d, inp["run"]))
+            w_pair = [w for w in (rd_own_w, ur_w) if w is not None]
+            r_writer = max(w_pair, key=lambda w: (w["at"], w["seq"])) if w_pair else None
+        want_rval = {"van": inp["van"], "way": inp["way"], "leaves": inp["leaves"], "ends": inp["ends"], "cancelled": kind == "cancelled"}
+        dec = offline_overwrite_decision(
+            online=online, cur_val=cur_rval, was_val=was, want_val=want_rval,
+            writer=r_writer, cur_device=self._cur_device, press_at=press_ts,
+            cur_saw=self._cur_saw, target_date=date_str,
+        )
+        if dec == "refuse":
+            return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if dec == "noop":
+            return {"press": pid, "result": "done", "scope": "today", "day": self._day_versions.get(date_str, 0), "runs": [], "undo": False}, {"date": date_str}
 
         self._run_day_overrides.append(
             {
@@ -2631,10 +2706,15 @@ class Service:
                 "leaves": inp["leaves"],
                 "ends": inp["ends"],
                 "at": self._next_effective_at(press_ts, date_str=date_str, run_id=inp["run"]),
+                "device": self._cur_device,
+                "received_at": recorded_at,
                 "undone": False,
             }
         )
         day_ver = self._bump_day(date_str)
+        mw = self._meta_writer(date_str, day_ver, recorded_at)
+        if mw is not None:
+            self._meta_writers[("run_day_own", date_str, inp["run"])] = mw
         after_day = self._compute_day_snapshot(date_str)
         return {
             "press": pid,
@@ -2645,16 +2725,36 @@ class Service:
             "undo": True,
         }, {"date": date_str, "run": inp["run"], "kind": kind}
 
-    def _act_day_closed(self, pid: str, inp: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _act_day_closed(
+        self, pid: str, inp: dict[str, Any], was: Any, online: bool, press_ts: datetime, recorded_at: datetime,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         date_str = inp["date"]
         state = inp["state"]
-        before_day = self._compute_day_snapshot(date_str)
         existing = next((cd for cd in self._academy["closed_days"] if cd["date"] == date_str), None)
+        dec = offline_overwrite_decision(
+            online=online,
+            cur_val=existing["state"] if existing is not None else None,
+            was_val=was,
+            want_val=state,
+            writer=self._meta_writers.get(("day_closed", date_str)),
+            cur_device=self._cur_device,
+            press_at=press_ts,
+            cur_saw=self._cur_saw,
+            target_date=date_str,
+        )
+        if dec == "refuse":
+            return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if dec == "noop":
+            return {"press": pid, "result": "done", "scope": "today", "day": self._day_versions.get(date_str, 0), "runs": [], "undo": False}, {"date": date_str}
+        before_day = self._compute_day_snapshot(date_str)
         if existing is not None:
             existing["state"] = state
         else:
             self._academy["closed_days"].append({"date": date_str, "kind": "own", "state": state})
         day_ver = self._bump_day(date_str)
+        mw = self._meta_writer(date_str, day_ver, recorded_at)
+        if mw is not None:
+            self._meta_writers[("day_closed", date_str)] = mw
         after_day = self._compute_day_snapshot(date_str)
         return {
             "press": pid,
@@ -2811,10 +2911,13 @@ class Service:
             return {"press": pid, "result": "gone", "child": inp["child"], "day": 0}, {}
         person_id = inp["person"]
         changed = False
+        g_added = False
+        lk_added_cid: str | None = None
         if self._find_guardian(person_id) is None:
             self._academy["guardians"].append(
                 {"person": person_id, "label": inp["label"], "phone": inp["phone"]}
             )
+            g_added = True
             changed = True
         if inp["child"] is not None and inp["relation"] is not None:
             cid = self._resolve_alias(inp["child"])
@@ -2828,14 +2931,21 @@ class Service:
                         "may_call": inp["may_call"],
                     }
                 )
+                lk_added_cid = cid
                 changed = True
         date_str = to_kst_date(recorded_at)
         if changed:
-            self._bump_day(date_str)
+            day_ver = self._bump_day(date_str)
+            mw = self._meta_writer(date_str, day_ver, recorded_at)
+            if mw is not None:
+                if g_added:
+                    self._meta_writers[("guardian", person_id)] = mw
+                if lk_added_cid is not None:
+                    self._meta_writers[("child_guardian", lk_added_cid, person_id)] = mw
         return self._simple_done(pid, "from_date", date_str, created=person_id), {"date": date_str}
 
     def _act_person_set(
-        self, pid: str, inp: dict[str, Any], recorded_at: datetime
+        self, pid: str, inp: dict[str, Any], was: Any, online: bool, press_ts: datetime, recorded_at: datetime,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if inp.get("child") is not None and (
             inp["child"] in self._deleted_children or self._resolve_alias(inp["child"]) in self._deleted_children
@@ -2845,11 +2955,40 @@ class Service:
         g = self._find_guardian(person_id)
         if g is None:
             return {"press": pid, "result": "refused", "code": "not_found"}, {}
-        g["label"] = inp["label"]
-        g["phone"] = inp["phone"]
-        if inp["child"] is not None and inp["relation"] is not None:
+        cur_g = {"label": g["label"], "phone": g["phone"]}
+        was_g = {"label": was.get("label"), "phone": was.get("phone")} if isinstance(was, dict) else None
+        want_g = {"label": inp["label"], "phone": inp["phone"]}
+        date_str = to_kst_date(recorded_at)
+        d_g = offline_overwrite_decision(
+            online=online, cur_val=cur_g, was_val=was_g, want_val=want_g,
+            writer=self._meta_writers.get(("guardian", person_id)),
+            cur_device=self._cur_device, press_at=press_ts,
+            cur_saw=self._cur_saw, target_date=date_str,
+        )
+        has_link_inp = inp["child"] is not None and inp["relation"] is not None
+        d_lk = "noop"
+        cid: str | None = None
+        lk: dict[str, Any] | None = None
+        if has_link_inp:
             cid = self._resolve_alias(inp["child"])
             lk = self._find_link(cid, person_id)
+            cur_lk = {"relation": lk["relation"], "is_contact": bool(lk["is_contact"]), "may_call": bool(lk["may_call"])} if lk is not None else None
+            was_lk = {"relation": was["relation"], "is_contact": bool(was["is_contact"]), "may_call": bool(was["may_call"])} if isinstance(was, dict) and was.get("relation") is not None else None
+            want_lk = {"relation": inp["relation"], "is_contact": bool(inp["is_contact"]), "may_call": bool(inp["may_call"])}
+            d_lk = offline_overwrite_decision(
+                online=online, cur_val=cur_lk, was_val=was_lk, want_val=want_lk,
+                writer=self._meta_writers.get(("child_guardian", cid, person_id)),
+                cur_device=self._cur_device, press_at=press_ts,
+                cur_saw=self._cur_saw, target_date=date_str,
+            )
+        if d_g == "refuse" or d_lk == "refuse":
+            return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if d_g == "noop" and d_lk == "noop":
+            return {"press": pid, "result": "done", "scope": "from_date", "day": self._day_versions.get(date_str, 0), "runs": [], "undo": False}, {"date": date_str}
+        if d_g == "apply":
+            g["label"] = inp["label"]
+            g["phone"] = inp["phone"]
+        if has_link_inp and cid is not None and d_lk == "apply":
             if lk is not None:
                 lk["relation"] = inp["relation"]
                 lk["is_contact"] = inp["is_contact"]
@@ -2864,8 +3003,13 @@ class Service:
                         "may_call": inp["may_call"],
                     }
                 )
-        date_str = to_kst_date(recorded_at)
-        self._bump_day(date_str)
+        day_ver = self._bump_day(date_str)
+        mw = self._meta_writer(date_str, day_ver, recorded_at)
+        if mw is not None:
+            if d_g == "apply":
+                self._meta_writers[("guardian", person_id)] = mw
+            if has_link_inp and cid is not None and d_lk == "apply":
+                self._meta_writers[("child_guardian", cid, person_id)] = mw
         return self._simple_done(pid, "from_date", date_str, undo=False), {"date": date_str}
 
     def _act_place_new(
@@ -2879,20 +3023,37 @@ class Service:
         return self._simple_done(pid, "from_date", date_str, created=pl_id), {"date": date_str}
 
     def _act_short_name_set(
-        self, pid: str, inp: dict[str, Any], recorded_at: datetime
+        self, pid: str, inp: dict[str, Any], was: Any, online: bool, press_ts: datetime, recorded_at: datetime,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         cid = self._resolve_alias(inp["child"])
         if cid in self._deleted_children:
             return {"press": pid, "result": "gone", "child": cid, "day": 0}, {}
         sn_id = inp["short_name"]
         existing = next((s for s in self._academy["short_names"] if s["short_name"] == sn_id), None)
+        cur_sn = {"word": existing["word"], "child": self._resolve_alias(existing["child"])} if existing is not None else None
+        want_sn = {"word": inp["word"], "child": cid}
+        date_str = to_kst_date(recorded_at)
+        dec = offline_overwrite_decision(
+            online=online, cur_val=cur_sn, was_val=was, want_val=want_sn,
+            writer=self._meta_writers.get(("short_name", sn_id)),
+            cur_device=self._cur_device, press_at=press_ts,
+            cur_saw=self._cur_saw, target_date=date_str,
+            was_complete=(cur_sn is None),
+            partial_diff=(cur_sn is not None and was != cur_sn["child"]),
+        )
+        if dec == "refuse":
+            return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if dec == "noop":
+            return {"press": pid, "result": "done", "scope": "from_date", "day": self._day_versions.get(date_str, 0), "runs": [], "undo": False, "created": sn_id}, {"date": date_str}
         if existing is not None:
             existing["word"] = inp["word"]
             existing["child"] = cid
         else:
             self._academy["short_names"].append({"short_name": sn_id, "word": inp["word"], "child": cid})
-        date_str = to_kst_date(recorded_at)
-        self._bump_day(date_str)
+        day_ver = self._bump_day(date_str)
+        mw = self._meta_writer(date_str, day_ver, recorded_at)
+        if mw is not None:
+            self._meta_writers[("short_name", sn_id)] = mw
         return self._simple_done(pid, "from_date", date_str, undo=False, created=sn_id), {"date": date_str}
 
     def _act_same_child(
@@ -2925,7 +3086,9 @@ class Service:
             self._bump_day(to_kst_date(recorded_at))
         return self._simple_done(pid, "from_date", to_kst_date(recorded_at), undo=False), {}
 
-    def _act_enrolment_set(self, pid: str, inp: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _act_enrolment_set(
+        self, pid: str, inp: dict[str, Any], was: Any, online: bool, press_ts: datetime, recorded_at: datetime,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         cid = self._resolve_alias(inp["child"])
         if cid in self._deleted_children:
             return {"press": pid, "result": "gone", "child": cid, "day": 0}, {}
@@ -2953,6 +3116,33 @@ class Service:
             }, {"date": from_date}
 
         existing = next((en for en in self._academy["enrolments"] if en["enrolment"] == en_id), None)
+        want_et = {"times_per_week": inp["times_per_week"], "weekdays": sorted(inp["weekdays"]) if inp["weekdays"] is not None else None}
+        was_et = (
+            {"times_per_week": was["times_per_week"], "weekdays": sorted(was["weekdays"]) if was["weekdays"] is not None else None}
+            if isinstance(was, dict) else None
+        )
+        cur_t_obj = (
+            next((t for t in (existing.get("terms") or []) if in_date_range(from_date, t["from"], t["to"])), None)
+            if existing is not None else None
+        )
+        has_later_et = bool(existing is not None and any(t["from"] > from_date for t in (existing.get("terms") or [])))
+        cur_et = (
+            {"times_per_week": cur_t_obj["times_per_week"], "weekdays": sorted(cur_t_obj["weekdays"]) if cur_t_obj.get("weekdays") is not None else None}
+            if cur_t_obj is not None else None
+        )
+        et_complete = not has_later_et and (existing is None or existing.get("left") is None) and (cur_t_obj is None or cur_t_obj.get("to") is None)
+        dec = offline_overwrite_decision(
+            online=online, cur_val=cur_et, was_val=was_et, want_val=want_et,
+            writer=self._meta_writers.get(("enrolment", en_id)),
+            cur_device=self._cur_device, press_at=press_ts,
+            cur_saw=self._cur_saw, target_date=from_date,
+            was_complete=et_complete, can_noop=(existing is not None and et_complete),
+            partial_diff=(not et_complete and cur_et != was_et),
+        )
+        if dec == "refuse":
+            return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if dec == "noop":
+            return {"press": pid, "result": "done", "scope": "from_date", "day": self._day_versions.get(from_date, 0), "runs": [], "undo": False, "preview": preview}, {"date": from_date}
         new_term = {
             "from": from_date,
             "to": None,
@@ -2990,6 +3180,9 @@ class Service:
                 )
 
         day_ver = self._bump_day(from_date)
+        mw = self._meta_writer(from_date, day_ver, recorded_at)
+        if mw is not None:
+            self._meta_writers[("enrolment", en_id)] = mw
         return {
             "press": pid,
             "result": "done",
@@ -3000,11 +3193,29 @@ class Service:
             "preview": preview,
         }, {"date": from_date}
 
-    def _act_enrolment_end(self, pid: str, inp: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _act_enrolment_end(
+        self, pid: str, inp: dict[str, Any], was: Any, online: bool, press_ts: datetime, recorded_at: datetime,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         en = next((e for e in self._academy["enrolments"] if e["enrolment"] == inp["enrolment"]), None)
         if en is None:
             return {"press": pid, "result": "refused", "code": "not_found"}, {}
         left = inp["left"]
+        cur_end = {"left": en["left"], "reason": en.get("leave_reason")} if en.get("left") is not None else None
+        want_end = {"left": left, "reason": inp["reason"]}
+        has_later_et_end = any(t["from"] > left for t in (en.get("terms") or []))
+        end_writer = self._meta_writers.get(("enrolment", en["enrolment"])) if has_later_et_end else self._meta_writers.get(("enrolment_end", en["enrolment"]))
+        dec = offline_overwrite_decision(
+            online=online, cur_val=cur_end, was_val=was, want_val=want_end,
+            writer=end_writer,
+            cur_device=self._cur_device, press_at=press_ts,
+            cur_saw=self._cur_saw, target_date=left,
+            was_complete=False,
+            partial_diff=(was != (en["left"] if en.get("left") is not None else None)),
+        )
+        if dec == "refuse":
+            return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if dec == "noop":
+            return {"press": pid, "result": "done", "scope": "from_date", "day": self._day_versions.get(left, 0), "runs": [], "undo": False}, {"date": left}
         cid = self._resolve_alias(en["child"])
         en["left"] = left
         en["leave_reason"] = inp["reason"]
@@ -3034,6 +3245,10 @@ class Service:
             )
 
         day_ver = self._bump_day(left)
+        mw = self._meta_writer(left, day_ver, recorded_at)
+        if mw is not None:
+            self._meta_writers[("enrolment", en["enrolment"])] = mw
+            self._meta_writers[("enrolment_end", en["enrolment"])] = mw
         return {
             "press": pid,
             "result": "done",
@@ -3479,6 +3694,12 @@ class Service:
                 scope = "today"
             self._undone_presses.add(target_id)
             day_ver = self._bump_day(date_str)
+            mw = self._meta_writer(date_str, day_ver, self._current_now())
+            if mw is not None:
+                if t_meta.get("kind") == "usual":
+                    self._meta_writers[("usual_run", t_meta["period"], t_meta["weekday"], t_meta["run"])] = mw
+                else:
+                    self._meta_writers[("run_day_own", date_str, t_inp["run"])] = mw
             after_day = self._compute_day_snapshot(date_str)
             return {
                 "press": pid,

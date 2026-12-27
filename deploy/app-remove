@@ -123,7 +123,11 @@ def main(argv: list[str] | None = None) -> int:
     if res.returncode == 0:
         parts = res.stdout.strip().split(":")
         if len(parts) >= 5 and parts[4] == APP_GECOS:
-            subprocess.run(["userdel", APP_USER], capture_output=True, text=True)
+            del_res = subprocess.run(["userdel", APP_USER], capture_output=True, text=True)
+            if del_res.returncode != 0:
+                detail = (del_res.stderr or del_res.stdout).strip()
+                print(f"refused: failed to remove user {APP_USER}: {detail}", file=sys.stderr)
+                return 1
             removed.append(f"user:{APP_USER}")
         else:
             skipped.append(f"user:{APP_USER}")

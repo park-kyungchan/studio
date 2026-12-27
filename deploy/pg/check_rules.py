@@ -79,6 +79,15 @@ def verify_pg_log_settings_json(settings_json: str | dict[str, Any]) -> tuple[bo
 
 DEFAULT_PG_SRC = Path(__file__).resolve().parent
 
+EXPECTED_HBA_RULES: list[tuple[Any, ...]] = [
+    ("local", ["all"], ["studio"], None, None, "peer", ("map=studio_root",)),
+    ("local", ["studio"], ["studio_app"], None, None, "scram-sha-256", ()),
+]
+
+EXPECTED_IDENT_MAPPINGS: list[tuple[str, str, str]] = [
+    ("studio_root", "root", "studio"),
+]
+
 
 def _strip_comment(line: str) -> str:
     return line.split("#", 1)[0].strip()
@@ -128,11 +137,7 @@ def verify_pg_rules_json(
     ident_json: str,
     pg_src: Path | str | None = None,
 ) -> tuple[bool, str]:
-    """Compare live pg_hba_file_rules / pg_ident_file_mappings JSON with pg_src."""
-    try:
-        want_hba, want_ident = load_expected_rules(pg_src)
-    except (OSError, ValueError) as exc:
-        return False, str(exc)
+    """Compare live pg_hba_file_rules / pg_ident_file_mappings JSON (and pg_src if given) with pinned literals."""
     try:
         hba = json.loads(hba_json)
         ident = json.loads(ident_json)
@@ -144,9 +149,9 @@ def verify_pg_rules_json(
         return False, "pg_hba_file_rules contains an error entry"
     if any(not isinstance(r, dict) or r.get("error") is not None for r in ident):
         return False, "pg_ident_file_mappings contains an error entry"
-    if len(hba) != len(want_hba):
-        return False, f"pg_hba_file_rules count mismatch: got {len(hba)}, want {len(want_hba)}"
-    for r, w in zip(hba, want_hba):
+    if len(hba) != len(EXPECTED_HBA_RULES):
+        return False, f"pg_hba_file_rules count mismatch: got {len(hba)}, want {len(EXPECTED_HBA_RULES)}"
+    for r, w in zip(hba, EXPECTED_HBA_RULES):
         opts = tuple(r.get("options") or ())
         got = (
             r.get("type"),
@@ -159,12 +164,21 @@ def verify_pg_rules_json(
         )
         if got != w:
             return False, f"pg_hba_file_rules mismatch: got {got!r}, want {w!r}"
-    if len(ident) != len(want_ident):
-        return False, f"pg_ident_file_mappings count mismatch: got {len(ident)}, want {len(want_ident)}"
-    for im, wi in zip(ident, want_ident):
+    if len(ident) != len(EXPECTED_IDENT_MAPPINGS):
+        return False, f"pg_ident_file_mappings count mismatch: got {len(ident)}, want {len(EXPECTED_IDENT_MAPPINGS)}"
+    for im, wi in zip(ident, EXPECTED_IDENT_MAPPINGS):
         got_i = (im.get("map_name"), im.get("sys_name"), im.get("pg_username"))
         if got_i != wi:
             return False, f"pg_ident_file_mappings mismatch: got {got_i!r}, want {wi!r}"
+    if pg_src is not None:
+        try:
+            src_hba, src_ident = load_expected_rules(pg_src)
+        except (OSError, ValueError) as exc:
+            return False, str(exc)
+        if src_hba != EXPECTED_HBA_RULES:
+            return False, "pg_hba.conf source does not match pinned rules"
+        if src_ident != EXPECTED_IDENT_MAPPINGS:
+            return False, "pg_ident.conf source does not match pinned mappings"
     return True, ""
 
 

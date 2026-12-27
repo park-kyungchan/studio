@@ -64,7 +64,7 @@ def parse_workflow_job_ids(text: str) -> list[str]:
 
 
 def discover_test_modules(tests_dir: pathlib.Path = TESTS_DIR) -> set[str]:
-    return {f"tests.{p.stem}" for p in sorted(tests_dir.glob("test_*.py")) if p.is_file()}
+    return {f"tests.{p.stem}" for p in sorted(tests_dir.glob("test*.py")) if p.is_file()}
 
 
 def check_partitions(

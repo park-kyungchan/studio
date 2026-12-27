@@ -599,6 +599,34 @@ class WebDoorTests(unittest.TestCase):
             t.join(timeout=5)
             shutil.rmtree(sock_d, ignore_errors=True)
 
+    def test_12_h49_changes_lost_conn_returns_503_and_drops_conn(self) -> None:
+        from unittest import mock
+        from studio import db
+        from studio.service import OutcomeUnknown, StoreService
+
+        svc = StoreService(self.svc_dsn, long_poll_timeout=0.1)
+        try:
+            real_conn = svc._get_conn()
+
+            def flaky_one(sql: str, params: Any = None) -> Any:
+                if "'changes'" in sql:
+                    return ({"gen": 1, "version": 1},)
+                raise db.PGError("08006", "connection lost")
+
+            with mock.patch.object(real_conn, "one", side_effect=flaky_one):
+                with self.assertRaises(OutcomeUnknown):
+                    svc.request(
+                        "dev_head",
+                        "GET",
+                        "/api/changes?gen=0&date=2027-01-11&after=0",
+                        None,
+                        role="head",
+                        contract="2",
+                    )
+            self.assertIsNone(svc._conn)
+        finally:
+            svc.close()
+
 
 if __name__ == "__main__":
     unittest.main()

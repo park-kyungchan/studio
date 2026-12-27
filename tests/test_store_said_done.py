@@ -31,7 +31,7 @@ from typing import Any
 
 from studio import db
 from studio.fake.service import Service as FakeService
-from studio.rules import format_ts, parse_ts, weekday_of
+from studio.rules import format_ts, parse_ts, same_queue_writer, to_kst_date, weekday_of
 from studio.service import StoreService, has_control_char
 from studio.web import create_app_server
 from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
@@ -675,6 +675,8 @@ def _run_random_sequences(
         "offline_flushed": 0,
         "list_handed_lf": 0,
         "weekday_confirm": 0,
+        "late_meta_done": 0,
+        "late_meta_refused": 0,
     }
     base_ts = datetime(2027, 2, 8, 14, 0, 0, tzinfo=KST)
 
@@ -703,6 +705,32 @@ def _run_random_sequences(
         # Offline device state: dev -> list of queued press bodies (up to 6)
         offline_queues: dict[str, list[dict[str, Any]]] = {d: [] for d in devs}
         offline_since: dict[str, datetime | None] = {d: None for d in devs}
+        # Track last writer for H48/H52 meta actions (by version/saw, no clock condition).
+        def _mw_rec(dev_id: str, val: Any, day_s: str | None, day_ver: int | None, is_line: bool, saw_g: int, saw_d: int) -> dict[str, Any]:
+            return {
+                "device": dev_id,
+                "val": copy.deepcopy(val),
+                "day": day_s,
+                "day_version": day_ver,
+                "line": is_line,
+                "saw_gen": saw_g,
+                "saw_day": saw_d,
+            }
+
+        last_meta_writer: dict[tuple[Any, ...], dict[str, Any]] = {
+            ("usual_run", "term-2027-1", "thu", "r_h2"): _mw_rec("seed", {"van": "v4", "way": "home", "leaves": "17:00", "ends": "17:20", "cancelled": False}, None, None, True, 1, 0),
+            ("run_day", THU_DATE, "r_h2"): _mw_rec("seed", {"van": "v4", "way": "home", "leaves": "17:00", "ends": "17:20", "cancelled": False}, None, None, True, 1, 0),
+            ("guardian", "g05"): _mw_rec("seed", {"label": "Parent5", "phone": "010-0000-0005"}, None, None, True, 1, 0),
+            ("child_guardian", "c05", "g05"): _mw_rec("seed", {"relation": "mother", "is_contact": True, "may_call": True}, None, None, True, 1, 0),
+            ("enrolment_terms", "e05"): _mw_rec("seed", {"times_per_week": 4, "weekdays": ["mon", "thu", "tue", "wed"]}, None, None, True, 1, 0),
+            ("enrolment", "e05"): _mw_rec("seed", {"times_per_week": 4, "weekdays": ["mon", "thu", "tue", "wed"]}, None, None, True, 1, 0),
+        }
+        run_set_meta_by_pid: dict[str, tuple[tuple[Any, ...], str, Any]] = {}
+        live_day_ver: dict[str, int] = {}
+        dev_saw_day: dict[str, dict[str, int]] = {d: {} for d in devs}
+        last_en_end_val: dict[str, Any] = {}
+        dev_meta_was: dict[str, dict[tuple[Any, ...], Any]] = {d: {} for d in devs}
+        META_ACTIONS = ("run_set", "day_closed", "person_set", "short_name_set", "enrolment_set", "enrolment_end")
 
         before_days, before_usuals = _snapshot_all(svc, devs)
         dev_cache_days = {d: copy.deepcopy(before_days) for d in devs}
@@ -907,7 +935,32 @@ def _run_random_sequences(
             if kind == "undo":
                 t_pid = body["input"]["press"]
                 t_wseq = press_written_seq.get(t_pid) or {}
+                t_rs_meta = run_set_meta_by_pid.get(t_pid)
                 if res == "done":
+                    if t_rs_meta is not None:
+                        rs_mk, rs_date, rs_prev = t_rs_meta
+                        rs_dv = ans.get("day")
+                        if isinstance(rs_dv, int):
+                            live_day_ver[rs_date] = max(live_day_ver.get(rs_date, 0), rs_dv)
+                        if rs_mk[0] == "run_day":
+                            cur_r_obj = next((r for r in after_days[rs_date]["runs"] if r["run"] == rs_mk[2]), None)
+                            new_val_u = (
+                                {"van": cur_r_obj["van"], "way": cur_r_obj["way"], "leaves": cur_r_obj["leaves"], "ends": cur_r_obj.get("ends"), "cancelled": bool(cur_r_obj.get("cancelled"))}
+                                if cur_r_obj is not None else rs_prev
+                            )
+                        else:
+                            new_val_u = rs_prev
+                        last_meta_writer[rs_mk] = _mw_rec(
+                            dev, new_val_u, rs_date, rs_dv, bool(body["line"]), body["saw"]["gen"], body["saw"]["day"]
+                        )
+                        undone_pids.add(t_pid)
+                        run_set_meta_by_pid.pop(t_pid, None)
+                        if t_pid in undoable_presses:
+                            undoable_presses.remove(t_pid)
+                        counts["done"] += 1
+                        before_days, before_usuals = after_days, after_usuals
+                        sent_presses.append((dev, body, ans))
+                        return
                     # Rule 1: undo must NOT silently overwrite an un-undone newer decision on ANY field written by t_pid!
                     for fkey, t_seq in t_wseq.items():
                         prev_w = _active_last_writer(fkey)
@@ -967,6 +1020,131 @@ def _run_random_sequences(
                 else:
                     raise AssertionError(f"{ctx} undo unexpected: {ans}")
                 _assert_strip_shows_current(after_days, after_usuals, choice_meta, ctx=f"{ctx} after {kind} {pid}")
+                before_days, before_usuals = after_days, after_usuals
+                sent_presses.append((dev, body, ans))
+                return
+
+            if kind in META_ACTIONS:
+                inp_m = body["input"]
+                today_s = to_kst_date(server_now)
+                if kind == "run_set":
+                    target_date_m = inp_m["date"]
+                    mkeys = [
+                        (
+                            ("usual_run", inp_m["period"], inp_m["weekday"], inp_m["run"])
+                            if inp_m["kind"] == "usual"
+                            else ("run_day", inp_m["date"], inp_m["run"]),
+                            {"van": inp_m["van"], "way": inp_m["way"], "leaves": inp_m["leaves"], "ends": inp_m["ends"], "cancelled": inp_m["kind"] == "cancelled"},
+                            body.get("was"),
+                            True,
+                        )
+                    ]
+                elif kind == "day_closed":
+                    target_date_m = inp_m["date"]
+                    mkeys = [(("day_closed", inp_m["date"]), inp_m["state"], body.get("was"), True)]
+                elif kind == "person_set":
+                    target_date_m = today_s
+                    mkeys = [
+                        (("guardian", inp_m["person"]), {"label": inp_m["label"], "phone": inp_m["phone"]}, {"label": body["was"]["label"], "phone": body["was"]["phone"]}, True),
+                        (("child_guardian", inp_m["child"], inp_m["person"]), {"relation": inp_m["relation"], "is_contact": inp_m["is_contact"], "may_call": inp_m["may_call"]}, {"relation": body["was"]["relation"], "is_contact": body["was"]["is_contact"], "may_call": body["was"]["may_call"]}, True),
+                    ]
+                elif kind == "short_name_set":
+                    target_date_m = today_s
+                    cur_sn_m = last_meta_writer.get(("short_name", inp_m["short_name"]))
+                    mkeys = [(("short_name", inp_m["short_name"]), {"word": inp_m["word"], "child": inp_m["child"]}, body.get("was"), cur_sn_m is None)]
+                elif kind == "enrolment_set":
+                    target_date_m = inp_m["from"]
+                    en_ended = inp_m["enrolment"] in last_en_end_val
+                    et_mk = ("enrolment", inp_m["enrolment"]) if en_ended else ("enrolment_terms", inp_m["enrolment"])
+                    was_et_m = (
+                        {"times_per_week": body["was"]["times_per_week"], "weekdays": sorted(body["was"]["weekdays"])}
+                        if isinstance(body.get("was"), dict) and body["was"].get("weekdays") is not None
+                        else body.get("was")
+                    )
+                    mkeys = [(et_mk, {"times_per_week": inp_m["times_per_week"], "weekdays": sorted(inp_m["weekdays"])}, was_et_m, not en_ended)]
+                else:  # enrolment_end
+                    target_date_m = inp_m["left"]
+                    mkeys = [(("enrolment_end", inp_m["enrolment"]), {"left": inp_m["left"], "reason": inp_m["reason"]}, body.get("was"), False)]
+                if res == "done":
+                    if not body["line"]:
+                        for mk, want_v, was_v, is_complete in mkeys:
+                            pw = last_meta_writer.get(mk)
+                            if pw is None:
+                                continue
+                            if pw["val"] == want_v:
+                                continue
+                            if is_complete and pw["val"] == was_v:
+                                continue
+                            if same_queue_writer(pw, dev, False, body["saw"]):
+                                continue
+                            if is_complete:
+                                raise AssertionError(
+                                    f"{ctx} H52 {kind} {pid} silently overwrote {mk}: prev={pw} saw={body['saw']} was={was_v} want={want_v}"
+                                )
+                            if kind == "short_name_set":
+                                if was_v != pw["val"]["child"]:
+                                    raise AssertionError(
+                                        f"{ctx} H52 short_name_set {pid} overwrote changed child: prev={pw} was={was_v} want={want_v}"
+                                    )
+                            elif kind == "enrolment_end":
+                                if was_v != pw["val"]["left"]:
+                                    raise AssertionError(
+                                        f"{ctx} H52 enrolment_end {pid} overwrote changed left: prev={pw} was={was_v} want={want_v}"
+                                    )
+                            elif kind == "enrolment_set":
+                                cur_et_w = last_meta_writer.get(("enrolment_terms", inp_m["enrolment"]))
+                                if cur_et_w is not None and cur_et_w["val"] != was_v:
+                                    raise AssertionError(
+                                        f"{ctx} H52 enrolment_set {pid} overwrote changed terms: prev={cur_et_w} was={was_v} want={want_v}"
+                                    )
+                            if (
+                                pw["device"] != dev
+                                and pw["day"] == target_date_m
+                                and pw["day_version"] is not None
+                                and body["saw"]["day"] < pw["day_version"]
+                            ):
+                                raise AssertionError(
+                                    f"{ctx} H52 {kind} {pid} overwrote unseen {mk}: prev={pw} saw={body['saw']} was={was_v} want={want_v}"
+                                )
+                    dv_ans = ans.get("day")
+                    if isinstance(dv_ans, int):
+                        live_day_ver[target_date_m] = max(live_day_ver.get(target_date_m, 0), dv_ans)
+                    if kind == "run_set" and ans.get("undo"):
+                        mk_r, _, _, _ = mkeys[0]
+                        prev_w_r = last_meta_writer.get(mk_r)
+                        run_set_meta_by_pid[pid] = (mk_r, target_date_m, copy.deepcopy(prev_w_r["val"]) if prev_w_r is not None else None)
+                        undoable_presses.append(pid)
+                    if kind == "enrolment_end":
+                        last_en_end_val[inp_m["enrolment"]] = {"left": inp_m["left"], "reason": inp_m["reason"]}
+                        last_meta_writer[("enrolment", inp_m["enrolment"])] = _mw_rec(
+                            dev, {"left": inp_m["left"], "reason": inp_m["reason"]}, target_date_m, dv_ans, bool(body["line"]), body["saw"]["gen"], body["saw"]["day"]
+                        )
+                    elif kind == "enrolment_set":
+                        et_prev = last_meta_writer.get(("enrolment_terms", inp_m["enrolment"]))
+                        want_et_m = {"times_per_week": inp_m["times_per_week"], "weekdays": sorted(inp_m["weekdays"])}
+                        if et_prev is None or et_prev["val"] != want_et_m or (inp_m["enrolment"] in last_en_end_val):
+                            rec_et = _mw_rec(dev, want_et_m, target_date_m, dv_ans, bool(body["line"]), body["saw"]["gen"], body["saw"]["day"])
+                            last_meta_writer[("enrolment_terms", inp_m["enrolment"])] = rec_et
+                            last_meta_writer[("enrolment", inp_m["enrolment"])] = rec_et
+                    for mk, want_v, _, _ in mkeys:
+                        if mk in (("enrolment_terms", inp_m.get("enrolment")), ("enrolment", inp_m.get("enrolment"))):
+                            continue
+                        pw = last_meta_writer.get(mk)
+                        if pw is None or pw["val"] != want_v:
+                            last_meta_writer[mk] = _mw_rec(
+                                dev, want_v, target_date_m, dv_ans, bool(body["line"]), body["saw"]["gen"], body["saw"]["day"]
+                            )
+                    counts["late_meta_done" if not body["line"] else "done"] += 1
+                elif res == "refused":
+                    assert ans.get("code") == "changed_since", f"{ctx} {kind} unexpected refusal: {ans}"
+                    assert after_usuals == before_usuals, f"{ctx} {kind} refused changed usual!"
+                    for ds_c in ALL_CHECK_DATES:
+                        assert _norm_day_for_cmp(after_days[ds_c]) == _norm_day_for_cmp(before_days[ds_c]), (
+                            f"{ctx} {kind} refused changed {ds_c}!"
+                        )
+                    counts["late_meta_refused" if not body["line"] else "refused"] += 1
+                else:
+                    raise AssertionError(f"{ctx} {kind} unexpected result: {ans}")
                 before_days, before_usuals = after_days, after_usuals
                 sent_presses.append((dev, body, ans))
                 return
@@ -1132,6 +1310,8 @@ def _run_random_sequences(
                 _deliver(dev, qbody, f"{ctx_base}[q{idx_q}]", from_queue=True)
             dev_cache_days[dev] = copy.deepcopy(before_days)
             dev_cache_usuals[dev] = copy.deepcopy(before_usuals)
+            dev_meta_was[dev] = {k: copy.deepcopy(v["val"]) for k, v in last_meta_writer.items()}
+            dev_saw_day[dev] = dict(live_day_ver)
 
         for step_idx in range(steps_per_seq):
             # Advance clock: sometimes small, sometimes larger (up to ~40 min across offline periods).
@@ -1161,6 +1341,8 @@ def _run_random_sequences(
             if line and rng.random() < 0.7:
                 dev_cache_days[dev] = copy.deepcopy(before_days)
                 dev_cache_usuals[dev] = copy.deepcopy(before_usuals)
+                dev_meta_was[dev] = {k: copy.deepcopy(v["val"]) for k, v in last_meta_writer.items()}
+                dev_saw_day[dev] = dict(live_day_ver)
 
             choices_pool = [
                 "ride_set", "ride_set", "ride_set", "ride_set",
@@ -1169,6 +1351,7 @@ def _run_random_sequences(
                 "child_absent", "child_back",
                 "child_tell",
                 "list_handed",
+                "run_set", "day_closed", "person_set", "short_name_set", "enrolment_set", "enrolment_end",
             ]
             if undoable_presses:
                 choices_pool.extend(["undo", "undo", "undo"])
@@ -1288,6 +1471,62 @@ def _run_random_sequences(
                 was_val = cm_seen[cid]["tell"]
                 new_tell = rng.choice((None, "1반", "2반", "피아노"))
                 body = _make_press(pid, "child_tell", {"child": cid, "tell": new_tell}, was=was_val, pressed_at=dev_pressed_at, line=line)
+
+            elif kind == "run_set":
+                r_kind = rng.choice(("time_today", "cancelled", "usual"))
+                lv, en_t = rng.choice((("17:00", "17:20"), ("17:10", "17:30"), ("17:15", "17:35")))
+                van_r = rng.choice(("v3", "v4"))
+                def_r = {"van": "v4", "way": "home", "leaves": "17:00", "ends": "17:20", "cancelled": False}
+                if r_kind == "usual":
+                    was_val = dev_meta_was[dev].get(("usual_run", "term-2027-1", "thu", "r_h2"), def_r)
+                    inp = {"run": "r_h2", "kind": "usual", "date": THU_DATE, "period": "term-2027-1", "weekday": "thu", "van": van_r, "way": "home", "leaves": lv, "ends": en_t}
+                else:
+                    was_val = dev_meta_was[dev].get(("run_day", THU_DATE, "r_h2"), def_r)
+                    inp = {"run": "r_h2", "kind": r_kind, "date": THU_DATE, "van": van_r, "way": "home", "leaves": lv, "ends": en_t}
+                body = _make_press(pid, "run_set", inp, was=was_val, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get(THU_DATE, 0))
+
+            elif kind == "day_closed":
+                was_val = dev_meta_was[dev].get(("day_closed", "2027-05-05"))
+                body = _make_press(pid, "day_closed", {"date": "2027-05-05", "state": rng.choice(("closed", "open"))}, was=was_val, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get("2027-05-05", 0))
+
+            elif kind == "person_set":
+                g_was = dev_meta_was[dev].get(("guardian", "g05"), {"label": "Parent5", "phone": "010-0000-0005"})
+                lk_was = dev_meta_was[dev].get(("child_guardian", "c05", "g05"), {"relation": "mother", "is_contact": True, "may_call": True})
+                was_val = {**g_was, **lk_was}
+                body = _make_press(
+                    pid, "person_set",
+                    {"person": "g05", "label": "Parent5", "phone": rng.choice(("010-0000-0005", "010-0000-0055", "010-0000-0056")), "child": "c05", "relation": "mother", "is_contact": True, "may_call": rng.choice((True, False))},
+                    was=was_val, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get(to_kst_date(server_now), 0),
+                )
+
+            elif kind == "short_name_set":
+                sn_cur = dev_meta_was[dev].get(("short_name", "sn_rnd"))
+                was_val = sn_cur["child"] if isinstance(sn_cur, dict) else None
+                body = _make_press(
+                    pid, "short_name_set",
+                    {"short_name": "sn_rnd", "word": rng.choice(("별명1", "별명2")), "child": rng.choice(("c04", "c05"))},
+                    was=was_val, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get(to_kst_date(server_now), 0),
+                )
+
+            elif kind == "enrolment_set":
+                et_cur = dev_meta_was[dev].get(("enrolment_terms", "e05"))
+                was_val = et_cur if isinstance(et_cur, dict) and "times_per_week" in et_cur else {"times_per_week": 4, "weekdays": ["mon", "tue", "wed", "thu"]}
+                wds_e = rng.choice((["mon", "wed"], ["tue", "thu"], ["mon", "tue", "wed", "thu"]))
+                body = _make_press(
+                    pid, "enrolment_set",
+                    {"enrolment": "e05", "child": "c05", "subject": "music", "times_per_week": len(wds_e), "weekdays": wds_e, "from": "2027-03-01", "preview": False},
+                    was=was_val, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get("2027-03-01", 0),
+                )
+
+            elif kind == "enrolment_end":
+                ee_cur = dev_meta_was[dev].get(("enrolment_end", "e05"))
+                was_val = ee_cur["left"] if isinstance(ee_cur, dict) and "left" in ee_cur else None
+                left_e = rng.choice(("2027-03-15", "2027-03-20"))
+                body = _make_press(
+                    pid, "enrolment_end",
+                    {"enrolment": "e05", "left": left_e, "reason": rng.choice(("moved", "other"))},
+                    was=was_val, pressed_at=dev_pressed_at, line=line, day=dev_saw_day[dev].get(left_e, 0),
+                )
 
             else:  # stop_set
                 ds = MON_DATE

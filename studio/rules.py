@@ -285,6 +285,73 @@ def same_queue_writer(
     return True
 
 
+def offline_overwrite_decision(
+    *,
+    online: bool,
+    cur_val: Any,
+    was_val: Any,
+    want_val: Any,
+    writer: dict[str, Any] | None,
+    cur_device: str | None,
+    press_at: datetime,
+    cur_saw: dict[str, Any] | None = None,
+    target_date: str | None = None,
+    was_complete: bool = True,
+    can_noop: bool = True,
+    partial_diff: bool = False,
+) -> str:
+    """Return 'apply', 'noop', or 'refuse' for an offline-capable overwrite press.
+
+    When online is True, always returns 'apply'. For offline presses (online=False):
+    a) When can_noop and cur_val == want_val: 'noop' (done, nothing written).
+    b) When was_complete and cur_val == was_val: 'apply'.
+    c) When the last effective writer is this same device in the same queue: 'apply'.
+    d) When was_complete (and cur_val != was_val): 'refuse', whatever the times or writer.
+    e) When was does not cover everything (was_complete=False): 'refuse' if partial_diff
+       or if another device wrote after the version named by cur_saw; where the two
+       versions cannot be compared, 'refuse' as well: nothing shows that it was seen.
+    """
+    if online:
+        return "apply"
+    if can_noop and cur_val == want_val:
+        return "noop"
+    if was_complete and cur_val == was_val:
+        return "apply"
+    if same_queue_writer(writer, cur_device, online, cur_saw):
+        return "apply"
+    if was_complete:
+        return "refuse"
+    if partial_diff:
+        return "refuse"
+    if (
+        writer is not None
+        and cur_device
+        and writer.get("device") is not None
+        and writer.get("device") != cur_device
+    ):
+        w_gen = writer.get("gen")
+        w_day = writer.get("day")
+        w_ver = writer.get("day_version")
+        if (
+            cur_saw is not None
+            and cur_saw.get("gen") is not None
+            and cur_saw.get("day") is not None
+            and w_gen is not None
+            and w_ver is not None
+            and target_date is not None
+            and w_day == target_date
+        ):
+            s_gen = int(cur_saw["gen"])
+            s_day = int(cur_saw["day"])
+            if s_gen < int(w_gen):
+                return "refuse"
+            if s_gen == int(w_gen) and s_day < int(w_ver):
+                return "refuse"
+            return "apply"
+        return "refuse"
+    return "apply"
+
+
 def _writer_from_row(row: dict[str, Any]) -> dict[str, Any] | None:
     if row.get("device") is None:
         return None

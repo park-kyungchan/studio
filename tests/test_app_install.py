@@ -2115,6 +2115,92 @@ sys.exit(0)
                 r = self._run_install(*flags)
                 self.assertNotEqual(r.returncode, 0, bad_place)
 
+    def test_23_h49_skip_health_copy_timeout_and_userdel_failure(self) -> None:
+        # 1. --skip-health says health was not checked and is not "ok": true alone
+        r = self._run_install("--do", "--skip-health")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertFalse(out.get("health_checked", True))
+        self.assertFalse(out.get("ok", True))
+
+        # 2. _check_newest_copy passes --newest-only and turns TimeoutExpired into refusal
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("app_install_h49", str(APP_INSTALL))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        seen_argv: list[list[str]] = []
+
+        def fake_timeout(argv: list[str], **_kw: Any) -> Any:
+            seen_argv.append(argv)
+            raise subprocess.TimeoutExpired(argv, 120)
+
+        with mock.patch.object(mod.subprocess, "run", side_effect=fake_timeout):
+            with self.assertRaises(mod.InstallError) as ctx:
+                mod._check_newest_copy(REPO_ROOT, str(self.copy_settings), None)
+        self.assertIn("timed out", str(ctx.exception).lower())
+        self.assertIn("--newest-only", seen_argv[0])
+
+        # 3. app-remove fails and does not claim user removed when userdel fails
+        fake_bin = self.tmp / "fake_userdel_bin"
+        fake_bin.mkdir(exist_ok=True)
+        _write_exec(fake_bin / "userdel", "#!/bin/sh\necho 'user is busy' >&2\nexit 8\n")
+        env = self._env()
+        env["PATH"] = f"{fake_bin}:{env['PATH']}"
+        rem = subprocess.run(
+            [sys.executable, str(APP_REMOVE), "--root", str(self.root), "--do"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(rem.returncode, 0)
+        self.assertNotIn("user:studio-app", rem.stdout)
+
+        # 4. H50: skipped files warning in studio-copies.service does not fail install and shows count
+        missing_wd = self.tmp / "h50-wd"
+        cfg_path = self.tmp / "h50-copies.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "data_dir": str(self.root / "var/lib/studio"),
+                    "container": "studio-pg",
+                    "copy_place": str(self.copy_place),
+                    "recipients": [str(self.pub_key)],
+                    "must_not_undo_path": str(self.root / "var/lib/studio-app/must-not-undo.jsonl"),
+                    "work_dir": str(missing_wd),
+                }
+            ),
+            encoding="utf-8",
+        )
+        inbox = self.root / "var/lib/studio/inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        sym = inbox / "secret-sym"
+        sym.symlink_to("/etc/passwd")
+        fake_jc = self.tmp / "fake_jc_bin"
+        fake_jc.mkdir(exist_ok=True)
+        _write_exec(
+            fake_jc / "systemctl",
+            (self.stub_bin / "systemctl").read_text(encoding="utf-8").replace(
+                "    print(f\"ExecMainStatus={st.get('copies_exit', '0')}\")",
+                "    print(f\"ExecMainStatus={st.get('copies_exit', '0')}\")\n    print('InvocationID=abcdef1234567890abcdef1234567890')",
+            ),
+        )
+        _write_exec(
+            fake_jc / "journalctl",
+            "#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps({'ok': True, 'made': True, 'files_skipped': {'symlink': 1}}))\n",
+        )
+        env_h50 = self._env()
+        env_h50["PATH"] = f"{fake_jc}:{env_h50['PATH']}"
+        r_h50 = self._run_install("--do", "--skip-health", "--copy-settings", str(cfg_path), env=env_h50)
+        self.assertEqual(r_h50.returncode, 0, r_h50.stderr)
+        out_h50 = json.loads(r_h50.stdout.strip().splitlines()[-1])
+        self.assertEqual(out_h50.get("copies_service_result"), "success")
+        self.assertEqual(out_h50.get("files_skipped"), {"symlink": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

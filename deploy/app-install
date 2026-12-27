@@ -899,15 +899,21 @@ def _check_newest_copy(
     check_copy_cmd: str | None,
 ) -> None:
     if check_copy_cmd:
-        res = subprocess.run([check_copy_cmd], capture_output=True, text=True, timeout=60)
+        try:
+            res = subprocess.run([check_copy_cmd], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise InstallError("newest copy check timed out after 60s; refusing install") from None
     elif copy_settings:
-        res = subprocess.run(
-            [sys.executable, "-m", "studio.copies", "check", "--settings", copy_settings],
-            cwd=str(source),
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
+        try:
+            res = subprocess.run(
+                [sys.executable, "-m", "studio.copies", "check", "--settings", copy_settings, "--newest-only"],
+                cwd=str(source),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            raise InstallError("newest copy check timed out after 120s; refusing install") from None
     else:
         raise InstallError("freeze-schema is active: --copy-settings is required to verify newest copy")
     if res.returncode != 0:
@@ -1409,6 +1415,24 @@ def _print_plan(
         print("  copy settings:      (none)")
 
 
+def _extract_files_skipped(text: str) -> dict[str, int] | None:
+    for ln in reversed(text.splitlines()):
+        ln = ln.strip()
+        if not ln.startswith("{"):
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("files_skipped"), dict):
+            return {
+                k: v
+                for k, v in obj["files_skipped"].items()
+                if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+            }
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="app-install", allow_abbrev=False)
     p.add_argument("--do", dest="apply", action="store_true")
@@ -1706,6 +1730,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
         copies_service_result: str | None = None
+        copies_files_skipped: dict[str, int] | None = None
         if copies_timer_on:
             _systemctl("enable", "--now", "studio-copies.timer")
             try:
@@ -1739,7 +1764,7 @@ def main(argv: list[str] | None = None) -> int:
                 show_res = _systemctl(
                     "show",
                     "studio-copies.service",
-                    "--property=Result,ExecMainStatus,ExecMainCode,ActiveState,SubState",
+                    "--property=Result,ExecMainStatus,ExecMainCode,ActiveState,SubState,InvocationID",
                     check=False,
                     timeout=15,
                 )
@@ -1761,6 +1786,21 @@ def main(argv: list[str] | None = None) -> int:
             if sd_status and sd_status != "0":
                 raise InstallError(f"studio-copies.service failed: Result={sd_result}, ExecMainStatus={sd_status}")
             copies_service_result = sd_result or "success"
+            copies_files_skipped = _extract_files_skipped(start_res.stdout)
+            inv_id = props.get("InvocationID", "").strip()
+            if copies_files_skipped is None and inv_id and re.fullmatch(r"[0-9a-fA-F-]{8,64}", inv_id) and shutil.which("journalctl"):
+                try:
+                    jc_res = subprocess.run(
+                        ["journalctl", "--no-pager", "-o", "cat", "-n", "10", f"_SYSTEMD_INVOCATION_ID={inv_id}"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    if jc_res.returncode == 0:
+                        copies_files_skipped = _extract_files_skipped(jc_res.stdout)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
 
         try:
             pending_marker.unlink()
@@ -1775,7 +1815,8 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         out_obj: dict[str, Any] = {
-            "ok": True,
+            "ok": not a.skip_health,
+            "health_checked": not a.skip_health,
             "version": version,
             "install_id": install_id,
             "page": page_short,
@@ -1790,6 +1831,8 @@ def main(argv: list[str] | None = None) -> int:
         }
         if copies_service_result is not None:
             out_obj["copies_service_result"] = copies_service_result
+        if copies_files_skipped:
+            out_obj["files_skipped"] = copies_files_skipped
         print(json.dumps(out_obj, sort_keys=True))
         return 0
     except InstallError as exc:

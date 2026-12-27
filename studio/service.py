@@ -584,6 +584,24 @@ class StoreService:
                 try:
                     conn = self._get_conn()
                     info = conn.one("SELECT api.read($1::jsonb, 'changes', $2::date)", [sess, date_str])[0]
+                    cur_gen = int(info["gen"])
+                    cur_ver = int(info["version"])
+                    if cur_gen != req_gen or cur_ver > req_after:
+                        snap = conn.one("SELECT api.read($1::jsonb, 'day', $2::date)", [sess, date_str])[0]
+                        eff_now = parse_ts(snap["now"])
+                        day_obj = compute_day_from_snapshot(
+                            snap, eff_now, late_minutes=self._late_minutes, ready_minutes=self._ready_minutes
+                        )
+                        return 200, {
+                            "contract": CONTRACT_VERSION,
+                            "gen": cur_gen,
+                            "date": date_str,
+                            "after": req_after,
+                            "version": cur_ver,
+                            "changed": True,
+                            "day": day_obj,
+                        }
+                    return None, {"gen": cur_gen, "version": cur_ver}
                 except db.PGError as exc:
                     if exc.code in _CONN_LOST_CODES:
                         self._drop_conn()
@@ -595,24 +613,6 @@ class StoreService:
                 except BaseException:
                     self._drop_conn()
                     raise
-                cur_gen = int(info["gen"])
-                cur_ver = int(info["version"])
-                if cur_gen != req_gen or cur_ver > req_after:
-                    snap = conn.one("SELECT api.read($1::jsonb, 'day', $2::date)", [sess, date_str])[0]
-                    eff_now = parse_ts(snap["now"])
-                    day_obj = compute_day_from_snapshot(
-                        snap, eff_now, late_minutes=self._late_minutes, ready_minutes=self._ready_minutes
-                    )
-                    return 200, {
-                        "contract": CONTRACT_VERSION,
-                        "gen": cur_gen,
-                        "date": date_str,
-                        "after": req_after,
-                        "version": cur_ver,
-                        "changed": True,
-                        "day": day_obj,
-                    }
-                return None, {"gen": cur_gen, "version": cur_ver}
 
         deadline = time.monotonic() + self._long_poll_timeout
         with self._changes_cond:

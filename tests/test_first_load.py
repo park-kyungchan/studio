@@ -1162,6 +1162,13 @@ class FirstLoadTests(unittest.TestCase):
                 noisy_log = (Path(noisy_cluster.dir) / "log").read_text(encoding="utf-8", errors="replace")
                 self.assertIn(invented_noisy, noisy_log)
 
+            # H49: again --do also refuses noisy DB settings before touching rows.
+            r_again = _run_cli(["again", "--do", str(self.academy_file)], dsn=noisy_dsn)
+            self.assertNotEqual(r_again.returncode, 0)
+            self.assertIn("deploy/install", r_again.stdout)
+            with db.connect(noisy_dsn) as conn:
+                self.assertEqual(conn.one("SELECT count(*) FROM app.child")[0], 0)
+
             # Apply deploy/install's exact quiet logging settings and verify readback.
             with db.connect(noisy_dsn) as conn:
                 for stmt in cr.log_settings_alter_sql().splitlines():
@@ -1206,6 +1213,41 @@ class FirstLoadTests(unittest.TestCase):
                 self.assertNotIn(invented_quiet, quiet_log, f"invented name leaked into PG log:\n{quiet_log}")
         finally:
             noisy_cluster.stop()
+
+    def test_h49_scan_control_chars_hides_key_and_readback_order_independent(self) -> None:
+        from studio import first_load
+
+        wrong: list[dict[str, Any]] = []
+        first_load._scan_control_chars(wrong, {"secret_child_key": "bad\x00val"}, "child", 0, "")
+        self.assertTrue(wrong)
+        self.assertNotIn("secret_child_key", json.dumps(wrong))
+
+        # _verify_readback succeeds when DB returns rows in a different collation order
+        exp: dict[str, list[tuple[Any, ...]]] = {t: [] for t in first_load.TARGET_TABLES}
+        exp["person"] = [("p_1",), ("p_A",), ("p_a",)]
+
+        class FakeConn:
+            def query(self, sql: str) -> list[tuple[Any, ...]]:
+                if "FROM app.person " in sql:
+                    return [("p_a",), ("p_1",), ("p_A",)]
+                return []
+
+        first_load._verify_readback(FakeConn(), exp)  # type: ignore[arg-type]
+
+        # H50: _KNOWN_SCAN_KEYS holds every key from TOP_KEYS and every _check_keys call
+        import ast
+        tree = ast.parse(Path(first_load.__file__).read_text(encoding="utf-8"))
+        ck_keys: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_check_keys":
+                for arg in node.args[4:6]:
+                    if isinstance(arg, ast.Set):
+                        ck_keys.update(el.value for el in arg.elts if isinstance(el, ast.Constant) and isinstance(el.value, str))
+        self.assertTrue(first_load.TOP_KEYS <= first_load._KNOWN_SCAN_KEYS)
+        self.assertTrue(ck_keys <= first_load._KNOWN_SCAN_KEYS)
+        wrong_top: list[dict[str, Any]] = []
+        first_load._scan_control_chars(wrong_top, {"children": [{"label": "ok\x02"}]}, "children", 0, "")
+        self.assertEqual(wrong_top[0]["field"], "children[0].label")
 
 
 if __name__ == "__main__":

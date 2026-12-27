@@ -1,7 +1,7 @@
 # studio first installation (in order, no trial)
 Run as `root` from the repository checkout. Never run Mon-Fri 12:00-20:00 KST.
 
-1. **DB and login rules** (done on host): `sudo deploy/install` (`studio-pg`, network `none`, `pg_hba.conf`/`pg_ident.conf`, `studio init`).
+1. **DB, login rules, and quiet log settings** (run `deploy/install` of this version first, before `app-install`): `sudo deploy/install` (`studio-pg`, network `none`, `pg_hba.conf`/`pg_ident.conf`, quiet log settings, `studio init`).
 2. **Prepare `/etc/studio-copies/`** (`0700` root; kept by `app-remove`): `sudo deploy/app-install --prepare`.
 3. **Write `/etc/studio-copies/copies.json` (`0600` root)** (never copy `/root/.config/rclone/rclone.conf`; `studio-copies.service` loads it via `LoadCredential`):
    ```json
@@ -39,7 +39,7 @@ Run as `root` from the repository checkout. Never run Mon-Fri 12:00-20:00 KST.
 
 8. **Restore rehearsal** into an empty container cut off from the app:
    `export PG_SOCK=/var/run/postgresql PG_USER=postgres PG_DB=postgres RESTORE_CT=studio-restore-test COPY_PLACE=gdrive-lifecycle:vps-studio-backup-enc ARCHIVE=<archive> SESSION_KEY=/dev/shm/studio-skey`
-   and `docker run -d --rm --name "$RESTORE_CT" --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17`.
+   and `docker run -d --rm --name "$RESTORE_CT" --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a`.
    Session key from private key on stdin (fresh `/dev/shm` `GNUPGHOME` removed on exit, prints nothing of it, mode `0600`):
    ```bash
    (set -euo pipefail; umask 077; G=$(mktemp -d /dev/shm/studio-gpg.XXXXXX); trap 'GNUPGHOME="$G" gpgconf --kill all >/dev/null 2>&1 || true; rm -rf "$G"' EXIT INT TERM

@@ -11,4 +11,3 @@ test:
 	env -u DATABASE_URL python3 -m unittest $$(python3 ci/check_parts.py --job store_first_load) -v
 	env -u DATABASE_URL python3 -m unittest $$(python3 ci/check_parts.py --job store_said_done) -v
 	env -u DATABASE_URL python3 -m unittest $$(python3 ci/check_parts.py --job store_load) -v
-	ci/web
