@@ -36,6 +36,8 @@ from studio.rules import (
     pressed_presence_for_child,
     resolve_alias,
     resolve_child_day_states,
+    run_change_leaves_rides_without_run,
+    run_missing_for_ride,
     same_queue_writer,
     to_kst_date,
     usual_ride_field_writer,
@@ -1508,7 +1510,7 @@ def judge_and_build_rows(
             return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
         if scope == "today" and mode == "run" and run_id is not None:
             target_run = next((r for r in before_day["runs"] if r["run"] == run_id), None)
-            if target_run is None or (online and target_run.get("cancelled")):
+            if target_run is None or target_run.get("way") != way or (online and target_run.get("cancelled")):
                 return _pack({}, {"press": pid, "result": "refused", "code": "not_found"}, {})
             if online and target_run["phase"] == "over":
                 return _pack({}, {"press": pid, "result": "refused", "code": "run_over"}, {})
@@ -1537,6 +1539,7 @@ def judge_and_build_rows(
                         r["period"] == period_id
                         and r["weekday"] == wd
                         and r["run"] == run_id
+                        and r["way"] == way
                         and in_date_range(date_str, r.get("from", "0001-01-01"), r.get("to"))
                         for r in period_runs
                     ):
@@ -3282,6 +3285,8 @@ def judge_and_build_rows(
         )
         if dec == "refuse":
             return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
+        if existing_en is not None and existing_en.get("left") is not None:
+            return _pack({}, {"press": pid, "result": "refused", "code": "not_open"}, {})
         if dec == "noop":
             return _pack({}, {"press": pid, "result": "done", "scope": "from_date", "day": dv, "runs": [], "undo": False, "preview": preview}, {"date": from_date, "noop": True})
         rows = {
@@ -3380,6 +3385,8 @@ def judge_and_build_rows(
         )
         if dec == "refuse":
             return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
+        if en.get("left") is not None and left > en["left"]:
+            return _pack({}, {"press": pid, "result": "refused", "code": "not_open"}, {})
         if dec == "noop":
             return _pack({}, {"press": pid, "result": "done", "scope": "from_date", "day": dv, "runs": [], "undo": False}, {"date": left, "noop": True})
         rows = {
@@ -3852,6 +3859,14 @@ def judge_and_build_rows(
                     aft_s = sorted([_strip_run_internal(r) for r in aft_runs], key=lambda r: (r["from"], r["to"] or ""))
                     if not _json_value_equal(cur_s, aft_s):
                         return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
+                if run_change_leaves_rides_without_run(
+                    rides=extra.get("current_usual_rides_for_target") or [],
+                    period_id=t_meta["period"],
+                    weekday=t_meta["weekday"],
+                    run_id=t_meta["run"],
+                    prev_runs=t_meta.get("prev_runs") or [],
+                ):
+                    return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
                 if cur_runs:
                     rows["usual_run_supersede"] = [{"seq": int(r["seq"])} for r in cur_runs]
                 if t_meta.get("prev_runs"):
@@ -3876,6 +3891,8 @@ def judge_and_build_rows(
                         ov["undone"] = True
                 scope = "today"
             after_day = _eval_day(after_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
+            if run_missing_for_ride(before_day, after_day, t_inp["run"]):
+                return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
             _maybe_append_day_record(rows, date_str, after_day, after_state["version"])
             return _pack(
                 rows,

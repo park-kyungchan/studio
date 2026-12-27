@@ -1249,6 +1249,24 @@ class FirstLoadTests(unittest.TestCase):
         first_load._scan_control_chars(wrong_top, {"children": [{"label": "ok\x02"}]}, "children", 0, "")
         self.assertEqual(wrong_top[0]["field"], "children[0].label")
 
+    def test_h56_compare_skips_only_really_closed_and_warns_when_none(self) -> None:
+        from studio import first_load
+
+        day_open = {"closed": {"date": "2027-02-08", "kind": "own", "state": "open"}, "children": [], "runs": []}
+        day_undecided = {"closed": {"date": "2027-02-08", "kind": "own", "state": "undecided"}, "children": [], "runs": []}
+        day_closed = {"closed": {"date": "2027-02-08", "kind": "own", "state": "closed"}, "children": [], "runs": []}
+        rides = [{"period": "term-2027-1", "weekday": "mon", "child": "c01", "way": "home", "mode": "run", "run": "mon-r10", "from": "2027-01-04", "to": None}]
+
+        self.assertTrue(first_load._compare_day_lists_for_date("2027-02-08", "mon", "term-2027-1", day_open, rides))
+        self.assertTrue(first_load._compare_day_lists_for_date("2027-02-08", "mon", "term-2027-1", day_undecided, rides))
+        self.assertEqual(first_load._compare_day_lists_for_date("2027-02-08", "mon", "term-2027-1", day_closed, rides), [])
+
+        chk = first_load.check_data(self.academy, start_date="2020-01-01")
+        self.assertTrue(
+            any(d.get("code") == "no_days_compared" for d in chk["doubtful"]),
+            chk["doubtful"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

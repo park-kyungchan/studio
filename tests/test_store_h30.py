@@ -1206,9 +1206,27 @@ class StoreH30Tests(unittest.TestCase):
         self._set_clock("2027-02-08T13:10:00+09:00")
         for _, body in self._sample_presses_all_21():
             self.svc.request("phone", "POST", "/api/press", copy.deepcopy(body))
+        p_new_body = _make_press(
+            "h56_pnew",
+            "person_new",
+            {"person": "p_h56", "label": "임시 보호자", "phone": "010-0000-8811", "child": "c01", "relation": "aunt", "is_contact": True, "may_call": True},
+        )
+        p_set_body = _make_press(
+            "h56_pset",
+            "person_set",
+            {"person": "p_h56", "label": "바뀐 보호자", "phone": "010-0000-8822", "child": "c01", "relation": "aunt", "is_contact": True, "may_call": False},
+            was={"label": "임시 보호자", "phone": "010-0000-8811", "relation": "aunt", "is_contact": True, "may_call": True},
+            pressed_at="2027-02-08T13:05:00+09:00",
+        )
+        _, a_new = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(p_new_body))
+        self.assertEqual(a_new["result"], "done", a_new)
+        _, a_set = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(p_set_body))
+        self.assertEqual(a_set["result"], "done", a_set)
+        _, a_set_rep = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(p_set_body))
+        self.assertEqual(a_set_rep["result"], "already", a_set_rep)
         self.svc.freeze_day("phone", "2027-02-08")
 
-        needles: set[str] = set()
+        needles: set[str] = {"임시 보호자", "010-0000-8811", "바뀐 보호자", "010-0000-8822"}
         for c in self.academy["children"]:
             needles.add(c["label"])
             if c.get("tell"):
@@ -1223,6 +1241,8 @@ class StoreH30Tests(unittest.TestCase):
             needles.add(u["label"])
 
         with db.connect(self.admin_dsn) as conn:
+            was_val = conn.one("SELECT was_val FROM app.press WHERE id = 'h56_pset'")[0]
+            self.assertIsNone(was_val, f"person_set was_val not stripped: {was_val!r}")
             for tbl in NON_P_TABLES_H30:
                 rows = conn.query(f"SELECT row_to_json(t)::text FROM app.{tbl} t")
                 blob = "\n".join(r[0] for r in rows)

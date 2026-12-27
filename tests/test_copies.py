@@ -2277,6 +2277,20 @@ sys.exit(0)
         self.assertEqual(len(aside2), 2)
         self.assertIn("state", stderr_buf2.getvalue().lower())
 
+    def test_h56_run_due_makes_db_archive_when_mnu_damaged(self) -> None:
+        from studio.undo_list import MustNotUndoError
+
+        copies = self._copies_mod()
+        settings = copies.load_settings(self.settings_path)
+        store = copies.LocalCopyStore(self.copy_place)
+        mnu_p = Path(settings["must_not_undo_path"])
+        mnu_p.write_text("{damaged-json\n", encoding="utf-8")
+        t0 = datetime(2027, 1, 11, 5, 0, tzinfo=timezone.utc)
+        with self.assertRaises(MustNotUndoError):
+            copies.run_due(settings, now=t0, runner=self.runner, store=store)
+        db_archives = [n for n in store.list_files() if "-db." in n and n.endswith(".gpg")]
+        self.assertTrue(db_archives, "DB archive was not created when must-not-undo list was damaged")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1254,6 +1254,57 @@ def _build_ride_index(
     return idx
 
 
+def run_change_leaves_rides_without_run(
+    *,
+    rides: list[dict[str, Any]],
+    period_id: str,
+    weekday: str,
+    run_id: str,
+    prev_runs: list[dict[str, Any]],
+) -> bool:
+    """Return True if any active usual ride on (period, weekday, run) is not covered by prev_runs."""
+    for r in rides:
+        if r["period"] != period_id or r["weekday"] != weekday or r["mode"] != "run" or r["run"] != run_id:
+            continue
+        r_from, r_to = r["from"], r.get("to")
+        if r_to is not None and r_to < r_from:
+            continue
+        ivs = sorted(
+            (pr["from"], pr.get("to"))
+            for pr in prev_runs
+            if pr["period"] == period_id and pr["weekday"] == weekday and pr["run"] == run_id and pr["way"] == r["way"]
+        )
+        covered = False
+        cur_s: str | None = None
+        cur_e: str | None = None
+        for s, e in ivs:
+            if e is not None and e < s:
+                continue
+            if cur_s is None:
+                cur_s, cur_e = s, e
+            elif cur_e is None or s <= date_add_days(cur_e, 1):
+                cur_e = None if (cur_e is None or e is None) else max(cur_e, e)
+            else:
+                cur_s, cur_e = s, e
+            if cur_s <= r_from and (cur_e is None or (r_to is not None and cur_e >= r_to)):
+                covered = True
+                break
+        if not covered:
+            return True
+    return False
+
+
+def run_missing_for_ride(before_day: dict[str, Any], after_day: dict[str, Any], run_id: str) -> bool:
+    """Return True if run_id leaves after_day while a child on before_day rides it."""
+    if any(r["run"] == run_id for r in after_day["runs"]):
+        return False
+    return any(
+        (c["in"]["mode"] == "run" and c["in"]["run"] == run_id)
+        or (c["home"]["mode"] == "run" and c["home"]["run"] == run_id)
+        for c in before_day["children"]
+    )
+
+
 def _day_runs_for_date(
     period_id: str | None,
     weekday: str,
@@ -1471,14 +1522,12 @@ def _resolve_child_day_state(
     in_cancelled = (
         way_in["mode"] == "run"
         and way_in["run"] is not None
-        and way_in["run"] in runs_map
-        and runs_map[way_in["run"]]["cancelled"]
+        and (way_in["run"] not in runs_map or runs_map[way_in["run"]]["cancelled"])
     )
     home_cancelled = (
         way_home["mode"] == "run"
         and way_home["run"] is not None
-        and way_home["run"] in runs_map
-        and runs_map[way_home["run"]]["cancelled"]
+        and (way_home["run"] not in runs_map or runs_map[way_home["run"]]["cancelled"])
     )
 
     display_in = {"mode": "none", "run": None} if in_cancelled else {"mode": way_in["mode"], "run": way_in["run"]}

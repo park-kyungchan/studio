@@ -2098,11 +2098,15 @@ def _run_due_inner(
     s = store or make_store(settings)
     with _work_dir_lock(Path(settings["work_dir"])):
         undo_sync: dict[str, Any] | None = None
+        undo_err: Exception | None = None
         host_mnu = settings.get("must_not_undo_path")
         if host_mnu and Path(host_mnu).exists():
-            from studio.undo_list import sync_to_copy_place
+            from studio.undo_list import MustNotUndoError, sync_to_copy_place
 
-            undo_sync = sync_to_copy_place(host_mnu, s, best_effort=True, timeout_seconds=settings["timeout_seconds"])
+            try:
+                undo_sync = sync_to_copy_place(host_mnu, s, best_effort=True, timeout_seconds=settings["timeout_seconds"])
+            except MustNotUndoError as exc:
+                undo_err = exc
 
         state = _read_state(s, repair=True)
 
@@ -2168,6 +2172,8 @@ def _run_due_inner(
 
         if make_err is not None:
             raise make_err
+        if undo_err is not None:
+            raise undo_err
 
     made = bool(made_db or made_files)
     out: dict[str, Any] = {

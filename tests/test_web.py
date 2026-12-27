@@ -627,6 +627,38 @@ class WebDoorTests(unittest.TestCase):
         finally:
             svc.close()
 
+    def test_h56_refuses_non_socket_at_socket_path(self) -> None:
+        from studio.web import AppServer
+
+        d = Path(tempfile.mkdtemp(prefix="swh56-", dir="/tmp"))
+        try:
+            reg = d / "not_a_sock"
+            reg.write_text("keep-me", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                AppServer(
+                    socket_path=reg,
+                    static_dir=self.static_dir,
+                    origin=ORIGIN,
+                    dsn=self.svc_dsn,
+                    must_not_undo_path=self.mnu_path,
+                )
+            self.assertTrue(reg.exists())
+            self.assertEqual(reg.read_text(encoding="utf-8"), "keep-me")
+
+            sym = d / "dangling_sock"
+            sym.symlink_to(d / "missing_target")
+            with self.assertRaises(RuntimeError):
+                AppServer(
+                    socket_path=sym,
+                    static_dir=self.static_dir,
+                    origin=ORIGIN,
+                    dsn=self.svc_dsn,
+                    must_not_undo_path=self.mnu_path,
+                )
+            self.assertTrue(sym.is_symlink())
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

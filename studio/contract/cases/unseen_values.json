@@ -1531,6 +1531,131 @@
           ]
         }
       ]
+    },
+    {
+      "id": "h56_enrolment_end_later_refused",
+      "means": "Ending en01 on 2027-02-12, then trying to move it later to 2027-02-26 is refused with not_open and nothing is written; 2027-02-15 stays empty; enrolment_set on ended en01 is refused with not_open; moving it earlier to 2027-02-10 succeeds.",
+      "design": {
+        "section": "H56",
+        "point": "moving leaving day later and enrolment_set on ended enrolment refused with not_open"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:00:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h56_ee_1",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-12", "reason": "moved"},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T12:01:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h56_ee_later",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-26", "reason": "moved"},
+            "saw": {"gen": 1, "day": 1},
+            "was": "2027-02-12",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_open"}
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:05+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/enrolments",
+          "expect": [
+            {"path": "$.enrolments[?enrolment=en01].left", "eq": "2027-02-12"}
+          ]
+        },
+        {
+          "at": "2027-02-08T12:01:10+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-15",
+          "expect": [
+            {"path": "$.children[*].child", "not_contains": "c01"}
+          ]
+        },
+        {
+          "at": "2027-02-08T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h56_es_ended",
+            "action": "enrolment_set",
+            "input": {"enrolment": "en01", "child": "c01", "subject": "music", "times_per_week": 3, "weekdays": ["mon", "wed", "fri"], "from": "2027-02-22", "preview": false},
+            "saw": {"gen": 1, "day": 1},
+            "was": {"times_per_week": 5, "weekdays": ["mon", "tue", "wed", "thu", "fri"]},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_open"}
+          ]
+        },
+        {
+          "at": "2027-02-08T12:03:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h56_ee_earlier",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-10", "reason": "moved"},
+            "saw": {"gen": 1, "day": 1},
+            "was": "2027-02-12",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T12:03:05+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/enrolments",
+          "expect": [
+            {"path": "$.enrolments[?enrolment=en01].left", "eq": "2027-02-10"}
+          ]
+        }
+      ]
     }
   ]
 }

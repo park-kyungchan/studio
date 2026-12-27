@@ -1193,7 +1193,7 @@ END $$;
 CREATE OR REPLACE FUNCTION app._has_personal_was(p_action text, p_input jsonb DEFAULT NULL)
 RETURNS boolean
 LANGUAGE sql STABLE AS $$
-  SELECT p_action = 'child_tell'
+  SELECT p_action IN ('child_tell', 'person_set')
      OR (
        p_action = 'choice_set'
        AND p_input IS NOT NULL
@@ -3291,11 +3291,14 @@ BEGIN
             ) ORDER BY ud.seq
           )
           FROM app.usual_ride ud
-          WHERE ud.superseded_at IS NULL AND ud.period_id = (
-            SELECT ps.period_id FROM app.period_span ps
-             WHERE ps.from_day <= COALESCE(v_t_date::date, CURRENT_DATE)
-               AND (ps.to_day IS NULL OR ps.to_day >= COALESCE(v_t_date::date, CURRENT_DATE))
-             LIMIT 1
+          WHERE ud.superseded_at IS NULL AND ud.period_id = COALESCE(
+            NULLIF(v_target.meta->>'period', ''),
+            (
+              SELECT ps.period_id FROM app.period_span ps
+               WHERE ps.from_day <= COALESCE(v_t_date::date, CURRENT_DATE)
+                 AND (ps.to_day IS NULL OR ps.to_day >= COALESCE(v_t_date::date, CURRENT_DATE))
+               LIMIT 1
+            )
           )
         ), '[]'::jsonb),
         'target_issues', COALESCE((

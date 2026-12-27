@@ -1163,7 +1163,8 @@ def _run_random_sequences(
                                     last_meta_writer[("run_day", THU_DATE, "r_h2")] = copy.deepcopy(rec_m)
                     counts["late_meta_done" if not body["line"] else "done"] += 1
                 elif res == "refused":
-                    assert ans.get("code") == "changed_since", f"{ctx} {kind} unexpected refusal: {ans}"
+                    allowed_codes = ("changed_since", "not_open") if kind in ("enrolment_set", "enrolment_end") else ("changed_since",)
+                    assert ans.get("code") in allowed_codes, f"{ctx} {kind} unexpected refusal: {ans}"
                     assert after_usuals == before_usuals, f"{ctx} {kind} refused changed usual!"
                     for ds_c in ALL_CHECK_DATES:
                         assert _norm_day_for_cmp(after_days[ds_c]) == _norm_day_for_cmp(before_days[ds_c]), (

@@ -42,6 +42,8 @@ from studio.rules import (
     pressed_presence_for_child,
     request_has_control_char,
     resolve_child_day_states,
+    run_change_leaves_rides_without_run,
+    run_missing_for_ride,
     same_queue_writer,
     spans_overlap,
     to_kst_date,
@@ -1410,7 +1412,7 @@ class Service:
         # Refuse online only after the run is over (a gone run accepts with warning van_gone).
         if scope == "today" and mode == "run" and run_id is not None:
             target_run = next((r for r in before_day["runs"] if r["run"] == run_id), None)
-            if target_run is None or (online and target_run.get("cancelled")):
+            if target_run is None or target_run.get("way") != way or (online and target_run.get("cancelled")):
                 return {"press": pid, "result": "refused", "code": "not_found"}, {}
             if online and target_run["phase"] == "over":
                 return {"press": pid, "result": "refused", "code": "run_over"}, {}
@@ -1427,6 +1429,7 @@ class Service:
                         r["period"] == pid_check
                         and r["weekday"] == wd
                         and r["run"] == run_id
+                        and r["way"] == way
                         and in_date_range(date_str, r.get("from", "0001-01-01"), r.get("to"))
                         for r in self._academy["runs"]
                     ):
@@ -3179,6 +3182,8 @@ class Service:
         )
         if dec == "refuse":
             return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if existing is not None and existing.get("left") is not None:
+            return {"press": pid, "result": "refused", "code": "not_open"}, {}
         if dec == "noop":
             return {"press": pid, "result": "done", "scope": "from_date", "day": self._day_versions.get(from_date, 0), "runs": [], "undo": False, "preview": preview}, {"date": from_date}
         new_term = {
@@ -3252,6 +3257,8 @@ class Service:
         )
         if dec == "refuse":
             return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+        if en.get("left") is not None and left > en["left"]:
+            return {"press": pid, "result": "refused", "code": "not_open"}, {}
         if dec == "noop":
             return {"press": pid, "result": "done", "scope": "from_date", "day": self._day_versions.get(left, 0), "runs": [], "undo": False}, {"date": left}
         cid = self._resolve_alias(en["child"])
@@ -3703,16 +3710,27 @@ class Service:
         if t_act == "run_set":
             date_str = t_inp["date"]
             before_day = self._compute_day_snapshot(date_str)
+            saved_runs: list[dict[str, Any]] | None = None
             if t_meta.get("kind") == "usual":
                 period_id = t_meta["period"]
                 wd = t_meta["weekday"]
                 rid = t_meta["run"]
+                prev_runs = t_meta.get("prev_runs") or []
+                if run_change_leaves_rides_without_run(
+                    rides=self._academy["usual_rides"],
+                    period_id=period_id,
+                    weekday=wd,
+                    run_id=rid,
+                    prev_runs=prev_runs,
+                ):
+                    return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+                saved_runs = self._academy["runs"]
                 self._academy["runs"] = [
                     r
                     for r in self._academy["runs"]
                     if not (r["period"] == period_id and r["weekday"] == wd and r["run"] == rid)
                 ]
-                self._academy["runs"].extend(copy.deepcopy(t_meta["prev_runs"]))
+                self._academy["runs"].extend(copy.deepcopy(prev_runs))
                 scope = "from_date"
             else:
                 later_ov = [
@@ -3730,6 +3748,15 @@ class Service:
                     if ov["press"] == target_id:
                         ov["undone"] = True
                 scope = "today"
+            after_day = self._compute_day_snapshot(date_str)
+            if run_missing_for_ride(before_day, after_day, t_inp["run"]):
+                if saved_runs is not None:
+                    self._academy["runs"] = saved_runs
+                else:
+                    for ov in self._run_day_overrides:
+                        if ov["press"] == target_id:
+                            ov["undone"] = False
+                return {"press": pid, "result": "refused", "code": "changed_since"}, {}
             self._undone_presses.add(target_id)
             day_ver = self._bump_day(date_str)
             mw = self._meta_writer(date_str, day_ver, self._current_now())
