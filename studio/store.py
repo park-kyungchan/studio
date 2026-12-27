@@ -17,6 +17,7 @@ from studio.rules import (
     _guardian_link_map,
     _resolve_child_day_state,
     child_ids,
+    capture_told_usual_run,
     compute_confirm_preview,
     compute_day,
     compute_enrolment_preview,
@@ -26,14 +27,12 @@ from studio.rules import (
     date_add_days,
     enrolment_end_rides_cutoff,
     entries_differ,
-    filter_usual_entries_by_told,
     format_ts,
     in_date_range,
     issue_touched_by_other_press,
     issue_van_for_run,
     live_choice_current,
     later_field_decisions,
-    latest_told_usual_entries,
     newest_field_writer,
     offline_overwrite_decision,
     other_writer_after_saw,
@@ -1196,12 +1195,11 @@ def _capture_usual_runs(
             mask_not_called=True,
         )
         if view is not None and told_entries is not None:
-            prev_entries = latest_told_usual_entries(
-                inp_state["issues"], rid, rt["van"], date_str, inp_state["academy"]["periods"]
-            )
-            view = dict(
-                view,
-                entries=filter_usual_entries_by_told(view["entries"], told_entries, rid, aliases, prev_entries),
+            view = capture_told_usual_run(
+                usual_view=view, told_run=rt, told_entries=told_entries, issues=inp_state["issues"],
+                date_str=date_str, periods=inp_state["academy"]["periods"], usual_runs=inp_state["usual_runs"],
+                run_day_overrides=inp_state["run_day_overrides"], day_changes=inp_state["day_changes"],
+                arrivals=inp_state["arrivals"], aliases=aliases,
             )
         captured[rid] = _strip_usual_run_pii(view)
     return captured

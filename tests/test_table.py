@@ -18,8 +18,9 @@ from typing import Any, Callable
 from studio.fake.service import Service
 
 KST = timezone(timedelta(hours=9))
-TODAY = "2027-02-08"      # Monday
-LAST_WEEK = "2027-02-01"  # Previous Monday (same period)
+TODAY = "2027-02-08"          # Monday
+LAST_WEEK = "2027-02-01"      # Previous Monday (same period)
+TWO_WEEKS_AGO = "2027-01-25"  # Monday two weeks ago (same period)
 WEEKDAY = "mon"
 PERIOD = "p1"
 DEVICE = "dev_ph"
@@ -49,6 +50,10 @@ STATES: tuple[str, ...] = (
     "differs_no_copy",
     "usual_told",
     "exception_told_last_week",
+    "first_told_with_exception",
+    "removal_hidden_last_week",
+    "time_hidden_last_week",
+    "stop_hidden_last_week",
     "usual_changed_since",
 )
 
@@ -284,11 +289,60 @@ class _IssueRec:
     seq: int
     runs: dict[str, tuple[str, str]]  # run_id -> (van, leaves)
     entries: dict[str, frozenset[Entry]]
-    usual_lists: dict[str, RunList | None] = field(default_factory=dict)
     handed_at: datetime | None = None
     given_at: datetime | None = None
     withdrawn_at: datetime | None = None
     known: list[tuple[str, datetime, str]] = field(default_factory=list)  # (van, at, press_id)
+
+
+def _reckon_known_usual(
+    prev: RunList | None,
+    usual_rl: RunList | None,
+    told_rl: RunList,
+    *,
+    cancelled_today: bool,
+    today_only_off: set[str],
+) -> RunList | None:
+    """Reckon the usual list as the driver knows it after seeing `told_rl` (DESIGN 4.4)."""
+    if cancelled_today or told_rl.cancelled:
+        return prev
+
+    if usual_rl is not None and told_rl.van == usual_rl.van and told_rl.leaves == usual_rl.leaves:
+        known_van, known_leaves = usual_rl.van, usual_rl.leaves
+    elif prev is not None:
+        known_van, known_leaves = prev.van, prev.leaves
+    else:
+        known_van, known_leaves = told_rl.van, told_rl.leaves
+
+    usual_by_child: dict[str, Entry] = {e[0]: e for e in usual_rl.entries} if usual_rl is not None else {}
+    told_by_child: dict[str, Entry] = {e[0]: e for e in told_rl.entries}
+    prev_by_child: dict[str, Entry] = {e[0]: e for e in prev.entries} if prev is not None else {}
+
+    known_entries: list[Entry] = []
+
+    # Child in the usual: keep if told list shows identical entry; else keep prior entry if any.
+    for cid, u_entry in usual_by_child.items():
+        if cid in told_by_child and told_by_child[cid] == u_entry:
+            known_entries.append(u_entry)
+        elif cid in prev_by_child:
+            known_entries.append(prev_by_child[cid])
+
+    # Child known before and no longer in the usual: keep if told list still had it
+    # or if a change for that day only kept the child off this run.
+    for cid, p_entry in prev_by_child.items():
+        if cid in usual_by_child:
+            continue
+        if cid in told_by_child or cid in today_only_off:
+            known_entries.append(p_entry)
+
+    # Child on the told list for that day only that he never knew in the usual: omitted.
+
+    return RunList(
+        van=known_van,
+        leaves=known_leaves,
+        cancelled=False,
+        entries=frozenset(known_entries),
+    )
 
 
 class Tracker:
@@ -385,11 +439,9 @@ class Tracker:
                 by_run.setdefault(e["run"], []).append((e["child"], e["stop"], _recv_key(e["receive"]), e.get("at")))
             for rid, items in by_run.items():
                 ents[rid] = frozenset(items)
-            u_all = self.compute_lists(at_dt=t_dt, target_date=inp["date"], usual_only=True)
-            usual_snaps = {rid: u_all.get(rid) for rid in runs}
             self.issues[inp["issue"]] = _IssueRec(
                 issue=inp["issue"], date=inp["date"], seq=self._iseq,
-                runs=runs, entries=ents, usual_lists=usual_snaps, handed_at=t_dt,
+                runs=runs, entries=ents, handed_at=t_dt,
             )
             return
 
@@ -404,12 +456,10 @@ class Tracker:
                 by_run = {rid: [] for rid in runs}
                 for e in inp["entries"]:
                     by_run.setdefault(e["run"], []).append((e["child"], e["stop"], _recv_key(e["receive"]), e.get("at")))
-                u_all = self.compute_lists(at_dt=t_dt, target_date=inp["date"], usual_only=True)
-                usual_snaps = {rid: u_all.get(rid) for rid in runs}
                 self.issues[pid] = _IssueRec(
                     issue=pid, date=inp["date"], seq=self._iseq,
                     runs=runs, entries={rid: frozenset(v) for rid, v in by_run.items()},
-                    usual_lists=usual_snaps, given_at=t_dt,
+                    given_at=t_dt,
                 )
             return
 
@@ -438,12 +488,9 @@ class Tracker:
                     vid = cur_runs[rid][0] if rid in cur_runs else runs[rid][0]
                     if vid not in vans:
                         vans.append(vid)
-                u_all = self.compute_lists(at_dt=t_dt, target_date=inp["date"], usual_only=True)
-                usual_snaps = {rid: u_all.get(rid) for rid in runs}
                 self.issues[pid] = _IssueRec(
                     issue=pid, date=inp["date"], seq=self._iseq,
                     runs=runs, entries={rid: frozenset(v) for rid, v in by_run.items()},
-                    usual_lists=usual_snaps,
                     known=[(v, t_dt, pid) for v in vans],
                 )
             return
@@ -705,6 +752,87 @@ class Tracker:
                 entries.append(item)
         return run_meta, entries
 
+    def _run_way(self, rid: str, *, at_dt: datetime, target_date: str) -> str:
+        way = "home"
+        for r in self.base_academy["runs"]:
+            if r["run"] == rid:
+                way = r["way"]
+        for _pid, action, inp, _was, p_dt in self.press_log:
+            if p_dt > at_dt:
+                continue
+            if action == "run_set" and inp["run"] == rid:
+                if (inp["kind"] == "usual" and inp["date"] <= target_date) or (
+                    inp["kind"] != "usual" and inp["date"] == target_date
+                ):
+                    way = inp["way"]
+        return way
+
+    def _today_only_off(self, rid: str, *, at_dt: datetime, target_date: str) -> set[str]:
+        """Children kept off `rid` on `target_date` by a change for that day only (<= at_dt)."""
+        way = self._run_way(rid, at_dt=at_dt, target_date=target_date)
+        undone_by_at = {
+            inp["press"]
+            for _pid, act, inp, _was, p_dt in self.press_log
+            if act == "undo" and p_dt <= at_dt
+        }
+        aliases: dict[str, str] = {}
+
+        def _res(cid: str) -> str:
+            while cid in aliases:
+                cid = aliases[cid]
+            return cid
+
+        absent: dict[str, bool] = {}
+        came: set[str] = set()
+        in_changed_after_absent: dict[str, bool] = {}
+        last_absent_dt: dict[str, datetime] = {}
+        today_ride: dict[str, tuple[str, str | None]] = {}
+
+        for pid, action, inp, _was, p_dt in self.press_log:
+            if p_dt > at_dt or pid in undone_by_at or action == "undo":
+                continue
+            if action == "same_child":
+                keep = _res(inp["keep"])
+                merge = inp["merge"]
+                if keep != merge:
+                    aliases[merge] = keep
+
+        for pid, action, inp, _was, p_dt in self.press_log:
+            if p_dt > at_dt or pid in undone_by_at or action == "undo":
+                continue
+            if action == "child_absent" and inp["date"] == target_date:
+                cid = _res(inp["child"])
+                absent[cid] = True
+                last_absent_dt[cid] = p_dt
+                in_changed_after_absent[cid] = False
+            elif action == "child_back" and inp["date"] == target_date:
+                absent[_res(inp["child"])] = False
+            elif action == "came" and inp["date"] == target_date:
+                came.add(_res(inp["child"]))
+            elif action == "came_undo" and inp["date"] == target_date:
+                came.discard(_res(inp["child"]))
+            elif action == "ride_set" and inp["scope"] == "today" and inp["date"] == target_date and inp["way"] == way:
+                for raw in inp["children"]:
+                    cid = _res(raw)
+                    today_ride[cid] = (inp["mode"], inp.get("run"))
+                    if way == "in" and cid in last_absent_dt and p_dt > last_absent_dt[cid]:
+                        in_changed_after_absent[cid] = True
+
+        kept_off: set[str] = set()
+        for cid, is_abs in absent.items():
+            if not is_abs:
+                continue
+            if way == "in":
+                eff_abs = not (cid in came and in_changed_after_absent.get(cid, False))
+            else:
+                eff_abs = cid not in came
+            if eff_abs:
+                kept_off.add(cid)
+        for cid, (mode, run_id) in today_ride.items():
+            if mode != "run" or run_id != rid:
+                kept_off.add(cid)
+        return kept_off
+
     def expected_needs_all(self, now_dt: datetime) -> dict[str, set[str]]:
         cur_runs = self.compute_runs(at_dt=now_dt)
         cur_lists = self.compute_lists(at_dt=now_dt)
@@ -721,7 +849,7 @@ class Tracker:
                 iss for iss in self.issues.values()
                 if iss.withdrawn_at is None and rid in iss.runs and iss.date <= TODAY
             ]
-            told: list[ToldIssue] = []
+            raw_told: list[tuple[_IssueRec, datetime, datetime, datetime | None, str, RunList]] = []
             for iss in active_for_run:
                 r_van, r_leaves = iss.runs[rid]
                 rl = RunList(van=r_van, leaves=r_leaves, cancelled=False, entries=iss.entries[rid])
@@ -738,15 +866,34 @@ class Tracker:
                 told_times = ([iss.given_at] if iss.given_at is not None else []) + [k[1] for k in van_known]
                 order_at = max(told_times) if told_times else (iss.handed_at or min(k[1] for k in iss.known))
                 known_at = max(k[1] for k in van_known) if van_known else None
+                raw_told.append((iss, order_at, first_told_at, known_at, "known" if van_known else "given", rl))
+
+            raw_told.sort(key=lambda x: (x[0].date, x[1], x[0].seq))
+            told: list[ToldIssue] = []
+            prev_known_usual: RunList | None = None
+            for iss, order_at, first_told_at, known_at, kind, rl in raw_told:
+                u_all = self.compute_lists(at_dt=order_at, target_date=iss.date, usual_only=True)
+                usual_rl = u_all.get(rid)
+                day_run = self.compute_runs(at_dt=order_at, target_date=iss.date).get(rid)
+                cancelled_today = (day_run is not None and day_run[3]) or rl.cancelled
+                today_off = self._today_only_off(rid, at_dt=order_at, target_date=iss.date)
+                known_usual = _reckon_known_usual(
+                    prev_known_usual,
+                    usual_rl,
+                    rl,
+                    cancelled_today=cancelled_today,
+                    today_only_off=today_off,
+                )
+                prev_known_usual = known_usual
                 told.append(ToldIssue(
                     date=iss.date,
                     order_at=order_at,
                     first_told_at=first_told_at,
                     known_at=known_at,
                     seq=iss.seq,
-                    kind="known" if van_known else "given",
+                    kind=kind,
                     run_list=rl,
-                    usual_list=iss.usual_lists.get(rid),
+                    usual_list=known_usual,
                 ))
 
             today_active = [iss for iss in active_for_run if iss.date == TODAY]
@@ -991,6 +1138,46 @@ def _setup_tracker(ev: EventSpec, state: str) -> tuple[Tracker, dict[str, Any]]:
         tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "today", "date": LAST_WEEK}, was="st2")
         rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
         tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+    elif state == "first_told_with_exception":
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "today", "date": LAST_WEEK}, was="st2")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+    elif state == "removal_hidden_last_week":
+        tr.set_time(f"{TWO_WEEKS_AGO}T12:00:00+09:00")
+        rm0, ents0 = tr.issue_entries_input(["r1"], date_str=TWO_WEEKS_AGO)
+        tr.send("list_given", {"date": TWO_WEEKS_AGO, "runs": rm0, "entries": ents0, "without_text": True})
+        tr.set_time(f"{LAST_WEEK}T11:55:00+09:00")
+        was_k2 = [{"child": "k2", "mode": "run", "run": "r1", "stop": "st2", "receive": {"kind": "call", "who": "g2"}}]
+        tr.send("ride_set", {"children": ["k2"], "way": "home", "mode": "self", "scope": "from_date", "date": LAST_WEEK, "weekdays": [WEEKDAY]}, was=was_k2)
+        tr.set_time(f"{LAST_WEEK}T11:56:00+09:00")
+        was_k2_t = [{"child": "k2", "mode": "self", "run": None, "stop": None, "receive": {"kind": "call", "who": "g2"}}]
+        tr.send("ride_set", {"children": ["k2"], "way": "home", "mode": "run", "run": "r1", "stop": "st2", "receive": {"kind": "call", "who": "g2"}, "scope": "today", "date": LAST_WEEK}, was=was_k2_t)
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+    elif state == "time_hidden_last_week":
+        tr.set_time(f"{TWO_WEEKS_AGO}T12:00:00+09:00")
+        rm0, ents0 = tr.issue_entries_input(["r1"], date_str=TWO_WEEKS_AGO)
+        tr.send("list_given", {"date": TWO_WEEKS_AGO, "runs": rm0, "entries": ents0, "without_text": True})
+        tr.set_time(f"{LAST_WEEK}T11:55:00+09:00")
+        tr.send("run_set", {"run": "r1", "kind": "usual", "date": LAST_WEEK, "van": "va", "way": "home", "leaves": "15:40", "ends": "16:00", "period": PERIOD, "weekday": WEEKDAY}, was={"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False})
+        tr.set_time(f"{LAST_WEEK}T11:56:00+09:00")
+        tr.send("run_set", {"run": "r1", "kind": "time_today", "date": LAST_WEEK, "van": "va", "way": "home", "leaves": "15:50", "ends": "16:10"}, was={"van": "va", "way": "home", "leaves": "15:40", "ends": "16:00", "cancelled": False})
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
+    elif state == "stop_hidden_last_week":
+        tr.set_time(f"{TWO_WEEKS_AGO}T12:00:00+09:00")
+        rm0, ents0 = tr.issue_entries_input(["r1"], date_str=TWO_WEEKS_AGO)
+        tr.send("list_given", {"date": TWO_WEEKS_AGO, "runs": rm0, "entries": ents0, "without_text": True})
+        tr.set_time(f"{LAST_WEEK}T11:55:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st1", "scope": "from_date", "date": LAST_WEEK, "weekdays": [WEEKDAY]}, was="st2")
+        tr.set_time(f"{LAST_WEEK}T11:56:00+09:00")
+        tr.send("stop_set", {"child": "k2", "way": "home", "stop": "st2", "scope": "today", "date": LAST_WEEK}, was="st1")
+        tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
+        rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
+        tr.send("list_given", {"date": LAST_WEEK, "runs": rm, "entries": ents, "without_text": True})
     elif state == "usual_changed_since":
         tr.set_time(f"{LAST_WEEK}T12:00:00+09:00")
         rm, ents = tr.issue_entries_input(["r1"], date_str=LAST_WEEK)
@@ -1047,18 +1234,21 @@ def _fire_event(tr: Tracker, name: str, ctx: dict[str, Any]) -> tuple[str, dict[
         ans = tr.send("person_set", inp, was=was, press_id=pid)
         return pid, ans, [f"{t_str} person_set(g1, may_call=True)"]
     if name == "run_time":
-        was = {"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}
-        inp = {"run": "r1", "kind": "time_today", "date": TODAY, "van": "va", "way": "home", "leaves": "16:05", "ends": "16:25"}
+        cur_van, cur_leaves, cur_ends, cur_cancelled = tr.compute_runs(at_dt=tr.now_dt)["r1"]
+        was = {"van": cur_van, "way": "home", "leaves": cur_leaves, "ends": cur_ends, "cancelled": cur_cancelled}
+        inp = {"run": "r1", "kind": "time_today", "date": TODAY, "van": cur_van, "way": "home", "leaves": "16:05", "ends": "16:25"}
         ans = tr.send("run_set", inp, was=was, press_id=pid)
         return pid, ans, [f"{t_str} run_set(r1, time_today 16:05-16:25)"]
     if name == "run_van":
-        was = {"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}
-        inp = {"run": "r1", "kind": "time_today", "date": TODAY, "van": "vb", "way": "home", "leaves": "15:50", "ends": "16:10"}
+        cur_van, cur_leaves, cur_ends, cur_cancelled = tr.compute_runs(at_dt=tr.now_dt)["r1"]
+        was = {"van": cur_van, "way": "home", "leaves": cur_leaves, "ends": cur_ends, "cancelled": cur_cancelled}
+        inp = {"run": "r1", "kind": "time_today", "date": TODAY, "van": "vb", "way": "home", "leaves": cur_leaves, "ends": cur_ends}
         ans = tr.send("run_set", inp, was=was, press_id=pid)
-        return pid, ans, [f"{t_str} run_set(r1, van va->vb)"]
+        return pid, ans, [f"{t_str} run_set(r1, van {cur_van}->vb)"]
     if name == "run_cancelled":
-        was = {"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}
-        inp = {"run": "r1", "kind": "cancelled", "date": TODAY, "van": "va", "way": "home", "leaves": "15:50", "ends": "16:10"}
+        cur_van, cur_leaves, cur_ends, cur_cancelled = tr.compute_runs(at_dt=tr.now_dt)["r1"]
+        was = {"van": cur_van, "way": "home", "leaves": cur_leaves, "ends": cur_ends, "cancelled": cur_cancelled}
+        inp = {"run": "r1", "kind": "cancelled", "date": TODAY, "van": cur_van, "way": "home", "leaves": cur_leaves, "ends": cur_ends}
         ans = tr.send("run_set", inp, was=was, press_id=pid)
         return pid, ans, [f"{t_str} run_set(r1, cancelled)"]
     if name == "run_extra":
@@ -1079,8 +1269,9 @@ def _fire_event(tr: Tracker, name: str, ctx: dict[str, Any]) -> tuple[str, dict[
         ans = tr.send("receiver_set", inp, was={"kind": "call", "who": "g1"}, press_id=pid)
         return pid, ans, [f"{t_str} receiver_set(k1, g1_alt, from_date)"]
     if name == "run_usual":
-        was = {"van": "va", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}
-        inp = {"run": "r1", "kind": "usual", "date": TODAY, "van": "va", "way": "home", "leaves": "16:05", "ends": "16:25", "period": PERIOD, "weekday": WEEKDAY}
+        cur_van, cur_leaves, cur_ends, cur_cancelled = tr.compute_runs(at_dt=tr.now_dt)["r1"]
+        was = {"van": cur_van, "way": "home", "leaves": cur_leaves, "ends": cur_ends, "cancelled": cur_cancelled}
+        inp = {"run": "r1", "kind": "usual", "date": TODAY, "van": cur_van, "way": "home", "leaves": "16:05", "ends": "16:25", "period": PERIOD, "weekday": WEEKDAY}
         ans = tr.send("run_set", inp, was=was, press_id=pid)
         return pid, ans, [f"{t_str} run_set(r1, usual 16:05-16:25)"]
     if name == "weekday_confirm":

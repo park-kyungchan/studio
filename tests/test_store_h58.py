@@ -584,6 +584,164 @@ class _H58Mixin:
         v_after = self._run_obj()["version"]
         self.assertEqual(v_before, v_after)
 
+    def _h59a_tell(self, date_str: str, tag: str, minute: int = 10) -> None:
+        ts_h = f"{date_str}T13:{minute:02d}:00+09:00"
+        ts_g = f"{date_str}T13:{minute:02d}:30+09:00"
+        self._at(ts_h)
+        gen, dv = self._day_ver(date_str)
+        r = self._run_obj(RUN, date_str)
+        runs = [{"run": RUN, "leaves": r["leaves"], "van": r["van"]}]
+        _, ans = self._send("phone", _press(f"{tag}_h", "list_handed", {"issue": f"iss_{tag}", "date": date_str, "runs": runs, "entries": _entries_from_run(r), "text": tag}, pressed_at=ts_h, gen=gen, day=dv))
+        self.assertEqual(ans.get("result"), "done", ans)
+        self._at(ts_g)
+        _, ans = self._send("phone", _press(f"{tag}_g", "list_given", {"issues": [f"iss_{tag}"]}, pressed_at=ts_g, gen=gen, day=dv))
+        self.assertEqual(ans.get("result"), "done", ans)
+
+    def test_h59a_cases(self) -> None:
+        mon1, mon2, mon3, mon4 = "2027-02-01", "2027-02-08", "2027-02-15", "2027-02-22"
+        rm_c13 = {"children": ["c13"], "way": "home", "date": mon2, "scope": "from_date", "weekdays": ["mon"], "mode": "self", "run": None}
+        w_c13_run = [{"child": "c13", "mode": "run", "run": RUN, "stop": "pl03", "receive": {"kind": "alone"}}]
+        w_c13_self = [{"child": "c13", "mode": "self", "run": None, "stop": "pl03", "receive": {"kind": "alone"}}]
+
+        # Case 1: removed from usual from mon2, rides mon2 today only -> mon3 asks with c13 out
+        self._h59a_tell(mon1, "h59_1m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_1rm", "ride_set", rm_c13, was=w_c13_run, pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self.assertEqual(self._send("phone", _press("h59_1td", "ride_set", {"children": ["c13"], "way": "home", "date": mon2, "scope": "today", "mode": "run", "run": RUN}, was=w_c13_self, pressed_at=f"{mon2}T12:01:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_1m2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        r3 = self._run_obj(RUN, mon3)
+        self.assertIn("give", r3["needs"])
+        self.assertIn("c13", {e["child"] for e in r3["has"]["entries"]} - {e["child"] for e in r3["entries"]})
+
+        # Case 2: removed from usual without exception, told -> mon3 quiet
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_2m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_2rm", "ride_set", rm_c13, was=w_c13_run, pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_2m2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertEqual(self._run_obj(RUN, mon3)["needs"], [])
+
+        # Case 3: removed from usual and absent on mon2 -> mon3 asks
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_3m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_3rm", "ride_set", rm_c13, was=w_c13_run, pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self.assertEqual(self._send("phone", _press("h59_3ab", "child_absent", {"child": "c13", "date": mon2}, was="none", pressed_at=f"{mon2}T12:01:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_3m2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertIn("give", self._run_obj(RUN, mon3)["needs"])
+
+        # Case 4: usual departure moves 15:50->16:20 from mon2, mon2 stays 15:50 -> mon3 asks, mon4 quiet
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_4m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_4mv", "run_set", {"date": mon2, "kind": "usual", "period": "term-2027-1", "weekday": "mon", "run": RUN, "van": "v2", "way": "home", "leaves": "16:20", "ends": "16:40"}, was={"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}, pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self.assertEqual(self._send("phone", _press("h59_4td", "run_set", {"date": mon2, "kind": "time_today", "run": RUN, "van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10"}, was={"van": "v2", "way": "home", "leaves": "16:20", "ends": "16:40", "cancelled": False}, pressed_at=f"{mon2}T12:01:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_4m2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertIn("give", self._run_obj(RUN, mon3)["needs"])
+        self._h59a_tell(mon3, "h59_4m3")
+        self._at(f"{mon4}T12:00:00+09:00")
+        self.assertEqual(self._run_obj(RUN, mon4)["needs"], [])
+
+        # Case 5: departure 16:10 on mon2 only, usual unchanged -> mon3 quiet
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_5m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_5td", "run_set", {"date": mon2, "kind": "time_today", "run": RUN, "van": "v2", "way": "home", "leaves": "16:10", "ends": "16:30"}, was={"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}, pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_5m2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertEqual(self._run_obj(RUN, mon3)["needs"], [])
+
+        # Case 6: cancelled on mon2 only and told -> mon3 quiet; with usual time move -> mon3 asks
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_6m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_6cn", "run_set", {"date": mon2, "kind": "cancelled", "run": RUN, "van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10"}, was={"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}, pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_6m2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertEqual(self._run_obj(RUN, mon3)["needs"], [])
+
+        # Case 6b: usual departure moves from mon2 and run cancelled on mon2 only -> mon3 asks
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_6bm1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_6bmv", "run_set", {"date": mon2, "kind": "usual", "period": "term-2027-1", "weekday": "mon", "run": RUN, "van": "v2", "way": "home", "leaves": "16:20", "ends": "16:40"}, was={"van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "cancelled": False}, pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self.assertEqual(self._send("phone", _press("h59_6bcn", "run_set", {"date": mon2, "kind": "cancelled", "run": RUN, "van": "v2", "way": "home", "leaves": "16:20", "ends": "16:40"}, was={"van": "v2", "way": "home", "leaves": "16:20", "ends": "16:40", "cancelled": False}, pressed_at=f"{mon2}T12:01:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_6bm2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertIn("give", self._run_obj(RUN, mon3)["needs"])
+
+        # Case 7: first list ever told holds stop for that day only -> asks once, then quiet
+        self.tearDown(); self.setUp()
+        self._at(f"{mon1}T12:00:00+09:00")
+        g, d = self._day_ver(mon1)
+        self.assertEqual(self._send("phone", _press("h59_7td", "stop_set", {"child": "c13", "way": "home", "date": mon1, "scope": "today", "stop": "pl05"}, was="pl03", pressed_at=f"{mon1}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon1, "h59_7m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        self.assertIn("give", self._run_obj(RUN, mon2)["needs"])
+        self._h59a_tell(mon2, "h59_7m2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertEqual(self._run_obj(RUN, mon3)["needs"], [])
+
+        # Case 8: guest on mon2 only -> mon3 quiet
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_8m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_8g", "ride_set", {"children": ["c02"], "way": "home", "date": mon2, "scope": "today", "mode": "run", "run": RUN}, was=[{"child": "c02", "mode": "run", "run": "mon-r08", "stop": "pl02", "receive": {"kind": "call", "who": "p02g"}}], pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_8m2")
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertEqual(self._run_obj(RUN, mon3)["needs"], [])
+
+        # Case 9: two lists told on mon2, second after exception undone -> mon3 quiet
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_9m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_9td", "stop_set", {"child": "c13", "way": "home", "date": mon2, "scope": "today", "stop": "pl05"}, was="pl03", pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_9m2a", 10)
+        self._at(f"{mon2}T13:15:00+09:00")
+        self.assertEqual(self._send("phone", _press("h59_9u", "undo", {"press": "h59_9td"}, pressed_at=f"{mon2}T13:15:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._h59a_tell(mon2, "h59_9m2b", 20)
+        self._at(f"{mon3}T12:00:00+09:00")
+        self.assertEqual(self._run_obj(RUN, mon3)["needs"], [])
+
+        # Case 10: withdrawn list on mon2 counts for nothing on mon3 (even after offline list_given)
+        self.tearDown(); self.setUp()
+        self._h59a_tell(mon1, "h59_10m1")
+        self._at(f"{mon2}T12:00:00+09:00")
+        g, d = self._day_ver(mon2)
+        self.assertEqual(self._send("phone", _press("h59_10mv", "stop_set", {"child": "c13", "way": "home", "date": mon2, "scope": "from_date", "weekdays": ["mon"], "stop": "pl04"}, was="pl03", pressed_at=f"{mon2}T12:00:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._at(f"{mon2}T13:10:00+09:00")
+        g, d = self._day_ver(mon2)
+        r2 = self._run_obj(RUN, mon2)
+        self.assertEqual(self._send("phone", _press("h59_10h", "list_handed", {"issue": "iss_h59_10", "date": mon2, "runs": [{"run": RUN, "leaves": r2["leaves"], "van": r2["van"]}], "entries": _entries_from_run(r2), "text": "x"}, pressed_at=f"{mon2}T13:10:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self.assertEqual(self._send("phone", _press("h59_10w", "list_withdrawn", {"issues": ["iss_h59_10"]}, pressed_at=f"{mon2}T13:11:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self.assertEqual(self._send("phone", _press("h59_10g", "list_given", {"issues": ["iss_h59_10"]}, line=False, pressed_at=f"{mon2}T13:12:00+09:00", gen=g, day=d))[1].get("result"), "done")
+        self._at(f"{mon3}T12:00:00+09:00")
+        r3 = self._run_obj(RUN, mon3)
+        self.assertIn("give", r3["needs"])
+        self.assertEqual(r3["has"]["from_date"], mon1)
+
+    def test_h59a_run_missing_skips_withdrawn(self) -> None:
+        from studio.rules import run_missing_for_ride
+        before = {
+            "children": [],
+            "runs": [{"run": RUN, "van": "v2", "has": None}],
+            "issues": [{"issue": "w1", "handed_at": f"{MON}T12:00:00+09:00", "given_at": None, "withdrawn_at": f"{MON}T12:01:00+09:00", "known": [], "entries": [{"run": RUN, "child": "c13"}]}],
+        }
+        self.assertFalse(run_missing_for_ride(before, {"runs": []}, RUN))
+
 
 class TestH58Fake(_H58Mixin, unittest.TestCase):
     kind = "fake"

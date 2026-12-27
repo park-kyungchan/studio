@@ -23,6 +23,7 @@ from studio.rules import (
     _day_runs_for_date,
     _guardian_link_map,
     _resolve_child_day_state,
+    capture_told_usual_run,
     compute_confirm_preview,
     compute_day,
     compute_enrolment_preview,
@@ -32,14 +33,12 @@ from studio.rules import (
     date_add_days,
     enrolment_end_rides_cutoff,
     entries_differ,
-    filter_usual_entries_by_told,
     format_ts,
     in_date_range,
     issue_touched_by_other_press,
     issue_van_for_run,
     live_choice_current,
     later_field_decisions,
-    latest_told_usual_entries,
     newest_field_writer,
     offline_overwrite_decision,
     other_writer_after_saw,
@@ -2369,12 +2368,11 @@ class Service:
                 mask_not_called=True,
             )
             if view is not None and told_entries is not None:
-                prev_entries = latest_told_usual_entries(
-                    self._issues, rid, rt["van"], date_str, self._academy["periods"]
-                )
-                view = dict(
-                    view,
-                    entries=filter_usual_entries_by_told(view["entries"], told_entries, rid, self._aliases, prev_entries),
+                view = capture_told_usual_run(
+                    usual_view=view, told_run=rt, told_entries=told_entries, issues=self._issues,
+                    date_str=date_str, periods=self._academy["periods"], usual_runs=self._academy["runs"],
+                    run_day_overrides=self._run_day_overrides, day_changes=self._day_changes,
+                    arrivals=self._arrivals, aliases=self._aliases,
                 )
             captured[rid] = view
         return captured
@@ -2490,7 +2488,7 @@ class Service:
                     d = found["date"]
                     if d not in before_by_date:
                         before_by_date[d] = self._compute_day_snapshot(d)
-                    if found["given_at"] is None:
+                    if found["given_at"] is None and found.get("withdrawn_at") is None:
                         found["given_at"] = format_ts(press_ts)
                         given_issues.append(iid)
                     touched_dates.add(d)

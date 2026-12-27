@@ -409,68 +409,96 @@ def issue_touched_by_other_press(issue: dict[str, Any], creator_press_id: str) -
     return any(k.get("_press") != creator_press_id for k in (issue.get("known") or []))
 
 
-def latest_told_usual_entries(
-    issues: list[dict[str, Any]],
-    run_id: str,
-    van_id: str,
-    date_str: str,
-    periods: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Return usual_runs[run_id].entries from latest told issue on date_str or earlier same-weekday in same period."""
-    wd = weekday_of(date_str)
-    cur_p = period_for_date(periods, date_str)
+def _latest_told_usual_run(
+    issues: list[dict[str, Any]], run_id: str, van_id: str, date_str: str, periods: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Return usual_runs[run_id] from latest non-withdrawn told issue today or earlier same-weekday in same period."""
+    wd, cur_p = weekday_of(date_str), period_for_date(periods, date_str)
     pid = cur_p["period"] if cur_p is not None else None
-    active = [iss for iss in issues if iss.get("withdrawn_at") is None and _issue_run_meta(iss, run_id) is not None]
-    best_today = [
-        iss for iss in active
-        if iss["date"] == date_str and (iss.get("given_at") is not None or _issue_known_for_van(iss, van_id) is not None)
+    active = [
+        iss for iss in issues
+        if iss.get("withdrawn_at") is None and _issue_run_meta(iss, run_id) is not None
+        and (iss.get("given_at") is not None or _issue_known_for_van(iss, van_id) is not None)
+        and (iss.get("usual_runs") or {}).get(run_id) is not None
     ]
-    if best_today:
-        best_today.sort(key=lambda i: _issue_told_sort_key(i, van_id))
-        ur = (best_today[-1].get("usual_runs") or {}).get(run_id)
-        return list(ur.get("entries") or []) if ur is not None else []
+    today = sorted((iss for iss in active if iss["date"] == date_str), key=lambda i: _issue_told_sort_key(i, van_id))
+    if today:
+        return today[-1]["usual_runs"][run_id]
     if pid is None:
-        return []
+        return None
     earlier: dict[str, list[dict[str, Any]]] = {}
     for iss in active:
-        if iss["date"] >= date_str or weekday_of(iss["date"]) != wd:
-            continue
-        p = period_for_date(periods, iss["date"])
-        if p is None or p["period"] != pid:
-            continue
-        if iss.get("given_at") is None and _issue_known_for_van(iss, van_id) is None:
-            continue
-        if (iss.get("usual_runs") or {}).get(run_id) is None:
-            continue
-        earlier.setdefault(iss["date"], []).append(iss)
+        if iss["date"] < date_str and weekday_of(iss["date"]) == wd:
+            p = period_for_date(periods, iss["date"])
+            if p is not None and p["period"] == pid:
+                earlier.setdefault(iss["date"], []).append(iss)
     if not earlier:
-        return []
-    cands = sorted(earlier[max(earlier.keys())], key=lambda i: _issue_told_sort_key(i, van_id))
-    return list((cands[-1].get("usual_runs") or {})[run_id].get("entries") or [])
+        return None
+    return sorted(earlier[max(earlier)], key=lambda i: _issue_told_sort_key(i, van_id))[-1]["usual_runs"][run_id]
 
 
-def filter_usual_entries_by_told(
-    usual_entries: list[dict[str, Any]],
-    told_entries: list[dict[str, Any]],
-    run_id: str,
+def _kept_off_run_for_day(
+    cid: str, run_id: str, way: str, date_str: str,
+    day_changes: list[dict[str, Any]], arrivals: list[dict[str, Any]], aliases: dict[str, str] | None = None,
+) -> bool:
+    cids, way_aspect = child_ids(cid, aliases), ("way_in" if way == "in" else "way_home")
+    last_way, absent_at = None, None
+    for ch in sorted((c for c in day_changes if c["date"] == date_str and c["child"] in cids), key=lambda c: (c["at"], c["seq"])):
+        if ch["aspect"] == "presence":
+            absent_at = ch["at"] if ch["value"] == "absent" else None
+        elif ch["aspect"] == way_aspect:
+            last_way = ch
+    c_arrs = [a for a in arrivals if a["date"] == date_str and a["child"] in cids]
+    undone = {a["arrival_press"] for a in c_arrs if a["kind"] == "came_undo"}
+    has_came = any(a["kind"] == "came" and a["press"] not in undone for a in c_arrs)
+    if absent_at is not None and (not has_came or (way == "in" and (last_way is None or last_way["at"] <= absent_at))):
+        return True
+    if last_way is not None:
+        val = last_way.get("value") or {}
+        if val.get("mode") != "run" or val.get("run") != run_id:
+            return True
+    return False
+
+
+def capture_told_usual_run(
+    *, usual_view: dict[str, Any] | None, told_run: dict[str, Any], told_entries: list[dict[str, Any]],
+    issues: list[dict[str, Any]], date_str: str, periods: list[dict[str, Any]], usual_runs: list[dict[str, Any]],
+    run_day_overrides: list[dict[str, Any]], day_changes: list[dict[str, Any]], arrivals: list[dict[str, Any]],
     aliases: dict[str, str] | None = None,
-    prev_usual_entries: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """Keep a usual entry only when told carried that exact entry; else carry forward last told."""
-    told_keys = {
-        _entry_key({**e, "child": resolve_alias(e["child"], aliases)})
-        for e in told_entries
-        if e.get("run") == run_id
-    }
-    prev_by_child = {resolve_alias(e["child"], aliases): e for e in (prev_usual_entries or ())}
-    out: list[dict[str, Any]] = []
-    for ue in usual_entries:
+) -> dict[str, Any] | None:
+    """Return the usual run (van, leaves, entries) as the driver knows it after told_run (DESIGN 4.4)."""
+    if usual_view is None:
+        return None
+    rid = usual_view["run"]
+    prev = _latest_told_usual_run(issues, rid, usual_view["van"], date_str, periods)
+    ovs = sorted((ov for ov in run_day_overrides if ov["date"] == date_str and ov["run"] == rid and not ov.get("undone")), key=lambda ov: (ov["at"], ov["seq"]))
+    if ovs and ovs[-1]["kind"] == "cancelled":
+        return dict(prev, entries=list(prev.get("entries") or [])) if prev is not None else None
+    if told_run["van"] == usual_view["van"] and told_run["leaves"] == usual_view["leaves"]:
+        van, leaves = usual_view["van"], usual_view["leaves"]
+    elif prev is not None:
+        van, leaves = prev["van"], prev["leaves"]
+    else:
+        van, leaves = told_run["van"], told_run["leaves"]
+    p = period_for_date(periods, date_str)
+    rinfo = _day_runs_for_date(p["period"] if p is not None else None, weekday_of(date_str), usual_runs, [], date_str, None).get(rid)
+    way = rinfo["way"] if rinfo is not None else "home"
+    told_for_run = [e for e in told_entries if e.get("run") == rid]
+    told_keys = {_entry_key({**e, "child": resolve_alias(e["child"], aliases)}) for e in told_for_run}
+    told_cids = {resolve_alias(e["child"], aliases) for e in told_for_run}
+    prev_by_child = {resolve_alias(e["child"], aliases): e for e in ((prev.get("entries") or ()) if prev is not None else ())}
+    usual_cids, out = set(), []
+    for ue in usual_view["entries"]:
         cid = resolve_alias(ue["child"], aliases)
+        usual_cids.add(cid)
         if _entry_key({**ue, "child": cid}) in told_keys:
             out.append(ue)
         elif cid in prev_by_child:
             out.append(prev_by_child[cid])
-    return out
+    for cid, pe in prev_by_child.items():
+        if cid not in usual_cids and (cid in told_cids or _kept_off_run_for_day(cid, rid, way, date_str, day_changes, arrivals, aliases)):
+            out.append(pe)
+    return {"run": rid, "van": van, "leaves": leaves, "entries": out}
 
 
 def _candidate_field_value(row: dict[str, Any], field: str) -> Any:
@@ -1435,7 +1463,8 @@ def run_missing_for_ride(before_day: dict[str, Any], after_day: dict[str, Any], 
         return True
     has_time = parse_ts(has["time"]) if has is not None else None
     return any(
-        iss.get("handed_at") is not None
+        iss.get("withdrawn_at") is None
+        and iss.get("handed_at") is not None
         and iss.get("given_at") is None
         and _issue_known_for_van(iss, r["van"]) is None
         and (has_time is None or parse_ts(iss["handed_at"]) > has_time)
