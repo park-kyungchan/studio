@@ -23,7 +23,7 @@ from studio.rules import (
     _day_runs_for_date,
     _guardian_link_map,
     _resolve_child_day_state,
-    capture_told_usual_run,
+    compute_issue_teaches_for_run,
     compute_confirm_preview,
     compute_day,
     compute_enrolment_preview,
@@ -216,6 +216,7 @@ class Service:
         self._weekday_states: dict[tuple[str, str], dict[str, str]] = {}
         self._deleted_children: set[str] = set()
         self._aliases: dict[str, str] = {}
+        self._alias_times: dict[str, datetime] = {}
         self._meta_writers: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._arrivals_used = False
         self._cur_device: str | None = None
@@ -263,6 +264,7 @@ class Service:
         self._fresh_rides = {}
         self._deleted_children = set()
         self._aliases = {}
+        self._alias_times = {}
         self._meta_writers = {}
         self._arrivals_used = False
         self._seq = 0
@@ -520,7 +522,9 @@ class Service:
                 return p
         return None
 
-    def _snapshot_run_views_at(self, date_str: str, cutoff_ts: datetime) -> dict[str, dict[str, Any]]:
+    def _snapshot_run_views_at(
+        self, date_str: str, cutoff_ts: datetime, *, exclude_undone: bool = False
+    ) -> dict[str, dict[str, Any]]:
         """Recompute run lists as they stood at cutoff_ts by replaying facts pressed <= cutoff_ts."""
         if self._computing_snapshot:
             return {}
@@ -529,6 +533,8 @@ class Service:
             self._snapshot_cache_len = len(self._facts)
 
         # Issue/ack facts never affect computed run entries, van, leaves, or cancelled state.
+        # Per DESIGN 4.4 points 7-8: only van_gone (exclude_undone=True) drops presses undone by now;
+        # every other look back (cutoff/late, missed, ready) sees the list as it stood at cutoff_ts.
         skip_actions = ("list_handed", "list_given", "list_withdrawn", "driver_knows")
         included_idx: list[int] = []
         all_included = True
@@ -539,12 +545,27 @@ class Service:
                 act = f["body"]["action"]
                 if act in skip_actions:
                     continue
+                pid_f = f["body"]["press"]
+                if exclude_undone:
+                    if pid_f in self._undone_presses:
+                        all_included = False
+                        continue
+                    if act == "undo" and f["body"]["input"].get("press") in self._undone_presses:
+                        all_included = False
+                        continue
+                rec_f = self._press_records.get(pid_f)
+                if rec_f is not None:
+                    f_res = rec_f["answer"].get("result")
+                    if f_res in ("refused", "stale"):
+                        continue
+                    if f_res == "choose" and not rec_f["answer"].get("runs"):
+                        continue
                 if true_moment(f["body"]["pressed_at"], f["body"]["clock_off"]) <= cutoff_ts:
                     included_idx.append(i)
                 else:
                     all_included = False
 
-        key = (date_str, tuple(included_idx))
+        key = (date_str, exclude_undone, tuple(included_idx))
         cached = self._snapshot_cache.get(key)
         if cached is not None:
             return cached
@@ -654,6 +675,7 @@ class Service:
             reference_today=to_kst_date(eff_now),
             arrivals_used=self._arrivals_used,
             aliases=self._aliases,
+            alias_times=self._alias_times,
             day_presses=None if self._computing_snapshot else self._day_presses_for(date_str),
             snapshot_at_fn=snap_fn,
             cutoff_ts=now_dt,
@@ -2353,7 +2375,7 @@ class Service:
         runs_list: list[dict[str, str]],
         told_entries: list[dict[str, Any]] | None = None,
     ) -> dict[str, dict[str, Any] | None]:
-        """Capture each run's usual list (without exceptions) as it stands on date_str."""
+        """Capture what each run in this single issue teaches, fixed at creation time."""
         captured: dict[str, dict[str, Any] | None] = {}
         for rt in runs_list:
             rid = rt["run"]
@@ -2368,8 +2390,8 @@ class Service:
                 mask_not_called=True,
             )
             if view is not None and told_entries is not None:
-                view = capture_told_usual_run(
-                    usual_view=view, told_run=rt, told_entries=told_entries, issues=self._issues,
+                view = compute_issue_teaches_for_run(
+                    usual_view=view, told_run=rt, told_entries=told_entries,
                     date_str=date_str, periods=self._academy["periods"], usual_runs=self._academy["runs"],
                     run_day_overrides=self._run_day_overrides, day_changes=self._day_changes,
                     arrivals=self._arrivals, aliases=self._aliases,
@@ -3155,6 +3177,7 @@ class Service:
         if keep != merge:
             # Keep merge out of _deleted_children so aliased history (changes, arrivals, issues) resolves to keep.
             self._aliases[merge] = keep
+            self._alias_times[merge] = self._current_now()
             for cg in self._academy["child_guardians"]:
                 if cg["child"] == merge and not any(
                     x["child"] == keep and x["person"] == cg["person"] for x in self._academy["child_guardians"]
@@ -3799,6 +3822,7 @@ class Service:
                 for ov in self._run_day_overrides:
                     if ov["press"] == target_id:
                         ov["undone"] = True
+                        ov["undone_at"] = press_ts
                 scope = "today"
             after_day = self._compute_day_snapshot(date_str)
             if run_missing_for_ride(before_day, after_day, t_inp["run"]):
@@ -3808,6 +3832,7 @@ class Service:
                     for ov in self._run_day_overrides:
                         if ov["press"] == target_id:
                             ov["undone"] = False
+                            ov.pop("undone_at", None)
                 return {"press": pid, "result": "refused", "code": "changed_since"}, {}
             self._undone_presses.add(target_id)
             day_ver = self._bump_day(date_str)

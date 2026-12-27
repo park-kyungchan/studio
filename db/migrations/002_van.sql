@@ -692,6 +692,15 @@ LANGUAGE sql STABLE AS $$
   SELECT COALESCE((SELECT jsonb_object_agg(ca.merged_child_id, ca.keep_child_id) FROM app.child_alias ca), '{}'::jsonb);
 $$;
 
+CREATE OR REPLACE FUNCTION app._alias_times_map() RETURNS jsonb
+LANGUAGE sql STABLE AS $$
+  SELECT COALESCE((
+    SELECT jsonb_object_agg(ca.merged_child_id, COALESCE(p.effective_at, ca.created_at))
+      FROM app.child_alias ca
+      LEFT JOIN app.press p ON ca.press_id IS NOT NULL AND p.id = ca.press_id
+  ), '{}'::jsonb);
+$$;
+
 CREATE OR REPLACE FUNCTION app._current_stop() RETURNS jsonb
 LANGUAGE sql STABLE AS $$
   WITH latest_per_level AS (
@@ -902,8 +911,70 @@ BEGIN
              jsonb_each(CASE WHEN jsonb_typeof(li.usual_runs_json) = 'object' THEN li.usual_runs_json ELSE '{}'::jsonb END) ur,
              jsonb_array_elements(CASE WHEN jsonb_typeof(ur.value->'entries') = 'array' THEN ur.value->'entries' ELSE '[]'::jsonb END) ue
        WHERE (ue->>'child') = ANY(v_cids)
+      UNION
+      SELECT li.id AS iid
+        FROM app.list_issue li,
+             jsonb_each(CASE WHEN jsonb_typeof(li.usual_runs_json) = 'object' THEN li.usual_runs_json ELSE '{}'::jsonb END) ur,
+             jsonb_array_elements_text(CASE WHEN jsonb_typeof(ur.value->'keep') = 'array' THEN ur.value->'keep' ELSE '[]'::jsonb END) uk
+       WHERE uk = ANY(v_cids)
     ) s
    WHERE iid IS NOT NULL;
+
+  -- Clear deleted child mentions from list_issue.usual_runs_json (entries and keep).
+  IF COALESCE(array_length(v_aff_issues, 1), 0) > 0 THEN
+    UPDATE app.list_issue li
+       SET usual_runs_json = COALESCE((
+         SELECT jsonb_object_agg(
+           ur.key,
+           CASE
+             WHEN jsonb_typeof(ur.value) = 'object' THEN
+               CASE
+                 WHEN ur.value ? 'keep' THEN
+                   jsonb_set(
+                     jsonb_set(
+                       ur.value,
+                       '{entries}',
+                       COALESCE((
+                         SELECT jsonb_agg(ue)
+                           FROM jsonb_array_elements(
+                             CASE WHEN jsonb_typeof(ur.value->'entries') = 'array' THEN ur.value->'entries' ELSE '[]'::jsonb END
+                           ) ue
+                          WHERE NOT ((ue->>'child') = ANY(v_cids))
+                       ), '[]'::jsonb)
+                     ),
+                     '{keep}',
+                     COALESCE((
+                       SELECT jsonb_agg(to_jsonb(uk))
+                         FROM jsonb_array_elements_text(
+                           CASE WHEN jsonb_typeof(ur.value->'keep') = 'array' THEN ur.value->'keep' ELSE '[]'::jsonb END
+                         ) uk
+                        WHERE NOT (uk = ANY(v_cids))
+                     ), '[]'::jsonb)
+                   )
+                 ELSE
+                   jsonb_set(
+                     ur.value,
+                     '{entries}',
+                     COALESCE((
+                       SELECT jsonb_agg(ue)
+                         FROM jsonb_array_elements(
+                           CASE WHEN jsonb_typeof(ur.value->'entries') = 'array' THEN ur.value->'entries' ELSE '[]'::jsonb END
+                         ) ue
+                        WHERE NOT ((ue->>'child') = ANY(v_cids))
+                     ), '[]'::jsonb)
+                   )
+               END
+             ELSE ur.value
+           END
+         )
+         FROM jsonb_each(
+           CASE WHEN jsonb_typeof(li.usual_runs_json) = 'object' THEN li.usual_runs_json ELSE '{}'::jsonb END
+         ) ur
+       ), '{}'::jsonb)
+     WHERE li.id = ANY(v_aff_issues)
+       AND jsonb_typeof(li.usual_runs_json) = 'object'
+       AND li.usual_runs_json <> '{}'::jsonb;
+  END IF;
 
   -- Scrub child P columns (row stays as tombstone so FKs hold and old presses answer gone).
   UPDATE app.child
@@ -1570,6 +1641,7 @@ BEGIN
                li.handed_at,
                li.given_at,
                li.runs_json,
+               li.usual_runs_json,
                (li.id = ANY(v_withdrawn_issues)) AS maybe_w
           FROM app.list_issue li
          WHERE li.day < p_day
@@ -1588,6 +1660,7 @@ BEGIN
                c.seq,
                c.day,
                c.handed_at,
+               c.given_at AS raw_given_at,
                CASE
                  WHEN c.maybe_w THEN (SELECT et.eff_withdrawn FROM app._issue_effective_times(c.seq) et)
                  ELSE NULL
@@ -1596,6 +1669,22 @@ BEGIN
                  WHEN c.given_at IS NOT NULL AND NOT c.maybe_w THEN c.given_at
                  ELSE (SELECT et.eff_given FROM app._issue_effective_times(c.seq) et)
                END AS eff_g,
+               CASE
+                 WHEN c.handed_at IS NOT NULL THEN NULL
+                 ELSE (
+                   SELECT dk.effective_at
+                     FROM app.driver_known dk
+                    WHERE dk.issue_id = c.id
+                      AND dk.press_id = c.id
+                      AND NOT EXISTS (
+                        SELECT 1 FROM app.press up
+                         WHERE up.action = 'undo'
+                           AND up.result = 'done'
+                           AND up.input_ids->>'press' = dk.press_id
+                      )
+                    ORDER BY dk.seq ASC LIMIT 1
+                 )
+               END AS creator_k,
                CASE
                  WHEN c.given_at IS NOT NULL AND c.handed_at IS NOT NULL THEN NULL
                  ELSE (
@@ -1609,28 +1698,46 @@ BEGIN
                            AND up.input_ids->>'press' = dk.press_id
                       )
                  )
-               END AS eff_k
+               END AS eff_k,
+               c.usual_runs_json->(rj->>'run') AS ur
           FROM cand c
           CROSS JOIN LATERAL jsonb_array_elements(c.runs_json) rj
          WHERE (rj->>'run') = ANY(v_needed_runs)
       ),
-      latest AS (
-        SELECT DISTINCT ON (s.run_id) s.run_id, s.seq
+      active_scored AS (
+        SELECT s.run_id,
+               s.seq,
+               s.day,
+               COALESCE(s.handed_at, s.creator_k, s.raw_given_at, s.eff_k) AS ord_at,
+               (
+                 s.eff_g IS NOT NULL
+                 AND s.eff_g < (p_day::timestamp AT TIME ZONE 'Asia/Seoul')
+                 AND jsonb_typeof(s.ur) = 'object'
+                 AND COALESCE((s.ur->>'usual_pair')::boolean, true)
+                 AND (NOT (s.ur ? 'keep') OR jsonb_array_length(s.ur->'keep') = 0)
+               ) AS is_barrier
           FROM scored s
          WHERE s.eff_w IS NULL
            AND (s.eff_g IS NOT NULL OR s.eff_k IS NOT NULL)
-         ORDER BY s.run_id,
-                  s.day DESC,
-                  COALESCE(s.handed_at, s.eff_g, s.eff_k) DESC,
-                  s.seq DESC
+      ),
+      windowed AS (
+        SELECT a.run_id,
+               a.seq,
+               a.is_barrier,
+               SUM(CASE WHEN a.is_barrier THEN 1 ELSE 0 END) OVER (
+                 PARTITION BY a.run_id
+                 ORDER BY a.day DESC, a.ord_at DESC, a.seq DESC
+                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+               ) AS barriers_after
+          FROM active_scored a
       )
-      SELECT COALESCE(array_agg(DISTINCT l.run_id), ARRAY[]::text[]),
-             COALESCE(array_agg(DISTINCT l.seq), ARRAY[]::bigint[])
+      SELECT COALESCE(array_agg(DISTINCT w.run_id) FILTER (WHERE w.is_barrier), ARRAY[]::text[]),
+             COALESCE(array_agg(DISTINCT w.seq) FILTER (WHERE COALESCE(w.barriers_after, 0) = 0), ARRAY[]::bigint[])
         INTO v_found_runs, v_prior_seqs
-        FROM latest l;
+        FROM windowed w;
 
-      -- Phase 2: only for runs not found in the recent window, look back across
-      -- the full period using the GIN index on runs_json (O(log N) for runs with no issues).
+      -- Phase 2: only for runs without a complete given-before-today barrier in the recent window,
+      -- look back across the full period using the GIN index on runs_json.
       IF v_recent_from > v_min_span_from THEN
         SELECT COALESCE(array_agg(r), ARRAY[]::text[]) INTO v_missing_runs
           FROM unnest(v_needed_runs) r
@@ -1644,6 +1751,7 @@ BEGIN
                    li.day,
                    li.handed_at,
                    li.given_at,
+                   li.usual_runs_json,
                    (li.id = ANY(v_withdrawn_issues)) AS maybe_w
               FROM unnest(v_missing_runs) AS mr(run_id)
               JOIN app.list_issue li
@@ -1664,6 +1772,7 @@ BEGIN
                    c.seq,
                    c.day,
                    c.handed_at,
+                   c.given_at AS raw_given_at,
                    CASE
                      WHEN c.maybe_w THEN (SELECT et.eff_withdrawn FROM app._issue_effective_times(c.seq) et)
                      ELSE NULL
@@ -1672,6 +1781,22 @@ BEGIN
                      WHEN c.given_at IS NOT NULL AND NOT c.maybe_w THEN c.given_at
                      ELSE (SELECT et.eff_given FROM app._issue_effective_times(c.seq) et)
                    END AS eff_g,
+                   CASE
+                     WHEN c.handed_at IS NOT NULL THEN NULL
+                     ELSE (
+                       SELECT dk.effective_at
+                         FROM app.driver_known dk
+                        WHERE dk.issue_id = c.id
+                          AND dk.press_id = c.id
+                          AND NOT EXISTS (
+                            SELECT 1 FROM app.press up
+                             WHERE up.action = 'undo'
+                               AND up.result = 'done'
+                               AND up.input_ids->>'press' = dk.press_id
+                          )
+                        ORDER BY dk.seq ASC LIMIT 1
+                     )
+                   END AS creator_k,
                    CASE
                      WHEN c.given_at IS NOT NULL AND c.handed_at IS NOT NULL THEN NULL
                      ELSE (
@@ -1685,24 +1810,40 @@ BEGIN
                                AND up.input_ids->>'press' = dk.press_id
                           )
                      )
-                   END AS eff_k
+                   END AS eff_k,
+                   c.usual_runs_json->c.run_id AS ur
               FROM missing_cand c
           ),
-          missing_latest AS (
-            SELECT DISTINCT ON (s.run_id) s.seq
+          missing_active AS (
+            SELECT s.run_id,
+                   s.seq,
+                   s.day,
+                   COALESCE(s.handed_at, s.creator_k, s.raw_given_at, s.eff_k) AS ord_at,
+                   (
+                     s.eff_g IS NOT NULL
+                     AND s.eff_g < (p_day::timestamp AT TIME ZONE 'Asia/Seoul')
+                     AND jsonb_typeof(s.ur) = 'object'
+                     AND COALESCE((s.ur->>'usual_pair')::boolean, true)
+                     AND (NOT (s.ur ? 'keep') OR jsonb_array_length(s.ur->'keep') = 0)
+                   ) AS is_barrier
               FROM missing_scored s
              WHERE s.eff_w IS NULL
                AND (s.eff_g IS NOT NULL OR s.eff_k IS NOT NULL)
-             ORDER BY s.run_id,
-                      s.day DESC,
-                      COALESCE(s.handed_at, s.eff_g, s.eff_k) DESC,
-                      s.seq DESC
+          ),
+          missing_windowed AS (
+            SELECT a.seq,
+                   SUM(CASE WHEN a.is_barrier THEN 1 ELSE 0 END) OVER (
+                     PARTITION BY a.run_id
+                     ORDER BY a.day DESC, a.ord_at DESC, a.seq DESC
+                     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                   ) AS barriers_after
+              FROM missing_active a
           )
           SELECT COALESCE(array_agg(DISTINCT s), ARRAY[]::bigint[]) INTO v_prior_seqs
             FROM (
               SELECT unnest(v_prior_seqs) AS s
               UNION
-              SELECT ml.seq AS s FROM missing_latest ml
+              SELECT mw.seq AS s FROM missing_windowed mw WHERE COALESCE(mw.barriers_after, 0) = 0
             ) u;
         END IF;
       END IF;
@@ -1919,6 +2060,7 @@ BEGIN
     'has_day_record', EXISTS (SELECT 1 FROM app.day_record dr WHERE dr.day = p_day),
     'arrivals_used', EXISTS (SELECT 1 FROM app.arrival ar WHERE ar.kind = 'came' LIMIT 1),
     'aliases', app._alias_map(),
+    'alias_times', app._alias_times_map(),
     'stop', app._current_stop(),
     'periods', app._periods_json(),
     'enrolments', app._enrolments_json(),
@@ -2021,11 +2163,16 @@ BEGIN
           'from', ur.from_day::text,
           'to', ur.to_day::text,
           'press_id', ur.press_id,
+          'press_action', p_ur.action,
+          'undo_of', CASE WHEN p_ur.action = 'undo' THEN p_ur.input_ids->>'press' ELSE NULL END,
+          'undone_by_undo', COALESCE(p_ur_s.action = 'undo' AND p_ur_s.input_ids->>'press' = ur.press_id, false),
           'valid_from_at', ur.valid_from_at,
           'superseded_at', ur.superseded_at
         ) ORDER BY ur.seq
       )
       FROM app.usual_run ur
+      LEFT JOIN app.press p_ur ON ur.press_id IS NOT NULL AND p_ur.id = ur.press_id
+      LEFT JOIN app.press p_ur_s ON ur.superseded_by_press_id IS NOT NULL AND p_ur_s.id = ur.superseded_by_press_id
       WHERE ur.period_id = v_period_id
         AND ur.weekday = v_wd
         AND (p_include_old_history OR ur.superseded_at IS NULL OR (ur.superseded_at >= v_hist_cutoff AND ur.valid_from_at <= v_hist_end))
@@ -2049,11 +2196,16 @@ BEGIN
           'from', ud.from_day::text,
           'to', ud.to_day::text,
           'press_id', ud.press_id,
+          'press_action', p_ud.action,
+          'undo_of', CASE WHEN p_ud.action = 'undo' THEN p_ud.input_ids->>'press' ELSE NULL END,
+          'undone_by_undo', COALESCE(p_ud_s.action = 'undo' AND p_ud_s.input_ids->>'press' = ud.press_id, false),
           'valid_from_at', ud.valid_from_at,
           'superseded_at', ud.superseded_at
         ) ORDER BY ud.seq
       )
       FROM app.usual_ride ud
+      LEFT JOIN app.press p_ud ON ud.press_id IS NOT NULL AND p_ud.id = ud.press_id
+      LEFT JOIN app.press p_ud_s ON ud.superseded_by_press_id IS NOT NULL AND p_ud_s.id = ud.superseded_by_press_id
       WHERE ud.period_id = v_period_id
         AND (
           ud.weekday = v_wd
@@ -2079,10 +2231,21 @@ BEGIN
           'leaves', rd.leaves,
           'ends', rd.ends,
           'at', rd.effective_at,
-          'undone', rd.undone
+          'undone', rd.undone,
+          'undone_at', CASE WHEN rd.undone THEN p_rdu.effective_at ELSE NULL END
         ) ORDER BY rd.effective_at, rd.seq
       )
       FROM app.run_day rd
+      LEFT JOIN LATERAL (
+        SELECT up.effective_at
+          FROM app.press up
+         WHERE rd.undone
+           AND up.action = 'undo'
+           AND up.result = 'done'
+           AND up.input_ids->>'press' = rd.press_id
+         ORDER BY up.created_seq DESC
+         LIMIT 1
+      ) p_rdu ON true
       WHERE rd.day = p_day
     ), '[]'::jsonb),
     'day_changes', COALESCE((
@@ -2128,7 +2291,9 @@ BEGIN
           'saw_day', p_ar.saw_day,
           'gen', p_ar.write_gen,
           'write_day', COALESCE(p_ar.meta->>'date', p_ar.input_ids->>'date'),
-          'day_version', (p_ar.answer->>'day')::bigint
+          'day_version', (p_ar.answer->>'day')::bigint,
+          'press_action', p_ar.action,
+          'undo_of', CASE WHEN p_ar.action = 'undo' THEN p_ar.input_ids->>'press' ELSE NULL END
         ) ORDER BY ar.effective_at, ar.seq
       )
       FROM app.arrival ar
@@ -2948,10 +3113,13 @@ BEGIN
           jsonb_build_object(
             'seq', dc.seq, 'press', dc.press_id, 'date', dc.day::text, 'child', dc.child_id,
             'aspect', dc.aspect, 'way', dc.way, 'value', dc.value_json,
-            'who_said', dc.who_said, 'at', dc.effective_at
+            'who_said', dc.who_said, 'at', dc.effective_at,
+            'press_action', p_dc.action,
+            'undo_of', CASE WHEN p_dc.action = 'undo' THEN p_dc.input_ids->>'press' ELSE NULL END
           ) ORDER BY dc.effective_at, dc.seq
         )
         FROM app.day_change dc
+        LEFT JOIN app.press p_dc ON p_dc.id = dc.press_id
         WHERE dc.day = ANY(v_wd_days)
       ), '[]'::jsonb),
       'all_arrivals', COALESCE((

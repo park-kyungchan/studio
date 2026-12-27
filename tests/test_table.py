@@ -110,6 +110,21 @@ class ToldIssue:
     usual_list: RunList | None = None
 
 
+def _same_run_list(
+    a: RunList,
+    b: RunList | None,
+    b_date: str | None = None,
+    *,
+    today: str,
+) -> bool:
+    """Compare a computed RunList against what the driver has (DESIGN 4.4)."""
+    if b is None:
+        return (not a.cancelled) and len(a.entries) == 0
+    if a.cancelled:
+        return b_date == today and len(b.entries) == 0
+    return (not b.cancelled) and a.van == b.van and a.leaves == b.leaves and a.entries == b.entries
+
+
 def oracle_needs(
     computed_now: RunList,
     computed_at_cutoff: RunList,
@@ -124,11 +139,15 @@ def oracle_needs(
 ) -> set[str]:
     """Pure oracle from 'The table of telling' (design 4.4) alone."""
     def _same(a: RunList, b: RunList | None, b_date: str | None = None) -> bool:
-        if b is None:
-            return (not a.cancelled) and len(a.entries) == 0
-        if a.cancelled:
-            return b_date == today and len(b.entries) == 0
-        return (not b.cancelled) and a.van == b.van and a.leaves == b.leaves and a.entries == b.entries
+        return _same_run_list(a, b, b_date, today=today)
+
+    def _same_computed(a: RunList, b: RunList) -> bool:
+        return (
+            a.cancelled == b.cancelled
+            and a.van == b.van
+            and a.leaves == b.leaves
+            and a.entries == b.entries
+        )
 
     def _eff(t: ToldIssue) -> RunList | None:
         return t.run_list if t.date == today else t.usual_list
@@ -140,18 +159,39 @@ def oracle_needs(
     )
     has = today_told[-1] if today_told else (earlier_told[-1] if earlier_told else None)
     has_eq = _same(computed_now, _eff(has) if has else None, has.date if has else None)
-    known_all = sorted(
-        (t for t in told_issues if t.kind == "known" and t.known_at is not None and _eff(t) is not None),
-        key=lambda t: (t.date, t.known_at or t.order_at, t.seq),
+    # Rule 9: Only an issue of today, or, when nothing was told today, what he has from before.
+    today_known = sorted(
+        (t for t in told_issues if t.date == today and t.kind == "known" and t.known_at is not None),
+        key=lambda t: (t.known_at or t.order_at, t.seq),
     )
-    last_known = known_all[-1] if known_all else None
+    if today_known:
+        last_known = today_known[-1]
+        last_known_at = last_known.known_at or last_known.order_at
+    elif not today_told and has is not None and has.date < today and has.usual_list is not None:
+        last_known = has
+        last_known_at = has.known_at or has.first_told_at
+    else:
+        last_known = None
+        last_known_at = None
     told_before = sorted(
         (t for t in told_issues if t.first_told_at < cutoff_dt and _eff(t) is not None),
-        key=lambda t: (t.date, t.first_told_at, t.seq),
+        key=lambda t: (t.date, t.order_at, t.seq),
     )
     given_before = told_before[-1] if told_before else None
     told_since = [t for t in told_issues if t.date == today and t.first_told_at >= cutoff_dt]
-    settled = (last_known is not None and _same(computed_now, _eff(last_known), last_known.date)) or (
+    # Rule 6: "He is known to know exactly the computed list, and was told nothing else after that."
+    # Nothing else after that means on ANY day, for this van, not only today after the 20 minutes.
+    known_settled = (
+        last_known is not None
+        and last_known_at is not None
+        and _same(computed_now, _eff(last_known), last_known.date)
+        and not any(
+            t.first_told_at > last_known_at
+            and not _same(computed_now, t.run_list, t.date)
+            for t in told_issues
+        )
+    )
+    settled = known_settled or (
         given_before is not None and _same(computed_now, _eff(given_before), given_before.date) and not told_since
     )
     if place == "over":
@@ -170,7 +210,7 @@ def oracle_needs(
                 needs.add("usual_changed")
     elif not has_eq and copy_state == "fits" and place != "open":
         needs.add("confirm_pasted")
-    late = (not _same(computed_now, computed_at_cutoff, today)) or any(
+    late = (not _same_computed(computed_now, computed_at_cutoff)) or any(
         not _same(computed_now, t.run_list, t.date) for t in told_since
     )
     if place != "open" and late and not settled:
@@ -289,10 +329,44 @@ class _IssueRec:
     seq: int
     runs: dict[str, tuple[str, str]]  # run_id -> (van, leaves)
     entries: dict[str, frozenset[Entry]]
+    made_at: datetime | None = None
+    made_seq: int | None = None
     handed_at: datetime | None = None
     given_at: datetime | None = None
+    given_presses: list[tuple[datetime, str]] = field(default_factory=list)
     withdrawn_at: datetime | None = None
     known: list[tuple[str, datetime, str]] = field(default_factory=list)  # (van, at, press_id)
+
+
+POINT4_LINES: tuple[str, ...] = (
+    "cancelled_at_make",
+    "pair_usual",
+    "pair_exception_keep_prev",
+    "pair_exception_first_told",
+    "child_usual_matches",
+    "child_usual_hidden_keep_prev",
+    "child_usual_diff_keep_prev",
+    "child_usual_hidden_nothing",
+    "child_removed_gone",
+    "child_removed_kept_in_text",
+    "child_removed_kept_by_exc",
+    "guest_ignored",
+)
+
+
+def _at_or_before(
+    p_dt: datetime,
+    p_seq: int,
+    at_dt: datetime | None,
+    at_seq: int | None = None,
+) -> bool:
+    if at_dt is None:
+        return True
+    if p_dt < at_dt:
+        return True
+    if p_dt > at_dt:
+        return False
+    return at_seq is None or p_seq <= at_seq
 
 
 def _reckon_known_usual(
@@ -302,17 +376,39 @@ def _reckon_known_usual(
     *,
     cancelled_today: bool,
     today_only_off: set[str],
+    counters: dict[str, int] | None = None,
+    today_only_off_reasons: dict[str, str] | None = None,
 ) -> RunList | None:
     """Reckon the usual list as the driver knows it after seeing `told_rl` (DESIGN 4.4)."""
+    def _bump(key: str) -> None:
+        if counters is not None:
+            counters[key] = counters.get(key, 0) + 1
+
     if cancelled_today or told_rl.cancelled:
+        if counters is not None:
+            non_cancelled = _reckon_known_usual(
+                prev,
+                usual_rl,
+                RunList(van=told_rl.van, leaves=told_rl.leaves, cancelled=False, entries=told_rl.entries),
+                cancelled_today=False,
+                today_only_off=today_only_off,
+            )
+            if non_cancelled != prev:
+                _bump("cancelled_at_make")
         return prev
 
     if usual_rl is not None and told_rl.van == usual_rl.van and told_rl.leaves == usual_rl.leaves:
         known_van, known_leaves = usual_rl.van, usual_rl.leaves
+        if prev is None or (prev.van, prev.leaves) != (known_van, known_leaves):
+            _bump("pair_usual")
     elif prev is not None:
         known_van, known_leaves = prev.van, prev.leaves
+        if (prev.van, prev.leaves) != (told_rl.van, told_rl.leaves):
+            _bump("pair_exception_keep_prev")
     else:
         known_van, known_leaves = told_rl.van, told_rl.leaves
+        if usual_rl is None or (told_rl.van, told_rl.leaves) != (usual_rl.van, usual_rl.leaves):
+            _bump("pair_exception_first_told")
 
     usual_by_child: dict[str, Entry] = {e[0]: e for e in usual_rl.entries} if usual_rl is not None else {}
     told_by_child: dict[str, Entry] = {e[0]: e for e in told_rl.entries}
@@ -324,18 +420,37 @@ def _reckon_known_usual(
     for cid, u_entry in usual_by_child.items():
         if cid in told_by_child and told_by_child[cid] == u_entry:
             known_entries.append(u_entry)
+            if prev_by_child.get(cid) != u_entry:
+                _bump("child_usual_matches")
         elif cid in prev_by_child:
             known_entries.append(prev_by_child[cid])
+            if cid not in told_by_child:
+                _bump("child_usual_hidden_keep_prev")
+            elif prev_by_child[cid] != told_by_child[cid]:
+                _bump("child_usual_diff_keep_prev")
+        else:
+            _bump("child_usual_hidden_nothing")
 
     # Child known before and no longer in the usual: keep if told list still had it
     # or if a change for that day only kept the child off this run.
     for cid, p_entry in prev_by_child.items():
         if cid in usual_by_child:
             continue
-        if cid in told_by_child or cid in today_only_off:
+        if cid in told_by_child:
             known_entries.append(p_entry)
+            _bump("child_removed_kept_in_text")
+        elif cid in today_only_off:
+            known_entries.append(p_entry)
+            _bump("child_removed_kept_by_exc")
+            if today_only_off_reasons and cid in today_only_off_reasons:
+                _bump(f"child_removed_exc_{today_only_off_reasons[cid]}")
+        else:
+            _bump("child_removed_gone")
 
     # Child on the told list for that day only that he never knew in the usual: omitted.
+    for cid in told_by_child:
+        if cid not in usual_by_child and cid not in prev_by_child:
+            _bump("guest_ignored")
 
     return RunList(
         van=known_van,
@@ -354,9 +469,11 @@ class Tracker:
         self.now_dt = _ts(f"{TODAY}T11:00:00+09:00")
         self._pseq = 0
         self._iseq = 0
+        self._log_seq = 0
         self.day_ver = 0
         self.issues: dict[str, _IssueRec] = {}
         self.press_log: list[tuple[str, str, dict[str, Any], Any, datetime]] = []
+        self.press_seq: dict[str, int] = {}
         self.press_by_id: dict[str, dict[str, Any]] = {}
         self.undone: set[str] = set()
         self.day_is_closed = False
@@ -405,18 +522,32 @@ class Tracker:
             self._record(pid, action, inp, was, t_dt)
         return ans
 
+    def _next_log_seq(self, pid: str) -> int:
+        self._log_seq += 1
+        self.press_seq[pid] = self._log_seq
+        return self._log_seq
+
+    def _undone_by(self, at_dt: datetime | None, at_seq: int | None = None) -> set[str]:
+        return {
+            inp["press"]
+            for pid, act, inp, _was, p_dt in self.press_log
+            if act == "undo" and _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq)
+        }
+
     def _record(self, pid: str, action: str, inp: dict[str, Any], was: Any, t_dt: datetime) -> None:
+        p_log_seq = self._next_log_seq(pid)
         self.press_by_id[pid] = {"action": action, "input": copy.deepcopy(inp), "was": copy.deepcopy(was), "at": t_dt}
         if action == "undo":
             target = inp["press"]
             self.undone.add(target)
-            # Remove undone press effects by replaying from press_log without it.
             t_rec = self.press_by_id[target]
             if t_rec["action"] == "list_given":
                 if "issues" in t_rec["input"]:
                     for iid in t_rec["input"]["issues"]:
                         if iid in self.issues:
-                            self.issues[iid].given_at = None
+                            rec = self.issues[iid]
+                            rec.given_presses = [g for g in rec.given_presses if g[1] != target]
+                            rec.given_at = min((g[0] for g in rec.given_presses), default=None)
                 elif target in self.issues:
                     self.issues[target].withdrawn_at = t_dt
             elif t_rec["action"] == "driver_knows":
@@ -441,15 +572,17 @@ class Tracker:
                 ents[rid] = frozenset(items)
             self.issues[inp["issue"]] = _IssueRec(
                 issue=inp["issue"], date=inp["date"], seq=self._iseq,
-                runs=runs, entries=ents, handed_at=t_dt,
+                runs=runs, entries=ents, made_at=t_dt, made_seq=p_log_seq, handed_at=t_dt,
             )
             return
 
         if action == "list_given":
             if "issues" in inp:
                 for iid in inp["issues"]:
-                    if iid in self.issues and self.issues[iid].given_at is None:
-                        self.issues[iid].given_at = t_dt
+                    if iid in self.issues:
+                        rec = self.issues[iid]
+                        rec.given_presses.append((t_dt, pid))
+                        rec.given_at = min(g[0] for g in rec.given_presses)
             else:
                 self._iseq += 1
                 runs = {rt["run"]: (rt["van"], rt["leaves"]) for rt in inp["runs"]}
@@ -459,7 +592,7 @@ class Tracker:
                 self.issues[pid] = _IssueRec(
                     issue=pid, date=inp["date"], seq=self._iseq,
                     runs=runs, entries={rid: frozenset(v) for rid, v in by_run.items()},
-                    given_at=t_dt,
+                    made_at=t_dt, made_seq=p_log_seq, given_at=t_dt, given_presses=[(t_dt, pid)],
                 )
             return
 
@@ -473,41 +606,50 @@ class Tracker:
             if "issue" in inp:
                 rec = self.issues.get(inp["issue"])
                 if rec is not None:
-                    cur_runs = self.compute_runs(at_dt=t_dt)
-                    van_id = cur_runs[inp["run"]][0] if inp["run"] in cur_runs else rec.runs.get(inp["run"], ("", ""))[0]
-                    rec.known.append((van_id, t_dt, pid))
+                    # Rule: known counts for the van that the issue names for that run, not the van the run has now.
+                    van_id = rec.runs[inp["run"]][0] if inp["run"] in rec.runs else ""
+                    if van_id:
+                        rec.known.append((van_id, t_dt, pid))
             else:
                 self._iseq += 1
                 runs = {rt["run"]: (rt["van"], rt["leaves"]) for rt in inp["runs"]}
                 by_run = {rid: [] for rid in runs}
                 for e in inp["entries"]:
                     by_run.setdefault(e["run"], []).append((e["child"], e["stop"], _recv_key(e["receive"]), e.get("at")))
-                cur_runs = self.compute_runs(at_dt=t_dt)
-                vans = []
+                vans: list[str] = []
                 for rid in runs:
-                    vid = cur_runs[rid][0] if rid in cur_runs else runs[rid][0]
-                    if vid not in vans:
+                    vid = runs[rid][0]
+                    if vid and vid not in vans:
                         vans.append(vid)
                 self.issues[pid] = _IssueRec(
                     issue=pid, date=inp["date"], seq=self._iseq,
                     runs=runs, entries={rid: frozenset(v) for rid, v in by_run.items()},
-                    known=[(v, t_dt, pid) for v in vans],
+                    made_at=t_dt, made_seq=p_log_seq, known=[(v, t_dt, pid) for v in vans],
                 )
             return
 
         self.press_log.append((pid, action, copy.deepcopy(inp), copy.deepcopy(was), t_dt))
 
     def compute_runs(
-        self, *, at_dt: datetime | None = None, target_date: str = TODAY, usual_only: bool = False
+        self,
+        *,
+        at_dt: datetime | None = None,
+        at_seq: int | None = None,
+        undone_at_dt: datetime | None = None,
+        target_date: str = TODAY,
+        usual_only: bool = False,
     ) -> dict[str, tuple[str, str, str, bool]]:
-        """Return run_id -> (van, leaves, ends, cancelled) from base academy + presses <= at_dt."""
+        """Return run_id -> (van, leaves, ends, cancelled) from base academy + presses <= (at_dt, at_seq)."""
         acad = copy.deepcopy(self.base_academy)
         runs: dict[str, tuple[str, str, str, bool]] = {
             r["run"]: (r["van"], r["leaves"], r["ends"], False) for r in acad["runs"]
         }
         closed = False
-        for pid, action, inp, was, p_dt in self.press_log:
-            if at_dt is not None and p_dt > at_dt:
+        undone = self._undone_by(undone_at_dt, None) if undone_at_dt is not None else self._undone_by(at_dt, at_seq)
+        for pid, action, inp, _was, p_dt in self.press_log:
+            if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
+                continue
+            if pid in undone or action == "undo":
                 continue
             if action == "run_set":
                 is_usual = inp["kind"] == "usual"
@@ -520,36 +662,28 @@ class Tracker:
                     runs[inp["run"]] = (inp["van"], inp["leaves"], inp["ends"] or "16:30", inp["kind"] == "cancelled")
             elif action == "day_closed" and not usual_only and inp["date"] == target_date:
                 closed = inp["state"] == "closed"
-            elif action == "undo":
-                t_rec = self.press_by_id[inp["press"]]
-                if t_rec["action"] == "run_set":
-                    t_inp = t_rec["input"]
-                    is_usual = t_inp["kind"] == "usual"
-                    if usual_only and not is_usual:
-                        continue
-                    if not is_usual and t_inp["date"] != target_date:
-                        continue
-                    if is_usual and t_inp["date"] > target_date:
-                        continue
-                    if t_inp["kind"] == "extra_run":
-                        runs.pop(t_inp["run"], None)
-                    elif t_rec["was"] is not None:
-                        wr = t_rec["was"]
-                        runs[t_inp["run"]] = (wr["van"], wr["leaves"], wr["ends"] or "16:30", wr["cancelled"])
-                    else:
-                        orig = next((r for r in acad["runs"] if r["run"] == t_inp["run"]), None)
-                        if orig:
-                            runs[orig["run"]] = (orig["van"], orig["leaves"], orig["ends"], False)
         if closed:
             return {}
         return runs
 
     def compute_lists(
-        self, *, at_dt: datetime | None = None, target_date: str = TODAY, usual_only: bool = False
+        self,
+        *,
+        at_dt: datetime | None = None,
+        at_seq: int | None = None,
+        undone_at_dt: datetime | None = None,
+        target_date: str = TODAY,
+        usual_only: bool = False,
     ) -> dict[str, RunList]:
-        """Compute RunList for every run on target_date from base academy + presses <= at_dt."""
+        """Compute RunList for every run on target_date from base academy + presses <= (at_dt, at_seq)."""
         acad = copy.deepcopy(self.base_academy)
-        runs = self.compute_runs(at_dt=at_dt, target_date=target_date, usual_only=usual_only)
+        runs = self.compute_runs(
+            at_dt=at_dt,
+            at_seq=at_seq,
+            undone_at_dt=undone_at_dt,
+            target_date=target_date,
+            usual_only=usual_only,
+        )
         if not runs:
             return {}
 
@@ -574,9 +708,9 @@ class Tracker:
 
         absent: dict[str, bool] = {}
         came: set[str] = set()
-        came_presses: dict[str, str] = {}
         in_changed_after_absent: dict[str, bool] = {}
         last_absent_dt: dict[str, datetime] = {}
+        undone = self._undone_by(undone_at_dt, None) if undone_at_dt is not None else self._undone_by(at_dt, at_seq)
 
         def _applies(action: str, inp: dict[str, Any]) -> bool:
             if action in ("child_absent", "child_back", "came", "came_undo"):
@@ -589,33 +723,7 @@ class Tracker:
                 return inp["left"] < target_date
             return True
 
-        def _apply_change(action: str, inp: dict[str, Any], was: Any, p_dt: datetime, pid: str) -> None:
-            if action == "undo":
-                t_rec = self.press_by_id[inp["press"]]
-                ta, ti, tw = t_rec["action"], t_rec["input"], t_rec["was"]
-                if not _applies(ta, ti):
-                    return
-                if ta in ("child_absent", "child_back"):
-                    cid = _res(ti["child"])
-                    absent[cid] = (tw == "absent")
-                elif ta == "came":
-                    came.discard(_res(ti["child"]))
-                elif ta == "ride_set":
-                    way = ti["way"]
-                    for w in tw:
-                        cid = _res(w["child"])
-                        rides[(cid, way)] = {
-                            "mode": w["mode"], "run": w["run"], "stop": w["stop"],
-                            "receive": _recv_key(w["receive"]), "at": w.get("at"),
-                        }
-                elif ta == "stop_set":
-                    cid = _res(ti["child"])
-                    rides[(cid, ti["way"])]["stop"] = tw
-                elif ta == "receiver_set":
-                    cid = _res(ti["child"])
-                    rides[(cid, ti["way"])]["receive"] = _recv_key(tw)
-                return
-
+        def _apply_change(action: str, inp: dict[str, Any], p_dt: datetime) -> None:
             if not _applies(action, inp):
                 return
             if action == "child_absent":
@@ -628,7 +736,6 @@ class Tracker:
                 absent[cid] = False
             elif action == "came":
                 came.add(_res(inp["child"]))
-                came_presses[pid] = _res(inp["child"])
             elif action == "came_undo":
                 cid = _res(inp["child"])
                 came.discard(cid)
@@ -674,30 +781,28 @@ class Tracker:
                 cid = _res(enrol_owner[inp["enrolment"]])
                 ended_children.add(cid)
 
-        for pid, action, inp, was, p_dt in self.press_log:
-            if at_dt is not None and p_dt > at_dt:
+        # Apply from_date / persistent changes first, skipping undone presses (Rule 5).
+        for pid, action, inp, _was, p_dt in self.press_log:
+            if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
+                continue
+            if pid in undone or action == "undo":
                 continue
             if action in ("person_set", "same_child", "enrolment_end"):
-                _apply_change(action, inp, was, p_dt, pid)
+                _apply_change(action, inp, p_dt)
             elif action in ("ride_set", "stop_set", "receiver_set") and inp["scope"] == "from_date":
-                _apply_change(action, inp, was, p_dt, pid)
-            elif action == "undo":
-                t_rec = self.press_by_id[inp["press"]]
-                if t_rec["action"] in ("ride_set", "stop_set", "receiver_set") and t_rec["input"]["scope"] == "from_date":
-                    _apply_change(action, inp, was, p_dt, pid)
+                _apply_change(action, inp, p_dt)
 
-        for pid, action, inp, was, p_dt in self.press_log:
-            if at_dt is not None and p_dt > at_dt:
+        # Apply today-only changes on top, skipping undone presses (Rule 5).
+        for pid, action, inp, _was, p_dt in self.press_log:
+            if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
+                continue
+            if pid in undone or action == "undo":
                 continue
             if action in ("person_set", "same_child", "enrolment_end"):
                 continue
             if action in ("ride_set", "stop_set", "receiver_set") and inp["scope"] == "from_date":
                 continue
-            if action == "undo":
-                t_rec = self.press_by_id[inp["press"]]
-                if t_rec["action"] in ("ride_set", "stop_set", "receiver_set") and t_rec["input"]["scope"] == "from_date":
-                    continue
-            _apply_change(action, inp, was, p_dt, pid)
+            _apply_change(action, inp, p_dt)
 
         by_run: dict[str, list[Entry]] = {rid: [] for rid in runs}
         for (cid, way), rv in rides.items():
@@ -752,13 +857,18 @@ class Tracker:
                 entries.append(item)
         return run_meta, entries
 
-    def _run_way(self, rid: str, *, at_dt: datetime, target_date: str) -> str:
+    def _run_way(
+        self, rid: str, *, at_dt: datetime, at_seq: int | None = None, target_date: str
+    ) -> str:
         way = "home"
         for r in self.base_academy["runs"]:
             if r["run"] == rid:
                 way = r["way"]
-        for _pid, action, inp, _was, p_dt in self.press_log:
-            if p_dt > at_dt:
+        undone = self._undone_by(at_dt, at_seq)
+        for pid, action, inp, _was, p_dt in self.press_log:
+            if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
+                continue
+            if pid in undone or action == "undo":
                 continue
             if action == "run_set" and inp["run"] == rid:
                 if (inp["kind"] == "usual" and inp["date"] <= target_date) or (
@@ -767,14 +877,12 @@ class Tracker:
                     way = inp["way"]
         return way
 
-    def _today_only_off(self, rid: str, *, at_dt: datetime, target_date: str) -> set[str]:
-        """Children kept off `rid` on `target_date` by a change for that day only (<= at_dt)."""
-        way = self._run_way(rid, at_dt=at_dt, target_date=target_date)
-        undone_by_at = {
-            inp["press"]
-            for _pid, act, inp, _was, p_dt in self.press_log
-            if act == "undo" and p_dt <= at_dt
-        }
+    def _today_only_off_with_reasons(
+        self, rid: str, *, at_dt: datetime, at_seq: int | None = None, target_date: str
+    ) -> dict[str, str]:
+        """Children kept off `rid` on `target_date` by a change for that day only <= (at_dt, at_seq)."""
+        way = self._run_way(rid, at_dt=at_dt, at_seq=at_seq, target_date=target_date)
+        undone_by_at = self._undone_by(at_dt, at_seq)
         aliases: dict[str, str] = {}
 
         def _res(cid: str) -> str:
@@ -789,7 +897,9 @@ class Tracker:
         today_ride: dict[str, tuple[str, str | None]] = {}
 
         for pid, action, inp, _was, p_dt in self.press_log:
-            if p_dt > at_dt or pid in undone_by_at or action == "undo":
+            if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
+                continue
+            if pid in undone_by_at or action == "undo":
                 continue
             if action == "same_child":
                 keep = _res(inp["keep"])
@@ -798,7 +908,9 @@ class Tracker:
                     aliases[merge] = keep
 
         for pid, action, inp, _was, p_dt in self.press_log:
-            if p_dt > at_dt or pid in undone_by_at or action == "undo":
+            if not _at_or_before(p_dt, self.press_seq.get(pid, 0), at_dt, at_seq):
+                continue
+            if pid in undone_by_at or action == "undo":
                 continue
             if action == "child_absent" and inp["date"] == target_date:
                 cid = _res(inp["child"])
@@ -818,7 +930,7 @@ class Tracker:
                     if way == "in" and cid in last_absent_dt and p_dt > last_absent_dt[cid]:
                         in_changed_after_absent[cid] = True
 
-        kept_off: set[str] = set()
+        reasons: dict[str, str] = {}
         for cid, is_abs in absent.items():
             if not is_abs:
                 continue
@@ -827,123 +939,217 @@ class Tracker:
             else:
                 eff_abs = cid not in came
             if eff_abs:
-                kept_off.add(cid)
+                reasons[cid] = "absent"
         for cid, (mode, run_id) in today_ride.items():
             if mode != "run" or run_id != rid:
-                kept_off.add(cid)
-        return kept_off
+                reasons.setdefault(cid, "other_run" if mode == "run" else mode)
+        return reasons
 
-    def expected_needs_all(self, now_dt: datetime) -> dict[str, set[str]]:
+    def _today_only_off(
+        self, rid: str, *, at_dt: datetime, at_seq: int | None = None, target_date: str
+    ) -> set[str]:
+        return set(self._today_only_off_with_reasons(rid, at_dt=at_dt, at_seq=at_seq, target_date=target_date))
+
+    def _build_told_for_run(
+        self,
+        rid: str,
+        van: str,
+        *,
+        now_dt: datetime,
+        target_date: str,
+        point4_counters: dict[str, int] | None = None,
+    ) -> tuple[list[_IssueRec], list[ToldIssue]]:
+        """Return (active_for_run, told_issues) for (rid, van) on target_date following DESIGN 4.4."""
+        active_for_run = [
+            iss for iss in self.issues.values()
+            if iss.withdrawn_at is None and rid in iss.runs and iss.date <= target_date
+        ]
+        raw_told: list[tuple[_IssueRec, datetime, datetime, datetime | None, str, RunList]] = []
+        for iss in active_for_run:
+            r_van, r_leaves = iss.runs[rid]
+            rl = RunList(van=r_van, leaves=r_leaves, cancelled=False, entries=iss.entries[rid])
+            van_known = [k for k in iss.known if k[0] == van and k[1] <= now_dt]
+            given_ok = iss.given_at is not None and iss.given_at <= now_dt
+            if not van_known and not given_ok:
+                continue
+            first_times: list[datetime] = []
+            if given_ok and iss.given_at is not None:
+                first_times.append(iss.given_at)
+            if van_known:
+                first_times.append(min(k[1] for k in van_known))
+            first_told_at = min(first_times)
+            # Rule 1: tellings stand in the order in which their issues were MADE
+            # (handed_at, or press time for an issue without a text), tie-broken by arrival order.
+            made_at = iss.made_at or iss.handed_at or iss.given_at or (iss.known[0][1] if iss.known else now_dt)
+            known_at = max(k[1] for k in van_known) if van_known else None
+            raw_told.append((iss, made_at, first_told_at, known_at, "known" if van_known else "given", rl))
+
+        raw_told.sort(key=lambda x: (x[0].date, x[1], x[0].seq))
+        told: list[ToldIssue] = []
+        prev_known_usual: RunList | None = None
+        for iss, made_at, first_told_at, known_at, kind, rl in raw_told:
+            # Rule 4: what one issue teaches is fixed when it is made (made_at, made_seq).
+            u_all = self.compute_lists(at_dt=made_at, at_seq=iss.made_seq, target_date=iss.date, usual_only=True)
+            usual_rl = u_all.get(rid)
+            day_run = self.compute_runs(at_dt=made_at, at_seq=iss.made_seq, target_date=iss.date).get(rid)
+            cancelled_today = (day_run is not None and day_run[3]) or rl.cancelled
+            today_off_reasons = self._today_only_off_with_reasons(
+                rid, at_dt=made_at, at_seq=iss.made_seq, target_date=iss.date
+            )
+            count_here = point4_counters if iss.date < target_date else None
+            known_usual = _reckon_known_usual(
+                prev_known_usual,
+                usual_rl,
+                rl,
+                cancelled_today=cancelled_today,
+                today_only_off=set(today_off_reasons),
+                counters=count_here,
+                today_only_off_reasons=today_off_reasons,
+            )
+            if count_here is not None:
+                # Track how often evaluating at read time (now_dt) instead of made_at would differ.
+                u_now = self.compute_lists(at_dt=now_dt, target_date=iss.date, usual_only=True).get(rid)
+                dr_now = self.compute_runs(at_dt=now_dt, target_date=iss.date).get(rid)
+                canc_now = (dr_now is not None and dr_now[3]) or rl.cancelled
+                off_now = self._today_only_off(rid, at_dt=now_dt, target_date=iss.date)
+                ku_if_now = _reckon_known_usual(
+                    prev_known_usual,
+                    u_now,
+                    rl,
+                    cancelled_today=canc_now,
+                    today_only_off=off_now,
+                )
+                if ku_if_now != known_usual:
+                    count_here["after_make_changed_result"] = count_here.get("after_make_changed_result", 0) + 1
+            prev_known_usual = known_usual
+            # Rule 4: a run cancelled at creation time teaches nothing, so it does not become
+            # the last earlier-day telling that taught the driver what he has.
+            eff_usual = None if (iss.date < target_date and cancelled_today) else known_usual
+            told.append(ToldIssue(
+                date=iss.date,
+                order_at=made_at,
+                first_told_at=first_told_at,
+                known_at=known_at,
+                seq=iss.seq,
+                kind=kind,
+                run_list=rl,
+                usual_list=eff_usual,
+            ))
+        return active_for_run, told
+
+    def expected_all(self, now_dt: datetime) -> dict[str, tuple[set[str], bool, frozenset[str], str]]:
+        """Return run_id -> (needs, missed, van_gone_children, place) reckoned from presses alone."""
         cur_runs = self.compute_runs(at_dt=now_dt)
         cur_lists = self.compute_lists(at_dt=now_dt)
         usual_lists = self.compute_lists(at_dt=now_dt, target_date=TODAY, usual_only=True)
-        out: dict[str, set[str]] = {}
+        out: dict[str, tuple[set[str], bool, frozenset[str], str]] = {}
         for rid, (van, leaves, ends, _cancelled) in cur_runs.items():
             cutoff_dt = _at_min(TODAY, leaves) - timedelta(minutes=20)
+            # Rule 8: the list at the cutoff holds every press made before it that was not undone before it.
             at_cut_lists = self.compute_lists(at_dt=cutoff_dt)
             comp_now = cur_lists[rid]
             comp_cut = at_cut_lists.get(rid, RunList(van=van, leaves=leaves, cancelled=False, entries=frozenset()))
             place = self.place_of(rid, now_dt)
 
-            active_for_run = [
-                iss for iss in self.issues.values()
-                if iss.withdrawn_at is None and rid in iss.runs and iss.date <= TODAY
-            ]
-            raw_told: list[tuple[_IssueRec, datetime, datetime, datetime | None, str, RunList]] = []
-            for iss in active_for_run:
-                r_van, r_leaves = iss.runs[rid]
-                rl = RunList(van=r_van, leaves=r_leaves, cancelled=False, entries=iss.entries[rid])
-                # Use the van of the run as currently planned for van-scoped driver_knows.
-                van_known = [k for k in iss.known if k[0] == van]
-                if not van_known and iss.given_at is None:
-                    continue
-                first_times = []
-                if iss.given_at is not None:
-                    first_times.append(iss.given_at)
-                if van_known:
-                    first_times.append(min(k[1] for k in van_known))
-                first_told_at = min(first_times)
-                told_times = ([iss.given_at] if iss.given_at is not None else []) + [k[1] for k in van_known]
-                order_at = max(told_times) if told_times else (iss.handed_at or min(k[1] for k in iss.known))
-                known_at = max(k[1] for k in van_known) if van_known else None
-                raw_told.append((iss, order_at, first_told_at, known_at, "known" if van_known else "given", rl))
-
-            raw_told.sort(key=lambda x: (x[0].date, x[1], x[0].seq))
-            told: list[ToldIssue] = []
-            prev_known_usual: RunList | None = None
-            for iss, order_at, first_told_at, known_at, kind, rl in raw_told:
-                u_all = self.compute_lists(at_dt=order_at, target_date=iss.date, usual_only=True)
-                usual_rl = u_all.get(rid)
-                day_run = self.compute_runs(at_dt=order_at, target_date=iss.date).get(rid)
-                cancelled_today = (day_run is not None and day_run[3]) or rl.cancelled
-                today_off = self._today_only_off(rid, at_dt=order_at, target_date=iss.date)
-                known_usual = _reckon_known_usual(
-                    prev_known_usual,
-                    usual_rl,
-                    rl,
-                    cancelled_today=cancelled_today,
-                    today_only_off=today_off,
-                )
-                prev_known_usual = known_usual
-                told.append(ToldIssue(
-                    date=iss.date,
-                    order_at=order_at,
-                    first_told_at=first_told_at,
-                    known_at=known_at,
-                    seq=iss.seq,
-                    kind=kind,
-                    run_list=rl,
-                    usual_list=known_usual,
-                ))
+            active_for_run, told = self._build_told_for_run(
+                rid, van, now_dt=now_dt, target_date=TODAY
+            )
 
             today_active = [iss for iss in active_for_run if iss.date == TODAY]
             def _iss_time(iss: _IssueRec) -> tuple[datetime, int]:
-                t = iss.handed_at or iss.given_at or (iss.known[0][1] if iss.known else _ts("2000-01-01T00:00:00+09:00"))
+                t = iss.made_at or iss.handed_at or iss.given_at or (iss.known[0][1] if iss.known else _ts("2000-01-01T00:00:00+09:00"))
                 return (t, iss.seq)
             copied: RunList | None = None
             if today_active:
                 latest = max(today_active, key=_iss_time)
-                van_known = [k for k in latest.known if k[0] == van]
-                if latest.given_at is None and not van_known and latest.handed_at is not None:
+                van_known = [k for k in latest.known if k[0] == van and k[1] <= now_dt]
+                given_ok = latest.given_at is not None and latest.given_at <= now_dt
+                if not given_ok and not van_known and latest.handed_at is not None:
                     rv, rl_t = latest.runs[rid]
                     copied = RunList(van=rv, leaves=rl_t, cancelled=False, entries=latest.entries[rid])
 
-            # Design 4.4: van_gone iff child is on computed list now and was not on it at departure.
-            has_vg = False
-            if place in ("on_the_road", "over") and not comp_now.cancelled:
+            # Design 4.4 + points 7 & 8:
+            # - missed compares the list as it stood at departure (exclude_undone=False)
+            #   against what the driver of that van had been told strictly before departure.
+            # - van_gone compares computed list now against departure with undos by now removed (point 7).
+            exp_missed = False
+            vg_children: set[str] = set()
+            if place in ("on_the_road", "over"):
                 leave_dt = _at_min(TODAY, leaves)
-                at_leave = self.compute_lists(at_dt=leave_dt - timedelta(microseconds=1)).get(rid)
-                at_leave_ids = {e[0] for e in at_leave.entries} if at_leave is not None else set()
-                for e in comp_now.entries:
-                    cid = e[0]
-                    if cid in at_leave_ids:
-                        continue
-                    put_on_times = [
-                        p_dt
-                        for _pid, act, p_inp, _was, p_dt in self.press_log
-                        if leave_dt <= p_dt <= now_dt
-                        and (
-                            (act in ("child_absent", "child_back", "came") and p_inp.get("child") == cid)
-                            or (act == "ride_set" and cid in p_inp.get("children", []))
-                            or (act == "undo" and _undo_touches_child(self.press_by_id[p_inp["press"]], cid))
+                leave_check_dt = leave_dt - timedelta(microseconds=1)
+                at_leave_rl = self.compute_lists(at_dt=leave_check_dt).get(
+                    rid, RunList(van=van, leaves=leaves, cancelled=False, entries=frozenset())
+                )
+                leave_van = at_leave_rl.van or van
+                _, told_at_leave = self._build_told_for_run(
+                    rid, leave_van, now_dt=leave_check_dt, target_date=TODAY
+                )
+                tl_today = sorted((t for t in told_at_leave if t.date == TODAY), key=lambda t: (t.order_at, t.seq))
+                tl_earlier = sorted(
+                    (t for t in told_at_leave if t.date < TODAY and t.usual_list is not None),
+                    key=lambda t: (t.date, t.order_at, t.seq),
+                )
+                has_at_leave = tl_today[-1] if tl_today else (tl_earlier[-1] if tl_earlier else None)
+                has_at_leave_rl = (
+                    (has_at_leave.run_list if has_at_leave.date == TODAY else has_at_leave.usual_list)
+                    if has_at_leave is not None
+                    else None
+                )
+                exp_missed = not _same_run_list(
+                    at_leave_rl,
+                    has_at_leave_rl,
+                    has_at_leave.date if has_at_leave is not None else None,
+                    today=TODAY,
+                )
+
+                if not comp_now.cancelled:
+                    at_leave_vg = self.compute_lists(at_dt=leave_check_dt, undone_at_dt=now_dt).get(rid)
+                    at_leave_ids = {e[0] for e in at_leave_vg.entries} if at_leave_vg is not None else set()
+                    for e in comp_now.entries:
+                        cid = e[0]
+                        if cid in at_leave_ids:
+                            continue
+                        put_on_times = [
+                            p_dt
+                            for _pid, act, p_inp, _was, p_dt in self.press_log
+                            if leave_dt <= p_dt <= now_dt
+                            and (
+                                (act in ("child_absent", "child_back", "came") and p_inp.get("date") == TODAY and p_inp.get("child") == cid)
+                                or (
+                                    act == "ride_set"
+                                    and cid in p_inp.get("children", [])
+                                    and (
+                                        (p_inp.get("scope") == "today" and p_inp.get("date") == TODAY)
+                                        or (p_inp.get("scope") == "from_date" and p_inp.get("date", "") <= TODAY)
+                                    )
+                                )
+                                or (
+                                    act == "undo"
+                                    and self.press_by_id[p_inp["press"]]["input"].get("date") == TODAY
+                                    and _undo_touches_child(self.press_by_id[p_inp["press"]], cid)
+                                )
+                            )
+                        ]
+                        since_dt = max(put_on_times) if put_on_times else leave_dt
+                        known_after = any(
+                            iss.date == TODAY
+                            and any(ent[0] == cid for ent in iss.entries[rid])
+                            and any(k[0] == van and since_dt <= k[1] <= now_dt for k in iss.known)
+                            for iss in active_for_run
                         )
-                    ]
-                    since_dt = max(put_on_times) if put_on_times else leave_dt
-                    known_after = any(
-                        iss.date == TODAY
-                        and any(ent[0] == cid for ent in iss.entries[rid])
-                        and any(k[0] == van and k[1] >= since_dt for k in iss.known)
-                        for iss in active_for_run
-                    )
-                    if not known_after:
-                        has_vg = True
-                        break
-            out[rid] = oracle_needs(
+                        if not known_after:
+                            vg_children.add(cid)
+
+            exp_needs = oracle_needs(
                 comp_now, comp_cut, told, copied,
                 usual_now=usual_lists.get(rid),
-                today=TODAY, place=place, cutoff_dt=cutoff_dt, has_van_gone=has_vg,
+                today=TODAY, place=place, cutoff_dt=cutoff_dt, has_van_gone=bool(vg_children),
             )
+            out[rid] = (exp_needs, exp_missed, frozenset(vg_children), place)
         return out
+
+    def expected_needs_all(self, now_dt: datetime) -> dict[str, set[str]]:
+        return {rid: vals[0] for rid, vals in self.expected_all(now_dt).items()}
 
 
 @dataclass(frozen=True)
@@ -1328,28 +1534,54 @@ def _fire_event(tr: Tracker, name: str, ctx: dict[str, Any]) -> tuple[str, dict[
     raise ValueError(f"unknown event: {name}")
 
 
-def _compare_day(tr: Tracker, check_label: str) -> list[tuple[str, set[str], set[str]]]:
+def _compare_day(
+    tr: Tracker,
+    check_label: str,
+    miss_stats: dict[str, int] | None = None,
+) -> list[tuple[str, Any, Any]]:
     st, day = tr.svc.request(DEVICE, "GET", f"/api/day/{TODAY}")
     if st != 200:
         raise AssertionError(f"GET /api/day/{TODAY} returned {st}: {day}")
-    expected = tr.expected_needs_all(tr.now_dt)
-    actual: dict[str, set[str]] = {
-        r["run"]: set(r["needs"]) - EXCLUDED_NEEDS for r in day["runs"]
-    }
-    diffs: list[tuple[str, set[str], set[str]]] = []
-    for rid in sorted(set(expected) | set(actual)):
-        exp = expected.get(rid, set())
-        act = actual.get(rid, set())
-        if exp != act:
-            diffs.append((f"{check_label}:{rid}", exp, act))
+    expected = tr.expected_all(tr.now_dt)
+    actual_runs = {r["run"]: r for r in day["runs"]}
+    actual_vg_by_run: dict[str, set[str]] = {}
+    for a in day["attention"]:
+        if a["code"] == "van_gone" and a.get("run") is not None and a.get("child") is not None:
+            actual_vg_by_run.setdefault(a["run"], set()).add(a["child"])
+    diffs: list[tuple[str, Any, Any]] = []
+    for rid in sorted(set(expected) | set(actual_runs)):
+        exp_needs, exp_missed, exp_vg, place = expected.get(rid, (set(), False, frozenset(), "open"))
+        r = actual_runs.get(rid)
+        if r is None:
+            diffs.append((f"{check_label}:{rid}:missing_run", True, False))
+            continue
+        act_needs = set(r["needs"]) - EXCLUDED_NEEDS
+        if exp_needs != act_needs:
+            diffs.append((f"{check_label}:{rid}", exp_needs, act_needs))
+        if place in ("on_the_road", "over"):
+            act_missed = bool(r["missed"])
+            act_vg = frozenset(actual_vg_by_run.get(rid, set()))
+            if miss_stats is not None:
+                miss_stats["missed_checks"] = miss_stats.get("missed_checks", 0) + 1
+                if exp_missed:
+                    miss_stats["missed_true"] = miss_stats.get("missed_true", 0) + 1
+                miss_stats["van_gone_checks"] = miss_stats.get("van_gone_checks", 0) + 1
+                if exp_vg:
+                    miss_stats["van_gone_true"] = miss_stats.get("van_gone_true", 0) + 1
+                    miss_stats["van_gone_children"] = miss_stats.get("van_gone_children", 0) + len(exp_vg)
+            if exp_missed != act_missed:
+                diffs.append((f"{check_label}:{rid}:missed", exp_missed, act_missed))
+            if exp_vg != act_vg:
+                diffs.append((f"{check_label}:{rid}:van_gone", sorted(exp_vg), sorted(act_vg)))
     return diffs
 
 
-def _cause_key(diffs: list[tuple[str, set[str], set[str]]]) -> str:
+def _cause_key(diffs: list[tuple[str, Any, Any]]) -> str:
     parts = []
     for where, exp, act in diffs:
-        phase, rid = where.split(":", 1)
-        parts.append(f"{phase}:{rid} exp={sorted(exp)} act={sorted(act)}")
+        exp_s = sorted(exp) if isinstance(exp, set) else exp
+        act_s = sorted(act) if isinstance(act, set) else act
+        parts.append(f"{where} exp={exp_s} act={act_s}")
     return " | ".join(parts)
 
 
@@ -1362,6 +1594,7 @@ class TellingTableTests(unittest.TestCase):
         failed_cells: list[tuple[str, str, str, str, list[str]]] = []
         stats: dict[tuple[str, str], list[int]] = {}  # (event, state) -> [passed, tested]
         causes: dict[str, tuple[int, str, list[str]]] = {}  # cause -> (count, label, steps)
+        miss_stats: dict[str, int] = {}
 
         for ev in events:
             for state in STATES:
@@ -1402,11 +1635,11 @@ class TellingTableTests(unittest.TestCase):
 
                         stats[(ev.name, state)][1] += 1
                         counted = True
-                        diffs: list[tuple[str, set[str], set[str]]] = []
-                        diffs.extend(_compare_day(tr, "now"))
-                        diffs.extend(_compare_day(tr, "read2"))
+                        diffs: list[tuple[str, Any, Any]] = []
+                        diffs.extend(_compare_day(tr, "now", miss_stats))
+                        diffs.extend(_compare_day(tr, "read2", miss_stats))
                         tr.set_time(_iso(check_base_time + timedelta(hours=1)))
-                        diffs.extend(_compare_day(tr, "+1h"))
+                        diffs.extend(_compare_day(tr, "+1h", miss_stats))
                     except Exception as exc:  # noqa: BLE001
                         if not counted:
                             stats[(ev.name, state)][1] += 1
@@ -1438,6 +1671,15 @@ class TellingTableTests(unittest.TestCase):
         print(f"Tested cells: {tested_cells}")
         print(f"Passed cells: {passed_cells}")
         print(f"Failed cells: {len(failed_cells)}")
+        print(
+            f"Miss checks (at/after departure): {miss_stats.get('missed_checks', 0)} "
+            f"(missed=True: {miss_stats.get('missed_true', 0)})"
+        )
+        print(
+            f"Van-gone checks (at/after departure): {miss_stats.get('van_gone_checks', 0)} "
+            f"(runs with van_gone: {miss_stats.get('van_gone_true', 0)}, "
+            f"children: {miss_stats.get('van_gone_children', 0)})"
+        )
         self.assertGreaterEqual(tested_cells, 1988, f"too few tested cells: {tested_cells} < 1988")
 
         header = f"{'event':<30}" + "".join(f"{st[:10]:>12}" for st in STATES)

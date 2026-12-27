@@ -281,7 +281,7 @@ class _H58Mixin:
         self.assertEqual(self._known_vans("h58_2b_dk"), [orig_van])
         self.assertIn("give", self._run_obj()["needs"])
 
-    def test_3_has_follows_given_time_not_handed_time(self) -> None:
+    def test_3_has_follows_handed_time_not_given_time(self) -> None:
         self._at(f"{MON}T14:00:00+09:00")
         run_a = self._run_obj()
         runs = [{"run": RUN, "leaves": run_a["leaves"], "van": run_a["van"]}]
@@ -321,9 +321,10 @@ class _H58Mixin:
         )
         self.assertEqual((st, ans.get("result")), (200, "done"), ans)
 
+        # Rule 1 (H61a): tellings stand in order of creation (handed_at), so giving older iss_A moves nothing.
         after = self._run_obj()
-        self.assertEqual(after["has"]["issue"], "iss_A", f"expected has=iss_A, got {after['has']['issue']}")
-        self.assertIn("give", after["needs"], f"expected give in needs, got {after['needs']}")
+        self.assertEqual(after["has"]["issue"], "iss_B", f"expected has=iss_B, got {after['has']['issue']}")
+        self.assertNotIn("give", after["needs"], f"expected no give in needs, got {after['needs']}")
 
     def test_4a_usual_stop_change_hidden_by_absence(self) -> None:
         self._at(f"{MON}T13:00:00+09:00")
