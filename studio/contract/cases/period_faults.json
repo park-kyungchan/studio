@@ -1,0 +1,689 @@
+{
+  "contract": 2,
+  "subject": "period_faults",
+  "cases": [
+    {
+      "id": "h55_ride_set_from_date_unknown_run",
+      "means": "ride_set with from_date refuses a run that does not exist, belongs to another period, or does not belong to every named weekday, both online and offline, writing nothing; driver_knows with an existing issue refuses an unknown run.",
+      "design": {
+        "section": "H55",
+        "point": "fault 1: run existence checked for from_date across all weekdays and offline"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T10:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T10:00:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f1_missing_on",
+            "action": "ride_set",
+            "input": {
+              "children": ["c01"],
+              "way": "in",
+              "mode": "run",
+              "run": "no-such-run",
+              "stop": "pl01",
+              "scope": "from_date",
+              "date": "2027-02-08",
+              "weekdays": ["mon"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": [{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:05+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f1_missing_off",
+            "action": "ride_set",
+            "input": {
+              "children": ["c01"],
+              "way": "in",
+              "mode": "run",
+              "run": "no-such-run",
+              "stop": "pl01",
+              "scope": "from_date",
+              "date": "2027-02-08",
+              "weekdays": ["mon"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": [{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T10:00:05+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:10+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f1_other_period_on",
+            "action": "ride_set",
+            "input": {
+              "children": ["c01"],
+              "way": "in",
+              "mode": "run",
+              "run": "mon-wr01",
+              "stop": "pl01",
+              "scope": "from_date",
+              "date": "2027-02-08",
+              "weekdays": ["mon"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": [{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:15+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f1_other_period_off",
+            "action": "ride_set",
+            "input": {
+              "children": ["c01"],
+              "way": "in",
+              "mode": "run",
+              "run": "mon-wr01",
+              "stop": "pl01",
+              "scope": "from_date",
+              "date": "2027-02-08",
+              "weekdays": ["mon"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": [{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T10:00:15+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:20+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f1_multi_wd",
+            "action": "ride_set",
+            "input": {
+              "children": ["c01"],
+              "way": "in",
+              "mode": "run",
+              "run": "mon-r01",
+              "stop": "pl01",
+              "scope": "from_date",
+              "date": "2027-02-08",
+              "weekdays": ["mon", "tue"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": [{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:20+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:25+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f1_wrong_wd_off",
+            "action": "ride_set",
+            "input": {
+              "children": ["c01"],
+              "way": "in",
+              "mode": "run",
+              "run": "mon-r01",
+              "stop": "pl01",
+              "scope": "from_date",
+              "date": "2027-02-08",
+              "weekdays": ["tue"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": [{"child": "c01", "mode": "run", "run": "tue-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T10:00:25+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:30+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-08",
+          "expect": [
+            {"path": "$.children[?child=c01].in.run", "eq": "mon-r04"},
+            {"path": "$.version", "eq": 0}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:35+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f1_lg",
+            "action": "list_given",
+            "input": {
+              "date": "2027-02-08",
+              "runs": [{"run": "mon-r04", "van": "v2", "leaves": "14:10"}],
+              "entries": [
+                {"child": "c01", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}},
+                {"child": "c12", "run": "mon-r04", "stop": "pl02", "receive": {"kind": "alone"}},
+                {"child": "c20", "run": "mon-r04", "stop": "pl10", "receive": {"kind": "call", "who": "p20"}},
+                {"child": "c28", "run": "mon-r04", "stop": "pl08", "receive": {"kind": "call", "who": "p28"}},
+                {"child": "c36", "run": "mon-r04", "stop": "pl06", "receive": {"kind": "call", "who": "p36"}},
+                {"child": "c44", "run": "mon-r04", "stop": "pl04", "receive": {"kind": "call", "who": "p44"}}
+              ],
+              "without_text": true
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:35+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "done"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:40+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f1_dk_missing",
+            "action": "driver_knows",
+            "input": {
+              "issue": "h55_f1_lg",
+              "run": "no-such-run",
+              "how": "i_called"
+            },
+            "saw": {"gen": 1, "day": 1},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:40+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "h55_enrolment_end_rides_on_last_day",
+      "means": "When a child leaves on a date, it still rides on that last day (usual_ride.to == left) and does not ride after.",
+      "design": {
+        "section": "H55",
+        "point": "fault 2: enrolment_end keeps usual rides on the day left"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T10:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T10:00:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f2_end",
+            "action": "enrolment_end",
+            "input": {
+              "enrolment": "en01",
+              "left": "2027-02-12",
+              "reason": "moved"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "done"}
+          ]
+        },
+        {
+          "at": "2027-02-12T10:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-12",
+          "expect": [
+            {"path": "$.children[?child=c01].in.mode", "eq": "run"},
+            {"path": "$.children[?child=c01].in.run", "eq": "fri-r04"},
+            {"path": "$.children[?child=c01].home.mode", "eq": "run"},
+            {"path": "$.children[?child=c01].home.run", "eq": "fri-r10"},
+            {"path": "$.runs[?run=fri-r04].entries[*].child", "contains": "c01"},
+            {"path": "$.runs[?run=fri-r10].entries[*].child", "contains": "c01"}
+          ]
+        },
+        {
+          "at": "2027-02-15T10:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-15",
+          "expect": [
+            {"path": "$.runs[?run=mon-r04].entries[*].child", "not_contains": "c01"},
+            {"path": "$.runs[?run=mon-r10].entries[*].child", "not_contains": "c01"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "h55_offline_no_period_refused",
+      "means": "Presses that would write nothing because no period covers the date, no choice exists, or no usual ride exists are refused with not_found both online and offline.",
+      "design": {
+        "section": "H55",
+        "point": "fault 3: never answer done for nothing"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T10:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T10:00:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f3_close",
+            "action": "period_close",
+            "input": {"period": "term-2027-1", "to": "2027-02-12"},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T10:00:05+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f3_again",
+            "action": "period_again",
+            "input": {"period": "term-2027-1", "from": "2027-02-16", "to": null},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:05+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T10:00:10+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f3_gap_on",
+            "action": "ride_set",
+            "input": {
+              "children": ["c01"],
+              "way": "in",
+              "mode": "self",
+              "run": null,
+              "scope": "from_date",
+              "date": "2027-02-15",
+              "weekdays": ["mon"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": [{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:15+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f3_gap_off",
+            "action": "ride_set",
+            "input": {
+              "children": ["c01"],
+              "way": "in",
+              "mode": "self",
+              "run": null,
+              "scope": "from_date",
+              "date": "2027-02-15",
+              "weekdays": ["mon"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": [{"child": "c01", "mode": "run", "run": "mon-r04", "stop": "pl01", "receive": {"kind": "call", "who": "p01"}}],
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T10:00:15+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:20+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-15",
+          "expect": [
+            {"path": "$.period", "eq": null},
+            {"path": "$.version", "eq": 0}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:25+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f3_choice_off",
+            "action": "choice_set",
+            "input": {
+              "press": "no-such-choice",
+              "child": "c01",
+              "aspect": "presence",
+              "pick": "current"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": "none",
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-02-08T10:00:25+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:28+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f3_end_c01",
+            "action": "enrolment_end",
+            "input": {"enrolment": "en01", "left": "2027-02-08", "reason": "moved"},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:28+09:00",
+            "clock_off": 0
+          },
+          "expect": [{"path": "$.result", "eq": "done"}]
+        },
+        {
+          "at": "2027-02-08T10:00:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f3_stop_no_ride",
+            "action": "stop_set",
+            "input": {
+              "child": "c01",
+              "way": "home",
+              "stop": "pl02",
+              "scope": "from_date",
+              "date": "2027-02-09",
+              "weekdays": ["tue"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:35+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f3_rcv_no_ride",
+            "action": "receiver_set",
+            "input": {
+              "child": "c01",
+              "way": "home",
+              "receive": {"kind": "alone"},
+              "scope": "from_date",
+              "date": "2027-02-09",
+              "weekdays": ["tue"]
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": {"kind": "not_known"},
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:35+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "refused"},
+            {"path": "$.code", "eq": "not_found"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "h55_period_change_version",
+      "means": "period_close, period_open, and period_again bump the touched day version to 1 on both the real and invented services.",
+      "design": {
+        "section": "H55",
+        "point": "fault 4: day version matches after period changes"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T10:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T10:00:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f4_close",
+            "action": "period_close",
+            "input": {"period": "term-2027-1", "to": "2027-02-12"},
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "done"},
+            {"path": "$.day", "eq": 1}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:05+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-12",
+          "expect": [
+            {"path": "$.version", "eq": 1}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:10+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f4_open",
+            "action": "period_open",
+            "input": {
+              "period": "break-2027",
+              "title": "Break 2027",
+              "from": "2027-02-15",
+              "to": "2027-02-19",
+              "copy_runs_from": "term-2027-1"
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "done"},
+            {"path": "$.day", "eq": 1}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:15+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-15",
+          "expect": [
+            {"path": "$.version", "eq": 1}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:20+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h55_f4_again",
+            "action": "period_again",
+            "input": {
+              "period": "term-2027-1",
+              "from": "2027-02-22",
+              "to": null
+            },
+            "saw": {"gen": 1, "day": 0},
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:00:20+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {"path": "$.result", "eq": "done"},
+            {"path": "$.day", "eq": 1}
+          ]
+        },
+        {
+          "at": "2027-02-08T10:00:25+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-02-22",
+          "expect": [
+            {"path": "$.version", "eq": 1}
+          ]
+        }
+      ]
+    }
+  ]
+}

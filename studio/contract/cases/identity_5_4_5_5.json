@@ -1,0 +1,819 @@
+{
+  "contract": 2,
+  "subject": "identity_5_4_5_5",
+  "cases": [
+    {
+      "id": "two_of_one_name",
+      "means": "Two children sharing the same name stay separate by own number, so marking one absent leaves the other on her van.",
+      "design": {
+        "section": "5.4",
+        "point": "two of one name"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:05:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54t_01",
+            "action": "child_absent",
+            "input": {
+              "child": "c06",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:05:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c06].presence",
+              "eq": "absent"
+            },
+            {
+              "path": "$.children[?child=c08].presence",
+              "eq": "expected"
+            },
+            {
+              "path": "$.runs[?run=mon-r13].entries[*].child",
+              "not_contains": "c06"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].entries[*].child",
+              "contains": "c08"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "same_child_phone_pc_no_auto_join",
+      "means": "A child entered on phone and PC raises a same_child proposal and stays separate until joined; afterwards a late press for the old number reaches the kept child.",
+      "design": {
+        "section": "5.4",
+        "point": "same_child proposal, explicit join, redirect old number"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "offline"
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_01",
+            "action": "child_new",
+            "input": {
+              "child": "c_ph_dup",
+              "label": "달빛",
+              "tell": "전화 입력",
+              "birth_year": 2020,
+              "preschool": true
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_02",
+            "action": "person_new",
+            "input": {
+              "person": "p_ph_dup",
+              "label": "달빛 어머니",
+              "phone": "010-0000-0111",
+              "child": "c_ph_dup",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:02:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_03",
+            "action": "child_new",
+            "input": {
+              "child": "c_pc_dup",
+              "label": "달빛",
+              "tell": "피씨 입력",
+              "birth_year": 2020,
+              "preschool": true
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:03:10+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_04",
+            "action": "person_new",
+            "input": {
+              "person": "p_pc_dup",
+              "label": "달빛 어머니",
+              "phone": "010-0000-0111",
+              "child": "c_pc_dup",
+              "relation": "mother",
+              "is_contact": true,
+              "may_call": true
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:03:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:10:00+09:00",
+          "device": "phone",
+          "kind": "online",
+          "expect": [
+            {
+              "path": "$.answers",
+              "len": 2
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:10:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_ride",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c_ph_dup"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "mon-r14",
+              "stop": "pl06",
+              "receive": {
+                "kind": "alone"
+              },
+              "scope": "today",
+              "date": "2027-01-11",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c_ph_dup",
+                "mode": "none",
+                "run": null,
+                "stop": null,
+                "receive": {
+                  "kind": "not_known"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:10:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Finding 5: phone's provisional child gets a home ride on mon-r14 before joining"
+        },
+        {
+          "at": "2027-01-11T12:10:20+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_given",
+            "action": "list_given",
+            "input": {
+              "date": "2027-01-11",
+              "runs": [
+                {
+                  "run": "mon-r14",
+                  "van": "v2",
+                  "leaves": "17:00"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c08",
+                  "run": "mon-r14",
+                  "stop": "pl08",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p08"
+                  }
+                },
+                {
+                  "child": "c16",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                },
+                {
+                  "child": "c_ph_dup",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "alone"
+                  }
+                }
+              ],
+              "without_text": true
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:10:20+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Driver already knows c_ph_dup is on mon-r14 before the two records are joined"
+        },
+        {
+          "at": "2027-01-11T12:10:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c_ph_dup].provisional",
+              "eq": true
+            },
+            {
+              "path": "$.children[?child=c_pc_dup].provisional",
+              "eq": true
+            },
+            {
+              "path": "$.proposals[?kind=same_child].other_child",
+              "exists": true
+            }
+          ],
+          "note": "Nothing joined without her press"
+        },
+        {
+          "at": "2027-01-11T12:11:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_05",
+            "action": "same_child",
+            "input": {
+              "keep": "c_pc_dup",
+              "merge": "c_ph_dup",
+              "decided": false
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:11:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "decision_required"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:12:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_06",
+            "action": "same_child",
+            "input": {
+              "keep": "c_pc_dup",
+              "merge": "c_ph_dup",
+              "decided": true
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:12:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:12:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_07",
+            "action": "short_name_set",
+            "input": {
+              "short_name": "sn_dalbit",
+              "word": "달빛이",
+              "child": "c_pc_dup"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:12:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:12:40+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c_pc_dup]",
+              "exists": true
+            },
+            {
+              "path": "$.children[?child=c_ph_dup]",
+              "exists": false
+            },
+            {
+              "path": "$.runs[?run=mon-r14].entries[*].child",
+              "contains": "c_pc_dup"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].entries[*].child",
+              "not_contains": "c_ph_dup"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].has.entries[*].child",
+              "contains": "c_pc_dup"
+            }
+          ],
+          "note": "After joining, the kept child carries today's ride and the driver's list"
+        },
+        {
+          "at": "2027-01-11T12:13:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p54s_late_old",
+            "action": "came",
+            "input": {
+              "child": "c_ph_dup",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:11:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "note": "Late press about old child number reaches kept child"
+        },
+        {
+          "at": "2027-01-11T12:13:30+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c_pc_dup].presence",
+              "eq": "came"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "enrolment_5_5_five_to_three",
+      "means": "Changing enrolment from five times a week to three from a future Monday previews the dropped rides without writing, then ends Tuesday and Thursday rides only from that date on.",
+      "design": {
+        "section": "5.5",
+        "point": "five times to three with preview and GET /api/enrolments"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T10:00:00+09:00",
+        "presses": [
+          {
+            "device": "pc",
+            "press": {
+              "press": "seed_en01",
+              "action": "enrolment_set",
+              "input": {
+                "enrolment": "en01",
+                "child": "c01",
+                "subject": "music",
+                "times_per_week": 5,
+                "weekdays": [
+                  "mon",
+                  "tue",
+                  "wed",
+                  "thu",
+                  "fri"
+                ],
+                "from": "2027-01-04",
+                "preview": false
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-01-04T09:00:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T10:01:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p55_01",
+            "action": "enrolment_set",
+            "input": {
+              "enrolment": "en01",
+              "child": "c01",
+              "subject": "music",
+              "times_per_week": 3,
+              "weekdays": [
+                "mon",
+                "wed",
+                "fri"
+              ],
+              "from": "2027-02-15",
+              "preview": true
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.preview.from",
+              "eq": "2027-02-15"
+            },
+            {
+              "path": "$.preview.ends[*].weekday",
+              "contains": "tue"
+            },
+            {
+              "path": "$.preview.ends[*].weekday",
+              "contains": "thu"
+            }
+          ],
+          "note": "Preview lists dropped weekdays without writing"
+        },
+        {
+          "at": "2027-02-08T10:01:30+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/enrolments",
+          "expect": [
+            {
+              "path": "$.enrolments[?enrolment=en01].terms[0].times_per_week",
+              "eq": 5
+            }
+          ],
+          "note": "Preview wrote nothing to enrolments"
+        },
+        {
+          "at": "2027-02-08T10:02:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p55_02",
+            "action": "enrolment_set",
+            "input": {
+              "enrolment": "en01",
+              "child": "c01",
+              "subject": "music",
+              "times_per_week": 3,
+              "weekdays": [
+                "mon",
+                "wed",
+                "fri"
+              ],
+              "from": "2027-02-15",
+              "preview": false
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "times_per_week": 5,
+              "weekdays": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri"
+              ]
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T10:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p55_03",
+            "action": "enrolment_end",
+            "input": {
+              "enrolment": "en01",
+              "left": "2027-02-26",
+              "reason": "moved"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-09T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-09",
+          "expect": [
+            {
+              "path": "$.runs[?run=tue-r10].entries[*].child",
+              "contains": "c01"
+            }
+          ],
+          "note": "Tuesday before 2027-02-15 still has c01"
+        },
+        {
+          "at": "2027-02-16T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-16",
+          "expect": [
+            {
+              "path": "$.runs[?run=tue-r10].entries[*].child",
+              "not_contains": "c01"
+            }
+          ],
+          "note": "Tuesday after 2027-02-15 no longer has c01"
+        },
+        {
+          "at": "2027-02-18T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-18",
+          "expect": [
+            {
+              "path": "$.runs[?run=thu-r10].entries[*].child",
+              "not_contains": "c01"
+            }
+          ],
+          "note": "Thursday after 2027-02-15 no longer has c01"
+        },
+        {
+          "at": "2027-03-02T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-03-02",
+          "expect": [
+            {
+              "path": "$.runs[?run=tue-r10].entries[*].child",
+              "not_contains": "c01"
+            },
+            {
+              "path": "$.runs[?run=tue-r04].entries[*].child",
+              "not_contains": "c01"
+            }
+          ],
+          "note": "Finding 9: after enrolment_end (2027-02-26), c01 is off the vans"
+        }
+      ]
+    }
+  ]
+}

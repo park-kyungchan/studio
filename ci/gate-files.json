@@ -4,6 +4,7 @@
     "studio/**",
     "deploy/**",
     ".github/**",
+    "ci/**",
     "Makefile",
     "REVIEW.md",
     "requirements.txt",

@@ -1,0 +1,458 @@
+{
+  "contract": 2,
+  "subject": "h39",
+  "cases": [
+    {
+      "id": "h39_child_tell_and_choose",
+      "means": "She sets a telling word on an existing child, a stale press gets choose, pick mine applies it, and another device reads the new word.",
+      "design": {
+        "section": "H39",
+        "point": "child_tell with choose and day read"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h39c_t1",
+            "action": "child_tell",
+            "input": {
+              "child": "c01",
+              "tell": "1반 파랑"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.undo",
+              "eq": false
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:01:10+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].tell",
+              "eq": "1반 파랑"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h39c_t2",
+            "action": "child_tell",
+            "input": {
+              "child": "c01",
+              "tell": "2반 초록"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "choose"
+            },
+            {
+              "path": "$.conflicts[0].aspect",
+              "eq": "tell"
+            },
+            {
+              "path": "$.conflicts[0].mine",
+              "eq": "2반 초록"
+            },
+            {
+              "path": "$.conflicts[0].current",
+              "eq": "1반 파랑"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h39c_cs",
+            "action": "choice_set",
+            "input": {
+              "press": "h39c_t2",
+              "child": "c01",
+              "aspect": "tell",
+              "pick": "mine"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 1
+            },
+            "was": "1반 파랑",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:02:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:20+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].tell",
+              "eq": "2반 초록"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "h39_child_new_existing_refused",
+      "means": "Repeating the same child_new press answers already; another press with an existing child ID is refused with child_exists.",
+      "design": {
+        "section": "H39",
+        "point": "child_new existing ID refused"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h39c_cn1",
+            "action": "child_new",
+            "input": {
+              "child": "c_h39_new",
+              "label": "달빛",
+              "tell": null,
+              "birth_year": 2020,
+              "preschool": false
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:01:05+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h39c_cn1",
+            "action": "child_new",
+            "input": {
+              "child": "c_h39_new",
+              "label": "달빛",
+              "tell": null,
+              "birth_year": 2020,
+              "preschool": false
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": false,
+            "pressed_at": "2027-01-11T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "already"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:01:10+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h39c_cn2",
+            "action": "child_new",
+            "input": {
+              "child": "c_h39_new",
+              "label": "햇빛",
+              "tell": "다른반",
+              "birth_year": 2021,
+              "preschool": true
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "child_exists"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "h39_session_contract_mismatch",
+      "means": "GET /api/session with X-Contract: 1 returns HTTP 400 version_mismatch.",
+      "design": {
+        "section": "H39",
+        "point": "X-Contract mismatch on /api/session"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/session",
+          "contract": "1",
+          "http_status": 400,
+          "expect": [
+            {
+              "path": "$.contract",
+              "eq": 2
+            },
+            {
+              "path": "$.code",
+              "eq": "version_mismatch"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:01:05+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/session",
+          "http_status": 200,
+          "expect": [
+            {
+              "path": "$.contract",
+              "eq": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "h39_list_handed_three_lines",
+      "means": "list_handed accepts a three-line driver text with LF newlines and keeps copy_state as fits when only tell changes.",
+      "design": {
+        "section": "H39",
+        "point": "list_handed three-line text and tell invariance"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T16:50:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T16:50:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h39c_lh3",
+            "action": "list_handed",
+            "input": {
+              "issue": "is_h39c_3",
+              "date": "2027-01-11",
+              "runs": [
+                {
+                  "run": "mon-r14",
+                  "leaves": "17:00",
+                  "van": "v2"
+                }
+              ],
+              "entries": [
+                {
+                  "child": "c08",
+                  "run": "mon-r14",
+                  "stop": "pl08",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p08"
+                  }
+                },
+                {
+                  "child": "c16",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p16"
+                  }
+                },
+                {
+                  "child": "c26",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p26"
+                  }
+                },
+                {
+                  "child": "c36",
+                  "run": "mon-r14",
+                  "stop": "pl06",
+                  "receive": {
+                    "kind": "call",
+                    "who": "p36"
+                  }
+                }
+              ],
+              "text": "17:00 하원\n별이 정류장1\n달이 정류장2"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T16:50:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T16:50:20+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "h39c_lh3_tell",
+            "action": "child_tell",
+            "input": {
+              "child": "c16",
+              "tell": "1반"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 1
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T16:50:20+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T16:50:30+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.runs[?run=mon-r14].told.state",
+              "eq": "handed_over"
+            },
+            {
+              "path": "$.runs[?run=mon-r14].needs",
+              "not_contains": "give"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
