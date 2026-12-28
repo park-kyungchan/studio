@@ -1,0 +1,1368 @@
+{
+  "contract": 2,
+  "subject": "usual_3_7",
+  "cases": [
+    {
+      "id": "unmarked_aunt",
+      "means": "When an unnamed aunt without a phone receives Dasol today with no mark, she appears with null label and relation aunt, and next Wednesday still shows grandmother.",
+      "design": {
+        "section": "3.7, 4.3",
+        "point": "unmarked aunt; null label and phone"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-10",
+        "time": "2027-02-10T14:00:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_p02a",
+              "action": "person_new",
+              "input": {
+                "person": "p02a",
+                "label": null,
+                "phone": null,
+                "child": "c02",
+                "relation": "aunt",
+                "is_contact": false,
+                "may_call": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-03T08:55:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-10T14:05:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37a_01",
+            "action": "receiver_set",
+            "input": {
+              "child": "c02",
+              "way": "home",
+              "receive": {
+                "kind": "call",
+                "who": "p02a"
+              },
+              "scope": "today",
+              "date": "2027-02-10",
+              "who_said": "grandmother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p02g"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-10T14:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.scope",
+              "eq": "today"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-10T14:06:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-10",
+          "expect": [
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02a"
+            },
+            {
+              "path": "$.children[?child=c02].receive.who.label",
+              "eq": null
+            },
+            {
+              "path": "$.children[?child=c02].receive.who.relation",
+              "eq": "aunt"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-17T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-17",
+          "expect": [
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02g"
+            }
+          ],
+          "note": "Next Wednesday: usual receiver grandmother stands there"
+        }
+      ]
+    },
+    {
+      "id": "three_modes_term_holidays_term",
+      "means": "Children riding a van, coming alone, and fetched keep their modes through term, pause during a holiday period without copying rides as true, and return when the term resumes.",
+      "design": {
+        "section": "3.7",
+        "point": "three modes through term, holidays, term again"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T10:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T10:01:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37p_01",
+            "action": "period_close",
+            "input": {
+              "period": "term-2027-1",
+              "to": "2027-02-12"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T10:02:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37p_02",
+            "action": "period_open",
+            "input": {
+              "period": "break-2027",
+              "title": "spring-break",
+              "from": "2027-02-15",
+              "to": "2027-02-19",
+              "copy_runs_from": "term-2027-1"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T10:02:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37p_03",
+            "action": "period_open",
+            "input": {
+              "period": "bad-overlap",
+              "title": "overlap",
+              "from": "2027-02-16",
+              "to": "2027-02-18",
+              "copy_runs_from": null
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:02:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "period_overlap"
+            }
+          ],
+          "note": "Overlapping period spans are refused"
+        },
+        {
+          "at": "2027-02-08T10:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37p_04",
+            "action": "period_again",
+            "input": {
+              "period": "term-2027-1",
+              "from": "2027-02-22",
+              "to": null
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T10:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T10:04:00+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/usual/break-2027/mon",
+          "expect": [
+            {
+              "path": "$.rides",
+              "len": 0
+            }
+          ],
+          "note": "Holiday period copies runs only, never rides"
+        },
+        {
+          "at": "2027-02-22T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-22",
+          "expect": [
+            {
+              "path": "$.period",
+              "eq": "term-2027-1"
+            },
+            {
+              "path": "$.children[?child=c01].home.mode",
+              "eq": "run"
+            },
+            {
+              "path": "$.children[?child=c17].home.mode",
+              "eq": "fetched"
+            },
+            {
+              "path": "$.children[?child=c18].home.mode",
+              "eq": "self"
+            }
+          ],
+          "note": "All three modes return when term resumes"
+        }
+      ]
+    },
+    {
+      "id": "two_confirmations_one_day",
+      "means": "Confirming Friday uses a real preview digest, rejects stale digests with a fresh preview, handles only_today/leave_out/new_from_corrections moves, leaves one row after confirming twice, and marks newly added usual rides fresh next week.",
+      "design": {
+        "section": "3.2, 3.7",
+        "point": "two confirmations on one day; moves, stale preview, fresh"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-05",
+        "time": "2027-02-05T10:00:00+09:00",
+        "presses": [
+          {
+            "device": "phone",
+            "press": {
+              "press": "seed_p02a",
+              "action": "person_new",
+              "input": {
+                "person": "p02a",
+                "label": "다솔 이모",
+                "phone": "010-0000-0201",
+                "child": "c02",
+                "relation": "aunt",
+                "is_contact": false,
+                "may_call": true
+              },
+              "saw": {
+                "gen": 1,
+                "day": 0
+              },
+              "was": null,
+              "proposal": null,
+              "line": true,
+              "pressed_at": "2027-02-03T08:55:00+09:00",
+              "clock_off": 0
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": "2027-02-05T10:00:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_abs1",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-02-05",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:00:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:00:20+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_aunt",
+            "action": "receiver_set",
+            "input": {
+              "child": "c02",
+              "way": "home",
+              "receive": {
+                "kind": "call",
+                "who": "p02a"
+              },
+              "scope": "today",
+              "date": "2027-02-05",
+              "who_said": "grandmother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p02g"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:00:20+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:00:30+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_c38",
+            "action": "ride_set",
+            "input": {
+              "children": [
+                "c38"
+              ],
+              "way": "home",
+              "mode": "run",
+              "run": "fri-r15",
+              "stop": "pl08",
+              "receive": {
+                "kind": "call",
+                "who": "p38"
+              },
+              "scope": "today",
+              "date": "2027-02-05"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": [
+              {
+                "child": "c38",
+                "mode": "none",
+                "run": null,
+                "stop": null,
+                "receive": {
+                  "kind": "not_known"
+                }
+              }
+            ],
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:00:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:01:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_prev1",
+            "action": "weekday_confirm",
+            "input": {
+              "period": "term-2027-1",
+              "weekday": "fri",
+              "ways": [
+                "in",
+                "home"
+              ],
+              "first_day": "2027-02-05",
+              "moves": [],
+              "preview": true,
+              "digest": null
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.preview.digest",
+              "exists": true
+            },
+            {
+              "path": "$.preview.items[?child=c02].today.receive.who.id",
+              "eq": "p02a"
+            },
+            {
+              "path": "$.preview.items[?child=c02].usual.receive.who.id",
+              "eq": "p02g"
+            }
+          ],
+          "save": [
+            {
+              "name": "dg1",
+              "path": "$.preview.digest"
+            }
+          ],
+          "note": "Preview shows today (aunt) and usual (grandmother) side by side"
+        },
+        {
+          "at": "2027-02-05T10:01:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_bad",
+            "action": "weekday_confirm",
+            "input": {
+              "period": "term-2027-1",
+              "weekday": "fri",
+              "ways": [
+                "in",
+                "home"
+              ],
+              "first_day": "2027-02-05",
+              "moves": [],
+              "preview": false,
+              "digest": "wrong_stale_digest"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "in": "draft",
+              "home": "draft"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:01:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "stale"
+            },
+            {
+              "path": "$.reason",
+              "eq": "digest_changed"
+            },
+            {
+              "path": "$.preview.digest",
+              "exists": true
+            }
+          ],
+          "note": "Stale returns fresh preview instead of bare digest"
+        },
+        {
+          "at": "2027-02-05T10:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_abs3",
+            "action": "child_absent",
+            "input": {
+              "child": "c03",
+              "date": "2027-02-05",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:02:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_stale_after_chg",
+            "action": "weekday_confirm",
+            "input": {
+              "period": "term-2027-1",
+              "weekday": "fri",
+              "ways": [
+                "in",
+                "home"
+              ],
+              "first_day": "2027-02-05",
+              "moves": [],
+              "preview": false,
+              "digest": "placeholder"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "in": "draft",
+              "home": "draft"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:02:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "stale"
+            },
+            {
+              "path": "$.reason",
+              "eq": "digest_changed"
+            },
+            {
+              "path": "$.preview.digest",
+              "exists": true
+            }
+          ],
+          "put": [
+            {
+              "to": "$.input.digest",
+              "from": "dg1"
+            }
+          ],
+          "note": "Change between preview and confirm turns saved digest stale"
+        },
+        {
+          "at": "2027-02-05T10:03:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_undo3",
+            "action": "undo",
+            "input": {
+              "press": "p37c_abs3"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:03:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_prev2",
+            "action": "weekday_confirm",
+            "input": {
+              "period": "term-2027-1",
+              "weekday": "fri",
+              "ways": [
+                "in",
+                "home"
+              ],
+              "first_day": "2027-02-05",
+              "moves": [
+                {
+                  "child": "c02",
+                  "way": "home",
+                  "to": "only_today"
+                },
+                {
+                  "child": "c40",
+                  "way": "in",
+                  "to": "leave_out"
+                }
+              ],
+              "preview": true,
+              "digest": null
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:03:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.preview.digest",
+              "exists": true
+            }
+          ],
+          "save": [
+            {
+              "name": "dg2",
+              "path": "$.preview.digest"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:04:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_conf1",
+            "action": "weekday_confirm",
+            "input": {
+              "period": "term-2027-1",
+              "weekday": "fri",
+              "ways": [
+                "in",
+                "home"
+              ],
+              "first_day": "2027-02-05",
+              "moves": [
+                {
+                  "child": "c02",
+                  "way": "home",
+                  "to": "only_today"
+                },
+                {
+                  "child": "c40",
+                  "way": "in",
+                  "to": "leave_out"
+                }
+              ],
+              "preview": false,
+              "digest": "placeholder"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "in": "draft",
+              "home": "draft"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:04:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.input.digest",
+              "from": "dg2"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:04:30+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/usual/term-2027-1/fri",
+          "expect": [
+            {
+              "path": "$.state.in",
+              "eq": "usual"
+            },
+            {
+              "path": "$.state.home",
+              "eq": "usual"
+            },
+            {
+              "path": "$.rides",
+              "len": 53
+            },
+            {
+              "path": "$.rides[?child=c40]",
+              "exists": false
+            }
+          ],
+          "note": "53 baseline + 1 c38 home - 1 c40 in = 53 usual rides"
+        },
+        {
+          "at": "2027-02-05T10:05:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_prev3",
+            "action": "weekday_confirm",
+            "input": {
+              "period": "term-2027-1",
+              "weekday": "fri",
+              "ways": [
+                "in",
+                "home"
+              ],
+              "first_day": "2027-02-05",
+              "moves": [
+                {
+                  "child": "c02",
+                  "way": "home",
+                  "to": "only_today"
+                }
+              ],
+              "preview": true,
+              "digest": null
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "save": [
+            {
+              "name": "dg3",
+              "path": "$.preview.digest"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:05:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37c_conf2",
+            "action": "weekday_confirm",
+            "input": {
+              "period": "term-2027-1",
+              "weekday": "fri",
+              "ways": [
+                "in",
+                "home"
+              ],
+              "first_day": "2027-02-05",
+              "moves": [
+                {
+                  "child": "c02",
+                  "way": "home",
+                  "to": "only_today"
+                }
+              ],
+              "preview": false,
+              "digest": "placeholder"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "in": "usual",
+              "home": "usual"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-05T10:05:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "put": [
+            {
+              "to": "$.input.digest",
+              "from": "dg3"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-05T10:06:00+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/usual/term-2027-1/fri",
+          "expect": [
+            {
+              "path": "$.rides",
+              "len": 53
+            }
+          ],
+          "note": "Confirming twice on one day leaves exactly one row per child and way"
+        },
+        {
+          "at": "2027-02-12T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-02-12",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "expected"
+            },
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02g"
+            },
+            {
+              "path": "$.runs[?run=fri-r15].entries[?child=c38].fresh",
+              "eq": true
+            }
+          ],
+          "note": "Next Friday: c01 expected, c02 back to grandmother, c38 marked fresh"
+        }
+      ]
+    },
+    {
+      "id": "today_beside_holiday_and_from_date",
+      "means": "A today-only change leaves the next same weekday equal across a public holiday, and a change from a future date leaves earlier dates untouched.",
+      "design": {
+        "section": "3.7",
+        "point": "today beside holiday, from_date, end of period"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-22",
+        "time": "2027-02-22T10:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-22T10:01:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37h_01",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-02-22",
+              "who_said": "mother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-22T10:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-22T10:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37h_stop",
+            "action": "stop_set",
+            "input": {
+              "child": "c02",
+              "way": "home",
+              "stop": "pl03",
+              "scope": "today",
+              "date": "2027-02-22",
+              "who_said": "grandmother"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "pl02",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-22T10:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-03-01T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-03-01",
+          "expect": [
+            {
+              "path": "$.closed.kind",
+              "eq": "public_holiday"
+            }
+          ]
+        },
+        {
+          "at": "2027-03-08T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-03-08",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "expected"
+            },
+            {
+              "path": "$.runs[?run=mon-r10].entries[*].child",
+              "contains": "c01"
+            },
+            {
+              "path": "$.runs[?run=mon-r08].entries[?child=c02].stop.id",
+              "eq": "pl02"
+            }
+          ],
+          "note": "Monday after public holiday still has Nuri"
+        }
+      ]
+    },
+    {
+      "id": "from_now_on_wed_leaves_mon_today",
+      "means": "Setting a Wednesday stop change from now on while it is Monday leaves today's Monday list untouched and updates Wednesday.",
+      "design": {
+        "section": "2.1",
+        "point": "V7 (from now on)"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T11:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T11:05:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p37f_01",
+            "action": "stop_set",
+            "input": {
+              "child": "c01",
+              "way": "home",
+              "stop": "pl03",
+              "scope": "from_date",
+              "date": "2027-01-13",
+              "weekdays": [
+                "wed"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "pl01",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T11:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            },
+            {
+              "path": "$.scope",
+              "eq": "from_date"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T11:06:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].stop.id",
+              "eq": "pl01"
+            }
+          ],
+          "note": "Monday today must stay pl01"
+        },
+        {
+          "at": "2027-01-13T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-13",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].stop.id",
+              "eq": "pl03"
+            }
+          ],
+          "note": "Wednesday gets pl03"
+        }
+      ]
+    },
+    {
+      "id": "holiday_day_no_term_rides",
+      "means": "On a winter holiday date (2027-01-25), the term period does not run on: no term run or ride stands there, and holiday runs carry exactly the holiday Monday rides from the academy.",
+      "design": {
+        "section": "2.1, 3.1",
+        "point": "V8: old plan must not run on into holidays"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-25",
+        "time": "2027-01-25T09:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-25T09:00:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-25",
+          "expect": [
+            {
+              "path": "$.period",
+              "eq": "winter-2027"
+            },
+            {
+              "path": "$.runs",
+              "len": 6
+            },
+            {
+              "path": "$.runs[?run=mon-r04]",
+              "exists": false
+            },
+            {
+              "path": "$.runs[?run=mon-r10]",
+              "exists": false
+            },
+            {
+              "path": "$.runs[*].run",
+              "eq": [
+                "mon-wr01",
+                "mon-wr02",
+                "mon-wr03",
+                "mon-wr04",
+                "mon-wr05",
+                "mon-wr06"
+              ]
+            },
+            {
+              "path": "$.runs[?run=mon-wr01].entries[*].child",
+              "eq": [
+                "c01",
+                "c03",
+                "c05",
+                "c17"
+              ]
+            },
+            {
+              "path": "$.runs[?run=mon-wr02].entries[*].child",
+              "eq": [
+                "c02",
+                "c04",
+                "c08"
+              ]
+            },
+            {
+              "path": "$.runs[?run=mon-wr03].entries[*].child",
+              "eq": [
+                "c06",
+                "c07"
+              ]
+            },
+            {
+              "path": "$.runs[?run=mon-wr04].entries[*].child",
+              "eq": [
+                "c01",
+                "c03",
+                "c05"
+              ]
+            },
+            {
+              "path": "$.runs[?run=mon-wr05].entries[*].child",
+              "eq": [
+                "c02",
+                "c04",
+                "c08"
+              ]
+            },
+            {
+              "path": "$.runs[?run=mon-wr06].entries[*].child",
+              "eq": [
+                "c06",
+                "c07"
+              ]
+            },
+            {
+              "path": "$.children[?child=c12].home.mode",
+              "eq": "none"
+            },
+            {
+              "path": "$.children[?child=c13].home.mode",
+              "eq": "none"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "from_date_was_checks_usual_not_today",
+      "means": "For a from_date change, was is the usual value she saw for that child, way, and weekday (not today's override); when it differs from the usual that holds now and the new value differs too, answer choose.",
+      "design": {
+        "section": "11.5",
+        "point": "point 5 usual was"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-02-08",
+        "time": "2027-02-08T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-02-08T12:01:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_fd_today",
+            "action": "stop_set",
+            "input": {
+              "child": "c26",
+              "way": "home",
+              "stop": "pl03",
+              "scope": "today",
+              "date": "2027-02-08"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "pl06",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-02-08T12:02:00+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p_fd_choose",
+            "action": "stop_set",
+            "input": {
+              "child": "c26",
+              "way": "home",
+              "stop": "pl04",
+              "scope": "from_date",
+              "date": "2027-02-08",
+              "weekdays": [
+                "mon"
+              ]
+            },
+            "saw": {
+              "gen": 1,
+              "day": 1
+            },
+            "was": "pl03",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-02-08T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "choose"
+            },
+            {
+              "path": "$.kept",
+              "eq": "driver_last_told"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

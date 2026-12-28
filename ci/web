@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run web tests without installing packages.
+# If web/ is absent, say so and succeed.
+# If web/ is present, run `node --test` over web/test/ using the Node major
+# version named in web/README.md (default 22).
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WEB_DIR="$REPO_ROOT/web"
+
+if [ ! -d "$WEB_DIR" ]; then
+    echo "web/ is not in the tree; failing web tests." >&2
+    exit 1
+fi
+
+WANT_NODE="$(python3 - "$WEB_DIR/README.md" <<'PY'
+import pathlib, re, sys
+
+readme = pathlib.Path(sys.argv[1])
+default = "22"
+if not readme.is_file():
+    print(default)
+    raise SystemExit(0)
+
+text = readme.read_text(encoding="utf-8", errors="replace")
+m = re.search(r"\bnode(?:\.js)?\s*(?:>=?\s*|v)?(\d+)", text, re.IGNORECASE)
+print(m.group(1) if m else default)
+PY
+)"
+
+node_major() {
+    local bin="$1"
+    "$bin" -p 'process.versions.node.split(".")[0]' 2>/dev/null || true
+}
+
+NODE_BIN=""
+if command -v node >/dev/null 2>&1 && [ "$(node_major node)" = "$WANT_NODE" ]; then
+    NODE_BIN="$(command -v node)"
+elif [ -d "/opt/hostedtoolcache/node" ]; then
+    for cand in /opt/hostedtoolcache/node/"${WANT_NODE}".*/x64/bin/node /opt/hostedtoolcache/node/"${WANT_NODE}".*/arm64/bin/node; do
+        if [ -x "$cand" ] && [ "$(node_major "$cand")" = "$WANT_NODE" ]; then
+            export PATH="$(dirname "$cand"):$PATH"
+            NODE_BIN="$cand"
+            break
+        fi
+    done
+fi
+
+if [ -z "$NODE_BIN" ]; then
+    found="missing"
+    if command -v node >/dev/null 2>&1; then
+        found="$(node -v 2>/dev/null || echo unknown)"
+    fi
+    echo "Node ${WANT_NODE} is required for web/ tests (found: ${found}). No packages were installed." >&2
+    exit 1
+fi
+
+TEST_DIR="$WEB_DIR/test"
+if [ ! -d "$TEST_DIR" ]; then
+    echo "web/ is present but web/test/ is missing." >&2
+    exit 1
+fi
+
+mapfile -t test_files < <(
+    find "$TEST_DIR" -type f \( \
+        -name '*.test.js' -o -name '*.test.mjs' -o -name '*.test.cjs' -o \
+        -name '*.test.ts' -o -name '*.test.mts' -o \
+        -name '*.spec.js' -o -name '*.spec.mjs' -o -name '*.spec.cjs' -o \
+        -name 'test-*.js' -o -name 'test_*.js' \
+    \) | sort
+)
+
+echo "Using $NODE_BIN ($("$NODE_BIN" -v))"
+if [ "${#test_files[@]}" -gt 0 ]; then
+    exec "$NODE_BIN" --test "${test_files[@]}"
+fi
+exec "$NODE_BIN" --test "$TEST_DIR"

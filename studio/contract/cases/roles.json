@@ -1,0 +1,540 @@
+{
+  "contract": 2,
+  "subject": "roles",
+  "cases": [
+    {
+      "id": "keeper_cannot_decide",
+      "means": "The server keeper cannot take academy decisions such as marking a child absent or confirming a weekday.",
+      "design": {
+        "section": "8.1",
+        "point": "keeper role boundary"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_k_01",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "role_denied"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-01-11T12:01:10+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_k_02",
+            "action": "receiver_set",
+            "input": {
+              "child": "c02",
+              "way": "home",
+              "receive": {
+                "kind": "alone"
+              },
+              "scope": "today",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": {
+              "kind": "call",
+              "who": "p02g"
+            },
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "role_denied"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-01-11T12:01:20+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_k_03",
+            "action": "came",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:20+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "role_denied"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "phone",
+          "kind": "look",
+          "path": "/api/day/2027-01-11",
+          "expect": [
+            {
+              "path": "$.children[?child=c01].presence",
+              "eq": "expected"
+            },
+            {
+              "path": "$.children[?child=c02].receive.who.id",
+              "eq": "p02g"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "keeper_operations_and_host_word",
+      "means": "The server keeper runs stop all, later replay, go_on all, and host-confirmed child deletion while unconfirmed deletion is refused.",
+      "design": {
+        "section": "15.2",
+        "point": "operation actions"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_op_01",
+            "action": "stop",
+            "input": {
+              "reason": "maintenance",
+              "level": "all"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": false,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-01-11T12:01:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_op_blk",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "later"
+            },
+            {
+              "path": "$.reason",
+              "eq": "maintenance"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_op_02",
+            "action": "go_on",
+            "input": {
+              "reason": "maintenance",
+              "level": "all"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": true,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-01-11T12:02:10+09:00",
+          "device": "phone",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_op_blk",
+            "action": "child_absent",
+            "input": {
+              "child": "c01",
+              "date": "2027-01-11"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "none",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:10+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ]
+        },
+        {
+          "at": "2027-01-11T12:05:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_op_del_ref",
+            "action": "child_delete",
+            "input": {
+              "child": "c45"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:05:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "host_word_required"
+            }
+          ],
+          "as": "keeper"
+        },
+        {
+          "at": "2027-01-11T12:05:15+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "word",
+            "action": "child_delete",
+            "target": "c45"
+          },
+          "expect": [],
+          "note": "Host types confirmation word for deleting c45"
+        },
+        {
+          "at": "2027-01-11T12:05:30+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8_op_del_ok",
+            "action": "child_delete",
+            "input": {
+              "child": "c45"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:05:30+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "keeper"
+        }
+      ]
+    },
+    {
+      "id": "head_device_and_delete_rights",
+      "means": "She (head) may cut off a device, but may not approve a device, delete a child even with a host word, or raise stop all.",
+      "design": {
+        "section": "8.1, 15.2",
+        "point": "head rights boundary"
+      },
+      "start": {
+        "academy": "invented/academy.json",
+        "date": "2027-01-11",
+        "time": "2027-01-11T12:00:00+09:00",
+        "presses": []
+      },
+      "steps": [
+        {
+          "at": "2027-01-11T12:01:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8h_off",
+            "action": "device_off",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "approved",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:01:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "done"
+            }
+          ],
+          "as": "head"
+        },
+        {
+          "at": "2027-01-11T12:01:10+09:00",
+          "device": "pc",
+          "kind": "look",
+          "path": "/api/devices",
+          "expect": [
+            {
+              "path": "$.devices[?device=phone].state",
+              "eq": "cut_off"
+            }
+          ],
+          "as": "head"
+        },
+        {
+          "at": "2027-01-11T12:02:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8h_ok",
+            "action": "device_ok",
+            "input": {
+              "device": "phone"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": "cut_off",
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:02:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "role_denied"
+            }
+          ],
+          "as": "head"
+        },
+        {
+          "at": "2027-01-11T12:02:30+09:00",
+          "kind": "host",
+          "act": {
+            "kind": "word",
+            "action": "child_delete",
+            "target": "c45"
+          },
+          "expect": []
+        },
+        {
+          "at": "2027-01-11T12:03:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8h_del",
+            "action": "child_delete",
+            "input": {
+              "child": "c45"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": null,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:03:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "role_denied"
+            }
+          ],
+          "as": "head"
+        },
+        {
+          "at": "2027-01-11T12:04:00+09:00",
+          "device": "pc",
+          "kind": "request",
+          "method": "POST",
+          "path": "/api/press",
+          "body": {
+            "press": "p8h_stop_all",
+            "action": "stop",
+            "input": {
+              "level": "all",
+              "reason": "incident"
+            },
+            "saw": {
+              "gen": 1,
+              "day": 0
+            },
+            "was": false,
+            "proposal": null,
+            "line": true,
+            "pressed_at": "2027-01-11T12:04:00+09:00",
+            "clock_off": 0
+          },
+          "expect": [
+            {
+              "path": "$.result",
+              "eq": "refused"
+            },
+            {
+              "path": "$.code",
+              "eq": "role_denied"
+            }
+          ],
+          "as": "head"
+        }
+      ]
+    }
+  ]
+}
