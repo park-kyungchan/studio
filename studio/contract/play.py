@@ -157,7 +157,7 @@ def resolve_path(doc: Any, path: str) -> tuple[bool, Any]:
                         if isinstance(item, dict) and fk in item and _value_equal(item[fk], fv):
                             nxt.append(item)
         if not nxt:
-            if multi:
+            if kind == "wildcard" and any(isinstance(node, list) for node in current):
                 return True, []
             return False, None
         current = nxt

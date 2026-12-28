@@ -16,9 +16,11 @@ from studio.contract.play import (
     CONTRACT_DIR,
     DEFAULT_CASES_DIR,
     HttpAdapter,
+    check_assertions,
     format_result,
     load_case_files,
     play_case,
+    resolve_path,
 )
 
 PHONE_RE = re.compile(r"\b0\d{1,3}-\d{3,4}-\d{4}\b")
@@ -839,6 +841,29 @@ class CaseSuiteTests(unittest.TestCase):
         self.assertFalse(res_seed["ok"])
         self.assertEqual(res_seed["step"], -1)
         self.assertEqual(res_seed["code"], "eq")
+
+    def test_wildcard_missing_field_fails_on_non_empty_list(self) -> None:
+        non_empty = {"children": [{"child": "c01"}, {"child": "c02"}]}
+        self.assertEqual(resolve_path(non_empty, "$.children[*].chld"), (False, None))
+        self.assertEqual(
+            check_assertions(non_empty, [{"path": "$.children[*].chld", "not_contains": "c01"}]),
+            [{"path": "$.children[*].chld", "code": "missing"}],
+        )
+        self.assertEqual(
+            check_assertions(non_empty, [{"path": "$.children[*].chld", "exists": True}]),
+            [{"path": "$.children[*].chld", "code": "exists"}],
+        )
+
+        empty = {"children": []}
+        self.assertEqual(resolve_path(empty, "$.children[*].chld"), (True, []))
+        self.assertEqual(
+            check_assertions(empty, [{"path": "$.children[*].chld", "not_contains": "c01"}]),
+            [],
+        )
+        self.assertEqual(
+            check_assertions(empty, [{"path": "$.children[*].chld", "exists": True}]),
+            [],
+        )
 
     def test_http_adapter_refuses_non_loopback_hosts(self) -> None:
         for bad_url in (
