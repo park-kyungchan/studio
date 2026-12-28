@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      MODULES: "tests.test_cases tests.test_contract tests.test_deploy tests.test_fake tests.test_faults tests.test_replay tests.test_table tests.test_told_again tests.test_unit_cases tests.test_ways_and_vanish_fake"
+      MODULES: "tests.test_cases tests.test_contract tests.test_deploy tests.test_fake tests.test_faults tests.test_hosted tests.test_replay tests.test_table tests.test_told_again tests.test_unit_cases tests.test_ways_and_vanish_fake"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -195,7 +195,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      MODULES: "tests.test_h61a tests.test_h61c tests.test_h61d tests.test_h62 tests.test_h62i tests.test_store tests.test_store_h30 tests.test_weeks_order"
+      MODULES: "tests.test_enrolment_rides tests.test_h61a tests.test_h61c tests.test_h61d tests.test_h62 tests.test_h62i tests.test_h62l tests.test_store tests.test_store_h30 tests.test_store_h32 tests.test_ways_and_vanish tests.test_weeks_order tests.test_weeks_people"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -242,7 +242,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      MODULES: "tests.test_store_h58 tests.test_weeks_runs"
+      MODULES: "tests.test_store_h34 tests.test_store_h58 tests.test_web tests.test_weeks_at_random tests.test_weeks_runs"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -257,6 +257,105 @@ jobs:
       - name: Run tests
         run: |
           set -o pipefail
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
+          PY
+
+  store_first_load:
+    name: store_first_load
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_first_load tests.test_h39 tests.test_period_change"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
+          PY
+
+  store_said_done:
+    name: store_said_done
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_store_said_done"
+      SAID_DONE_FAKE_SEQUENCES: "400"
+      SAID_DONE_REAL_SEQUENCES: "25"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          SAID_DONE_SEED="$(python3 -c 'import os; s = os.environ["GITHUB_SHA"][:8]; print(int(s, 16))')"
+          export SAID_DONE_SEED
+          echo "SAID_DONE_SEED=$SAID_DONE_SEED"
           python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
       - name: Verify tests ran
         run: |
@@ -344,6 +443,8 @@ jobs:
       - intake
       - store_a
       - store_b
+      - store_first_load
+      - store_said_done
       - store_load
     steps:
       - name: Require every part to succeed
@@ -358,6 +459,8 @@ jobs:
               "intake",
               "store_a",
               "store_b",
+              "store_first_load",
+              "store_said_done",
               "store_load",
           ]
           needs = json.loads(os.environ["NEEDS_JSON"])
