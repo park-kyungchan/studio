@@ -939,6 +939,58 @@ class CaseSuiteTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_http_adapter_refuses_redirects(self) -> None:
+        target_hits: list[str] = []
+
+        class _TargetHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:
+                target_hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        target = ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+        target_port = target.server_address[1]
+        target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+        target_thread.start()
+
+        class _RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:
+                loc = (
+                    f"http://127.0.0.1:{target_port}/leaked"
+                    if self.path == "/api/day/2027-01-11"
+                    else "http://example.com/"
+                )
+                self.send_response(302)
+                self.send_header("Location", loc)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        redir = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        redir_port = redir.server_address[1]
+        redir_thread = threading.Thread(target=redir.serve_forever, daemon=True)
+        redir_thread.start()
+        try:
+            adapter = HttpAdapter(f"http://127.0.0.1:{redir_port}")
+            status_ext, body_ext = adapter.request("phone", "GET", "/api/session", None, role="head", contract="2")
+            self.assertEqual(status_ext, 302)
+            self.assertIsNone(body_ext)
+            status_loc, body_loc = adapter.request("phone", "GET", "/api/day/2027-01-11", None, role="head", contract="2")
+            self.assertEqual(status_loc, 302)
+            self.assertIsNone(body_loc)
+            self.assertEqual(target_hits, [])
+        finally:
+            redir.shutdown()
+            redir.server_close()
+            target.shutdown()
+            target.server_close()
+
     def test_h57_player_fails_on_queued_presses_at_end(self) -> None:
         case = {
             "id": "h57_queued_left",
