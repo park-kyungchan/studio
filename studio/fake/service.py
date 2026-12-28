@@ -2383,23 +2383,40 @@ class Service:
                     first_day,
                     None,
                 )
+        ride_index = _build_ride_index(self._academy["usual_rides"], self._aliases)
+        cstates_confirm = self._child_states_for(first_day)
         for item in preview["items"]:
             cid = item["child"]
             way = item["way"]
             move_to = move_map.get((cid, way))
             part = item["part"]
+            ur_row = standing_usual_ride(
+                ride_index.get((period_id, weekday, way, cid), []), cid, first_day
+            )
+            c_st = cstates_confirm.get(cid)
+            w_st = c_st["way_in" if way == "in" else "way_home"] if c_st is not None else None
             chosen = None
+            chosen_at: str | None = None
             if move_to == "leave_out":
                 continue
             elif move_to == "only_today" or (move_to is None and part == "only_today"):
                 chosen = item["usual"]
+                chosen_at = ur_row.get("at") if ur_row is not None else None
             elif move_to == "not_known" or (move_to is None and part == "not_known"):
                 base = item["today"] or item["usual"]
                 if base is not None and base["mode"] != "none":
                     chosen = copy.deepcopy(base)
                     chosen["receive"] = {"kind": "not_known", "source": "manual"}
+                    if item["today"] is not None:
+                        chosen_at = w_st.get("at") if w_st is not None else None
+                    else:
+                        chosen_at = ur_row.get("at") if ur_row is not None else None
             elif move_to == "usual" or part in ("new_from_corrections", "rest"):
                 chosen = item["today"] or item["usual"]
+                if item["today"] is not None:
+                    chosen_at = w_st.get("at") if w_st is not None else None
+                else:
+                    chosen_at = ur_row.get("at") if ur_row is not None else None
 
             if chosen is not None and chosen["mode"] != "none":
                 new_row = {
@@ -2415,6 +2432,8 @@ class Service:
                     "to": None,
                     "source": item["source"] if item["source"] != "today_correction" else "manual",
                 }
+                if chosen_at is not None:
+                    new_row["at"] = chosen_at
                 if part == "new_from_corrections" or move_to == "usual":
                     self._fresh_rides[(period_id, weekday, way, cid)] = press_ts
                 self._academy["usual_rides"] = _split_dated_rows(
@@ -3677,7 +3696,7 @@ class Service:
         if not rec["answer"].get("undo"):
             return {"press": pid, "result": "refused", "code": "undo_not_possible"}, {}
 
-        if target_id in self._undone_presses:
+        if target_id in self._undone_presses and not getattr(self, "_replaying_choice", False):
             if self._ignore_was:
                 return self._simple_done(pid, "today", to_kst_date(press_ts), undo=False), {}
             if online:

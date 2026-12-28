@@ -22,6 +22,7 @@ from studio.contract.play import format_result, load_case_files, play_case
 from studio.fake.__main__ import create_server
 from studio.rules import (
     KST,
+    SHUT_ACTIONS,
     compute_confirm_preview,
     compute_day,
     compute_enrolment_preview,
@@ -486,7 +487,12 @@ class HttpIntegrationTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.server, cls.service = create_server(0, now="2027-02-08T12:00:00+09:00", long_poll_timeout=2.0)
+        cls.server, cls.service = create_server(
+            0,
+            now="2027-02-08T12:00:00+09:00",
+            long_poll_timeout=2.0,
+            open_all_actions=True,
+        )
         cls.service._deletion_open = True
         cls.port = cls.server.server_address[1]
         cls.base_url = f"http://127.0.0.1:{cls.port}"
@@ -498,6 +504,66 @@ class HttpIntegrationTests(unittest.TestCase):
         cls.service.close()
         cls.server.shutdown()
         cls.server.server_close()
+
+    def test_default_server_refuses_all_shut_actions_over_http(self) -> None:
+        srv, svc = create_server(
+            0,
+            now="2027-02-08T12:00:00+09:00",
+            academy=_mini_academy(),
+            long_poll_timeout=0.2,
+        )
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            url = f"http://127.0.0.1:{port}"
+            payloads = [
+                ("period_open", {"period": "vac", "title": "Vac", "from": "2027-06-01", "to": None, "copy_runs_from": "p_term"}, None, "head"),
+                ("period_close", {"period": "p_term", "to": "2027-05-31"}, None, "head"),
+                ("period_again", {"period": "p_term", "from": "2027-07-01", "to": None}, None, "head"),
+                ("enrolment_set", {"enrolment": "e_s", "child": "k1", "subject": "music", "times_per_week": 1, "weekdays": ["mon"], "from": "2027-02-01", "preview": False}, None, "head"),
+                ("enrolment_end", {"enrolment": "e1", "left": "2027-02-01", "reason": "other"}, None, "head"),
+                (
+                    "person_set",
+                    {"child": "k1", "person": "g1", "label": "민수 어머니", "phone": "010-0000-1001", "relation": "mother", "is_contact": True, "may_call": True},
+                    {"label": "민수 어머니", "phone": "010-0000-1001", "relation": "mother", "is_contact": True, "may_call": True},
+                    "head",
+                ),
+                ("short_name_set", {"short_name": "sn1", "word": "one", "child": "k1"}, None, "head"),
+                ("stop", {"level": "all", "reason": "incident"}, False, "keeper"),
+                ("go_on", {"level": "all", "reason": "incident"}, True, "keeper"),
+                ("device_ok", {"device": "dev_ph"}, "waiting", "keeper"),
+                ("device_off", {"device": "dev_ph"}, "approved", "head"),
+                ("child_delete", {"child": "k1"}, None, "keeper"),
+            ]
+            self.assertEqual({p[0] for p in payloads}, set(SHUT_ACTIONS))
+            for action, inp, was, role in payloads:
+                st, body = _http(
+                    url,
+                    "POST",
+                    "/api/press",
+                    _press(f"srv_shut_{action}", action, inp, was=was),
+                    device="dev_pc",
+                    role=role,
+                )
+                self.assertEqual(st, 200, f"{action}: {body}")
+                self.assertEqual(body.get("result"), "refused", f"{action}: {body}")
+                self.assertEqual(body.get("code"), "not_open", f"{action}: {body}")
+
+            # Open page action still succeeds over HTTP on default server.
+            st, ok_body = _http(
+                url,
+                "POST",
+                "/api/press",
+                _press("srv_open_abs", "child_absent", {"child": "k1", "date": "2027-02-08"}, was="none"),
+                device="dev_ph",
+            )
+            self.assertEqual(st, 200, ok_body)
+            self.assertEqual(ok_body.get("result"), "done", ok_body)
+        finally:
+            svc.close()
+            srv.shutdown()
+            srv.server_close()
 
     def test_refuses_non_loopback_and_bad_contract(self) -> None:
         with self.assertRaises(ValueError):
@@ -1232,6 +1298,252 @@ class Round4RulesTests(unittest.TestCase):
         st, body = svc.request("dev_ph", "GET", "/api/session", None, contract="1")
         self.assertEqual(st, 400)
         self.assertEqual(body["code"], "version_mismatch")
+
+
+class WeekdayConfirmTests(unittest.TestCase):
+    """Tests for weekday_confirm preserving pickup minutes and today-only changes."""
+
+    def _new_academy_svc(self, now: str) -> Service:
+        acad = json.loads(ACADEMY_PATH.read_text(encoding="utf-8"))
+        return Service(acad, now)
+
+    def _confirm(
+        self,
+        svc: Service,
+        pid: str,
+        weekday: str,
+        ways: list[str],
+        first_day: str,
+        *,
+        preview: bool,
+        digest: str | None,
+        moves: list[dict[str, Any]] | None = None,
+        pressed_at: str,
+    ) -> dict[str, Any]:
+        st, body = svc.request(
+            "pc",
+            "POST",
+            "/api/press",
+            _press(
+                pid,
+                "weekday_confirm",
+                {
+                    "period": "term-2027-1",
+                    "weekday": weekday,
+                    "ways": ways,
+                    "first_day": first_day,
+                    "moves": moves or [],
+                    "preview": preview,
+                    "digest": digest,
+                },
+                pressed_at=pressed_at,
+                day=0,
+            ),
+            role="head",
+        )
+        self.assertEqual(st, 200, body)
+        return body
+
+    def _run_ats(self, svc: Service, date_str: str, run_id: str) -> dict[str, str | None]:
+        st, day = svc.request("pc", "GET", f"/api/day/{date_str}", None, role="head")
+        self.assertEqual(st, 200, day)
+        run = next(r for r in day["runs"] if r["run"] == run_id)
+        return {e["child"]: e.get("at") for e in run["entries"]}
+
+    def test_weekday_confirm_preserves_pickup_minutes(self) -> None:
+        svc = self._new_academy_svc("2027-01-11T12:00:00+09:00")
+        before = self._run_ats(svc, "2027-01-12", "tue-r01")
+        self.assertEqual(before.get("c09"), "13:38")
+        self.assertEqual(before.get("c11"), "13:30")
+
+        prev = self._confirm(
+            svc, "p_tue_prev", "tue", ["in"], "2027-01-12",
+            preview=True, digest=None, pressed_at="2027-01-11T12:00:00+09:00",
+        )
+        self.assertEqual(prev["result"], "done", prev)
+        conf = self._confirm(
+            svc, "p_tue_conf", "tue", ["in"], "2027-01-12",
+            preview=False, digest=prev["preview"]["digest"], pressed_at="2027-01-11T12:01:00+09:00",
+        )
+        self.assertEqual(conf["result"], "done", conf)
+
+        same_day = self._run_ats(svc, "2027-01-12", "tue-r01")
+        next_week = self._run_ats(svc, "2027-01-19", "tue-r01")
+        self.assertEqual(same_day.get("c09"), "13:38")
+        self.assertEqual(same_day.get("c11"), "13:30")
+        self.assertEqual(next_week.get("c09"), "13:38")
+        self.assertEqual(next_week.get("c11"), "13:30")
+
+        st, usual = svc.request("pc", "GET", "/api/usual/term-2027-1/tue", None, role="head")
+        self.assertEqual(st, 200, usual)
+        usual_ats = {
+            r["child"]: r.get("at")
+            for r in usual["rides"]
+            if r["way"] == "in" and r["child"] in ("c09", "c11")
+        }
+        self.assertEqual(usual_ats, {"c09": "13:38", "c11": "13:30"})
+
+    def test_weekday_confirm_today_only_at_change_stays_only_today_and_digest_tracks_at(self) -> None:
+        svc = self._new_academy_svc("2027-01-12T10:00:00+09:00")
+        prev_before = self._confirm(
+            svc, "p_at_prev0", "tue", ["in"], "2027-01-12",
+            preview=True, digest=None, pressed_at="2027-01-12T10:00:00+09:00",
+        )
+        st, ch_at = svc.request(
+            "pc",
+            "POST",
+            "/api/press",
+            _press(
+                "p_at_today",
+                "ride_set",
+                {
+                    "children": ["c09"],
+                    "way": "in",
+                    "mode": "run",
+                    "run": "tue-r01",
+                    "at": "13:45",
+                    "scope": "today",
+                    "date": "2027-01-12",
+                },
+                was=[{
+                    "child": "c09",
+                    "mode": "run",
+                    "run": "tue-r01",
+                    "stop": "pl09",
+                    "receive": {"kind": "call", "who": "p09"},
+                    "at": "13:38",
+                }],
+                pressed_at="2027-01-12T10:01:00+09:00",
+            ),
+            role="head",
+        )
+        self.assertEqual(st, 200, ch_at)
+        self.assertEqual(ch_at["result"], "done", ch_at)
+
+        prev_after = self._confirm(
+            svc, "p_at_prev1", "tue", ["in"], "2027-01-12",
+            preview=True, digest=None, pressed_at="2027-01-12T10:02:00+09:00",
+        )
+        self.assertNotEqual(prev_before["preview"]["digest"], prev_after["preview"]["digest"])
+        c09_item = next(
+            it for it in prev_after["preview"]["items"]
+            if it["child"] == "c09" and it["way"] == "in"
+        )
+        self.assertEqual(c09_item["part"], "only_today", c09_item)
+
+        conf = self._confirm(
+            svc, "p_at_conf", "tue", ["in"], "2027-01-12",
+            preview=False, digest=prev_after["preview"]["digest"], pressed_at="2027-01-12T10:03:00+09:00",
+        )
+        self.assertEqual(conf["result"], "done", conf)
+        # Default confirm keeps usual pickup minute (13:38) on the following week.
+        self.assertEqual(self._run_ats(svc, "2027-01-19", "tue-r01").get("c09"), "13:38")
+
+    def test_weekday_confirm_today_only_differences_stay_only_today(self) -> None:
+        # 1) fetched usual overridden by a one-day van ride (c17 Mon home: fetched -> mon-r10)
+        svc = self._new_academy_svc("2027-01-11T10:00:00+09:00")
+        st, r1 = svc.request(
+            "pc", "POST", "/api/press",
+            _press(
+                "p_c17_today", "ride_set",
+                {
+                    "children": ["c17"], "way": "home", "mode": "run", "run": "mon-r10",
+                    "scope": "today", "date": "2027-01-11",
+                },
+                was=[{"child": "c17", "mode": "fetched", "run": None, "stop": None, "receive": {"kind": "call", "who": "p17"}}],
+                pressed_at="2027-01-11T10:01:00+09:00",
+            ),
+            role="head",
+        )
+        self.assertEqual((st, r1["result"]), (200, "done"), r1)
+
+        # 2) receiver changed inside ride_set with same run (c09 Mon home: call p09 -> alone)
+        st, r2 = svc.request(
+            "pc", "POST", "/api/press",
+            _press(
+                "p_c09_rec_today", "ride_set",
+                {
+                    "children": ["c09"], "way": "home", "mode": "run", "run": "mon-r17",
+                    "receive": {"kind": "alone"}, "scope": "today", "date": "2027-01-11",
+                },
+                was=[{"child": "c09", "mode": "run", "run": "mon-r17", "stop": "pl09", "receive": {"kind": "call", "who": "p09"}}],
+                pressed_at="2027-01-11T10:02:00+09:00",
+            ),
+            role="head",
+        )
+        self.assertEqual((st, r2["result"]), (200, "done"), r2)
+
+        # 3) stop changed on way="in" via stop_set (c09 Mon in: pl09 -> pl01)
+        st, r3 = svc.request(
+            "pc", "POST", "/api/press",
+            _press(
+                "p_c09_stop_in", "stop_set",
+                {"child": "c09", "way": "in", "stop": "pl01", "scope": "today", "date": "2027-01-11"},
+                was="pl09",
+                pressed_at="2027-01-11T10:03:00+09:00",
+            ),
+            role="head",
+        )
+        self.assertEqual((st, r3["result"]), (200, "done"), r3)
+
+        prev = self._confirm(
+            svc, "p_mon_prev", "mon", ["in", "home"], "2027-01-11",
+            preview=True, digest=None, pressed_at="2027-01-11T10:04:00+09:00",
+        )
+        by_key = {(it["child"], it["way"]): it for it in prev["preview"]["items"]}
+        self.assertEqual(by_key[("c17", "home")]["part"], "only_today", by_key[("c17", "home")])
+        self.assertEqual(by_key[("c09", "home")]["part"], "only_today", by_key[("c09", "home")])
+        self.assertEqual(by_key[("c09", "in")]["part"], "only_today", by_key[("c09", "in")])
+
+        conf = self._confirm(
+            svc, "p_mon_conf", "mon", ["in", "home"], "2027-01-11",
+            preview=False, digest=prev["preview"]["digest"], pressed_at="2027-01-11T10:05:00+09:00",
+        )
+        self.assertEqual(conf["result"], "done", conf)
+
+        st, next_mon = svc.request("pc", "GET", "/api/day/2027-01-18", None, role="head")
+        self.assertEqual(st, 200, next_mon)
+        c17_next = next(c for c in next_mon["children"] if c["child"] == "c17")
+        c09_next = next(c for c in next_mon["children"] if c["child"] == "c09")
+        self.assertEqual(c17_next["home"]["mode"], "fetched", c17_next)
+        self.assertEqual(c09_next["receive"]["kind"], "call", c09_next)
+        self.assertEqual(c09_next["receive"]["who"]["id"], "p09", c09_next)
+        in_run = next(r for r in next_mon["runs"] if r["run"] == "mon-r01")
+        c09_in_entry = next(e for e in in_run["entries"] if e["child"] == "c09")
+        self.assertEqual(c09_in_entry["stop"]["id"], "pl09", c09_in_entry)
+
+        # 4) stop changed inside ride_set with same run (c09 Mon in: pl09 -> pl01)
+        svc2 = self._new_academy_svc("2027-01-11T10:00:00+09:00")
+        st, r4 = svc2.request(
+            "pc", "POST", "/api/press",
+            _press(
+                "p_c09_stop_ride", "ride_set",
+                {
+                    "children": ["c09"], "way": "in", "mode": "run", "run": "mon-r01",
+                    "stop": "pl01", "scope": "today", "date": "2027-01-11",
+                },
+                was=[{"child": "c09", "mode": "run", "run": "mon-r01", "stop": "pl09", "receive": {"kind": "call", "who": "p09"}}],
+                pressed_at="2027-01-11T10:01:00+09:00",
+            ),
+            role="head",
+        )
+        self.assertEqual((st, r4["result"]), (200, "done"), r4)
+        prev2 = self._confirm(
+            svc2, "p_mon_prev2", "mon", ["in"], "2027-01-11",
+            preview=True, digest=None, pressed_at="2027-01-11T10:02:00+09:00",
+        )
+        c09_in2 = next(it for it in prev2["preview"]["items"] if it["child"] == "c09" and it["way"] == "in")
+        self.assertEqual(c09_in2["part"], "only_today", c09_in2)
+        conf2 = self._confirm(
+            svc2, "p_mon_conf2", "mon", ["in"], "2027-01-11",
+            preview=False, digest=prev2["preview"]["digest"], pressed_at="2027-01-11T10:03:00+09:00",
+        )
+        self.assertEqual(conf2["result"], "done", conf2)
+        st, next_mon2 = svc2.request("pc", "GET", "/api/day/2027-01-18", None, role="head")
+        self.assertEqual(st, 200, next_mon2)
+        in_run2 = next(r for r in next_mon2["runs"] if r["run"] == "mon-r01")
+        c09_in_entry2 = next(e for e in in_run2["entries"] if e["child"] == "c09")
+        self.assertEqual(c09_in_entry2["stop"]["id"], "pl09", c09_in_entry2)
 
 
 if __name__ == "__main__":

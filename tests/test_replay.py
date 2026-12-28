@@ -410,6 +410,26 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(d["next_same_weekday"]["rides_changed"], 0)
         self.assertEqual(d["exceptions"], {})
 
+    def test_each_mode_counts_left_while_asking(self) -> None:
+        m1 = (2027, 1, 4, "월")
+        m2 = (2027, 1, 11, "월")
+
+        runs = {
+            (m1, 845, "1"): [(800, "B1", {"아름"})],
+            (m1, 850, "2"): [(805, "B2", {"바다"})],
+            # Run 845 is handed over at 810, then run 850 moves 아름 off run 845 at 842
+            # (inside 20 min of 845's departure). Default `each` mode only hands over 850,
+            # so 845 is still asking at 844:59 -> left_while_asking == 1.
+            (m2, 845, "1"): [(810, "T1", {"아름"})],
+            (m2, 850, "2"): [(842, "T2", {"아름", "바다"})],
+        }
+
+        res_each = replay(runs, [m2], "last", handing="each")
+        d = res_each["days"][0]
+        self.assertEqual(d["asking"]["left_while_asking"], 1)
+        self.assertEqual(res_each["total"]["asking"]["left_while_asking"], 1)
+        self.assertEqual(d["exceptions"], {})
+
     def test_demo_cli_prints_counts_only_without_names(self) -> None:
         buf_out = io.StringIO()
         buf_err = io.StringIO()
