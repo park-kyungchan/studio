@@ -1332,7 +1332,7 @@ class Service:
         if action == "child_new":
             return self._act_child_new(pid, inp, recorded_at)
         if action == "child_tell":
-            return self._act_child_tell(pid, inp, was, recorded_at)
+            return self._act_child_tell(pid, inp, was, online, recorded_at)
         if action == "person_new":
             return self._act_person_new(pid, inp, recorded_at)
         if action == "person_set":
@@ -3147,7 +3147,7 @@ class Service:
         return self._simple_done(pid, "from_date", date_str, created=cid), {"date": date_str}
 
     def _act_child_tell(
-        self, pid: str, inp: dict[str, Any], was: Any, recorded_at: datetime
+        self, pid: str, inp: dict[str, Any], was: Any, online: bool, recorded_at: datetime
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         cid = self._resolve_alias(inp["child"])
         if inp["child"] in self._deleted_children or cid in self._deleted_children:
@@ -3161,7 +3161,17 @@ class Service:
         raw_new = inp["tell"]
         new_tell = raw_new if (isinstance(raw_new, str) and raw_new != "") else None
         was_tell = was if (isinstance(was, str) and was != "") else None
-        if not self._ignore_was and cur_tell != was_tell and cur_tell != new_tell:
+        if (
+            not self._ignore_was
+            and cur_tell != was_tell
+            and cur_tell != new_tell
+            and not same_queue_writer(
+                self._meta_writers.get(("child_tell", cid)),
+                self._cur_device,
+                online,
+                self._cur_saw,
+            )
+        ):
             self._choices.append(
                 {
                     "press": pid,
@@ -3195,9 +3205,17 @@ class Service:
                 "kept": "driver_last_told",
                 "runs": [],
             }, {"date": date_str, "child": cid, "aspect": "tell"}
+        changed = cur_tell != new_tell
         c["tell"] = new_tell
-        self._bump_day(date_str)
-        return self._simple_done(pid, "from_date", date_str, undo=False), {"date": date_str, "child": cid}
+        day_ver = self._bump_day(date_str)
+        if changed:
+            mw = self._meta_writer(date_str, day_ver, recorded_at)
+            if mw is not None:
+                self._meta_writers[("child_tell", cid)] = mw
+        meta_ct: dict[str, Any] = {"date": date_str, "child": cid}
+        if not changed:
+            meta_ct["noop"] = True
+        return self._simple_done(pid, "from_date", date_str, undo=False), meta_ct
 
     def _act_person_new(
         self, pid: str, inp: dict[str, Any], recorded_at: datetime
