@@ -1721,9 +1721,9 @@ sys.exit(0)
 
                 # 5b. Refuse --do without --children, wrong --children, wrong --container, busy KST window
                 for bad_args, needle in (
-                    (("--do",), "--children"),
-                    (("--do", "--children", "2"), "mismatch"),
-                    (("--do", "--children", "1", "--container", "other-pg"), "container"),
+                    (("--do", "--now", "2027-01-11T02:00:00Z"), "--children"),
+                    (("--do", "--children", "2", "--now", "2027-01-11T02:00:00Z"), "mismatch"),
+                    (("--do", "--children", "1", "--container", "other-pg", "--now", "2027-01-11T02:00:00Z"), "container"),
                     (("--do", "--children", "1", "--now", "2027-01-11T05:00:00Z"), "12:00"),
                 ):
                     r_bad_te = subprocess.run(
@@ -1751,7 +1751,7 @@ sys.exit(0)
                     )
                 for p_args in (("--children", "1"), ("--children", "1", "--presses", "2")):
                     r_pr = subprocess.run(
-                        [sys.executable, str(trial_end), "--do", *p_args, *common_db_args],
+                        [sys.executable, str(trial_end), "--do", "--now", "2027-01-11T02:00:00Z", *p_args, *common_db_args],
                         env=self._env(),
                         capture_output=True,
                         text=True,
@@ -1764,7 +1764,7 @@ sys.exit(0)
                 with db.connect(admin_dsn) as conn:
                     conn.execute("CREATE TABLE studio_meta.first_load_manifest(table_name text PRIMARY KEY)")
                 r_man = subprocess.run(
-                    [sys.executable, str(trial_end), "--do", "--children", "1", "--presses", "1", *common_db_args],
+                    [sys.executable, str(trial_end), "--do", "--children", "1", "--presses", "1", "--now", "2027-01-11T02:00:00Z", *common_db_args],
                     env=self._env(),
                     capture_output=True,
                     text=True,
@@ -1779,7 +1779,7 @@ sys.exit(0)
                 with db.connect(admin_dsn) as conn:
                     conn.execute("UPDATE app.applied_migration SET sha256 = 'deadbeef', frozen_at = now() WHERE name = '002_van.sql'")
                 r_frz = subprocess.run(
-                    [sys.executable, str(trial_end), "--do", "--children", "1", "--presses", "1", *common_db_args],
+                    [sys.executable, str(trial_end), "--do", "--children", "1", "--presses", "1", "--now", "2027-01-11T02:00:00Z", *common_db_args],
                     env=self._env(),
                     capture_output=True,
                     text=True,
