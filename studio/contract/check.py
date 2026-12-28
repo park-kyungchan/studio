@@ -7,6 +7,7 @@ Errors never include instance values.
 
 from __future__ import annotations
 
+from datetime import date
 import json
 import re
 import sys
@@ -435,11 +436,13 @@ class _Node:
         "bad_ref",
         "unknown_ref",
         "bad_type",
+        "date_check",
     )
 
     def __init__(self) -> None:
         self.ref_target: _Node | None = None
         self.type_check: str | None = None
+        self.date_check: str | None = None
         self.has_const = False
         self.const_val: Any = None
         self.enum_set: frozenset[tuple[bool, Any]] | None = None
@@ -509,6 +512,10 @@ class _SchemaCache:
         node = _Node()
         self.compiled_refs[ref] = node
         self._populate_node(node, target)
+        if ref == "#/$defs/day_date":
+            node.date_check = "date"
+        elif ref == "#/$defs/timestamp":
+            node.date_check = "timestamp"
         return node
 
     def _compile_sub(self, schema: dict[str, Any]) -> _Node:
@@ -752,6 +759,14 @@ def _validate_compiled(
                 return False
             fail("pattern")
             ok = False
+        elif node.date_check is not None:
+            try:
+                date.fromisoformat(value[:10])
+            except ValueError:
+                if not collect:
+                    return False
+                fail("invalid_date" if node.date_check == "date" else "invalid_timestamp")
+                ok = False
 
     elif vt is int or vt is float:
         if node.minimum is not None and value < node.minimum:

@@ -232,7 +232,7 @@ def host_device_approve(
     must_not_undo_path: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     payload: dict[str, Any] = (
-        {"dev_num": int(identifier)} if identifier.isdigit() else {"device": identifier}
+        {"dev_num": int(identifier)} if (identifier.isascii() and identifier.isdigit()) else {"device": identifier}
     )
     with db.connect(dsn) as conn, conn.tx():
         res = conn.one(
@@ -368,7 +368,7 @@ def host_press(
     from datetime import datetime, timezone
     import secrets
     from studio.contract.check import _validate_compiled, get_schema_cache, load_schema
-    from studio.rules import HOST_PRESS_ACTIONS
+    from studio.rules import HOST_PRESS_ACTIONS, request_has_control_char
     from studio.store import judge_and_build_rows
 
     if action not in HOST_PRESS_ACTIONS:
@@ -388,6 +388,8 @@ def host_press(
         "pressed_at": now_iso,
         "clock_off": 0,
     }
+    if request_has_control_char("/api/press", body):
+        return 400, {"ok": False, "code": "invalid_input"}
     cache = get_schema_cache(load_schema())
     target = cache.compile_ref(f"#/$defs/press_{action}")
     if target is None:

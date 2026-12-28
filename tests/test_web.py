@@ -700,6 +700,75 @@ class WebDoorTests(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+    def test_impossible_dates_and_host_press_control_chars(self) -> None:
+        from studio.app_host import host_press
+
+        tok, _ = self._register_and_approve("head@example.test", "phone")
+        hdrs = [("Tailscale-User-Login", "head@example.test"), ("Cookie", f"studio_dev={tok}")]
+
+        for path in ("/api/day/2027-02-31", "/api/changes?date=2027-02-31&gen=1&after=0"):
+            with self.subTest(path=path):
+                st, _, _, raw = _unix_http(self.sock_path, "GET", path, headers=hdrs)
+                self.assertEqual(st, 400, raw)
+                self.assertEqual(json.loads(raw).get("code"), "invalid_input")
+
+        bad_press = json.dumps(
+            {
+                "press": "bad_date_p1",
+                "action": "child_absent",
+                "input": {"child": "c01", "date": "2027-02-31"},
+                "saw": {"gen": 1, "day": 0},
+                "was": "none",
+                "proposal": None,
+                "line": True,
+                "pressed_at": "2027-02-08T12:00:00+09:00",
+                "clock_off": 0,
+            }
+        ).encode("utf-8")
+        st_p, _, _, raw_p = _unix_http(
+            self.sock_path,
+            "POST",
+            "/api/press",
+            headers=[*hdrs, ("Origin", ORIGIN), ("Content-Type", "application/json")],
+            body=bad_press,
+        )
+        self.assertEqual(st_p, 400, raw_p)
+        self.assertEqual(json.loads(raw_p).get("code"), "invalid_input")
+
+        log_text = self.log_path.read_text(encoding="utf-8")
+        self.assertNotIn("ERROR", log_text)
+        self.assertNotIn("2027-02-31", log_text)
+
+        st_hp_date, body_hp_date = host_press(
+            self.admin_dsn,
+            "enrolment_set",
+            {
+                "enrolment": "e_bad_dt",
+                "child": "c01",
+                "subject": "music",
+                "times_per_week": 1,
+                "weekdays": ["mon"],
+                "from": "2027-02-31",
+                "preview": False,
+            },
+            press_id="hp_bad_dt",
+        )
+        self.assertEqual((st_hp_date, body_hp_date.get("code")), (400, "invalid_input"))
+
+        st_hp_ctl, body_hp_ctl = host_press(
+            self.admin_dsn,
+            "period_open",
+            {
+                "period": "p_bad_ctl",
+                "title": "bad\x00title",
+                "from": "2027-06-01",
+                "to": "2027-06-30",
+                "copy_runs_from": "term-2027-1",
+            },
+            press_id="hp_bad_ctl",
+        )
+        self.assertEqual((st_hp_ctl, body_hp_ctl.get("code")), (400, "invalid_input"))
+
 
 if __name__ == "__main__":
     unittest.main()

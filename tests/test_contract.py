@@ -1176,6 +1176,26 @@ class ContractSchemaTests(unittest.TestCase):
             esc = name.replace("~", "~0").replace("/", "~1")
             self.assertIn(f"#/$defs/{esc}", cache.compiled_refs)
 
+    def test_rejects_impossible_calendar_dates(self) -> None:
+        for bad in ("2027-02-31", "2027-02-29", "2027-04-31", "2027-06-31", "2027-09-31", "2027-11-31"):
+            with self.subTest(bad_date=bad):
+                errs = validate(bad, "#/$defs/day_date")
+                self.assertEqual(errs, [{"path": "$", "code": "invalid_date"}])
+                self.assertNotIn(bad, json.dumps(errs))
+        for good in ("2024-02-29", "2027-02-28", "2027-01-31", "2027-12-31"):
+            with self.subTest(good_date=good):
+                self.assertEqual(validate(good, "#/$defs/day_date"), [])
+
+        bad_ts = "2027-02-31T09:00:00+09:00"
+        errs_ts = validate(bad_ts, "#/$defs/timestamp")
+        self.assertEqual(errs_ts, [{"path": "$", "code": "invalid_timestamp"}])
+        self.assertNotIn(bad_ts, json.dumps(errs_ts))
+        self.assertEqual(validate("2024-02-29T09:00:00+09:00", "#/$defs/timestamp"), [])
+        self.assertEqual(validate("2027-02-08T12:00:00.123456789Z", "#/$defs/timestamp"), [])
+
+        press_bad = _envelope("child_absent", {"child": "c01", "date": "2027-02-31"}, "none")
+        self.assertEqual(validate(press_bad, "#/$defs/press"), [{"path": "$.input.date", "code": "invalid_date"}])
+
 
 if __name__ == "__main__":
     unittest.main()
