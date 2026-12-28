@@ -132,15 +132,16 @@ def _compile_pattern(pattern: str) -> re.Pattern[str]:
 def _resolve_ref(ref: str, root: dict[str, Any]) -> dict[str, Any] | None:
     if ref == "#":
         return root
-    if not ref.startswith("#/"):
+    if not ref.startswith("#/$defs/"):
         return None
-    node: Any = root
-    for raw_part in ref[2:].split("/"):
-        part = raw_part.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, dict) and part in node:
-            node = node[part]
-        else:
-            return None
+    parts = ref[len("#/$defs/") :].split("/")
+    if len(parts) != 1 or not parts[0]:
+        return None
+    name = parts[0].replace("~1", "/").replace("~0", "~")
+    defs = root.get("$defs")
+    if not isinstance(defs, dict) or name not in defs:
+        return None
+    node = defs[name]
     return node if isinstance(node, dict) else None
 
 

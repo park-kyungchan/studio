@@ -1094,6 +1094,26 @@ class ContractSchemaTests(unittest.TestCase):
             self.assertFalse(out_empty["ok"])
             self.assertEqual(out_empty["errors"], [{"path": "$", "code": "empty_list"}])
 
+            for bad_ref in ("#/$defs", "#/$defs/press/properties"):
+                with self.subTest(bad_ref=bad_ref):
+                    self.assertEqual(validate({}, bad_ref), [{"path": "$", "code": "unknown_ref"}])
+                    ref_file = Path(tmp) / "bad_ref.json"
+                    ref_file.write_text(json.dumps({"def": bad_ref, "value": {}}), encoding="utf-8")
+                    res_ref = subprocess.run(
+                        [sys.executable, "-m", "studio.contract.check", str(ref_file)],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res_ref.returncode, 1, res_ref.stdout + res_ref.stderr)
+                    out_ref = json.loads(res_ref.stdout)
+                    self.assertFalse(out_ref["ok"])
+                    self.assertEqual(
+                        out_ref["errors"],
+                        [{"def": bad_ref, "path": "$", "code": "unknown_ref"}],
+                    )
+
     def test_h22_contract_additions_and_removals(self) -> None:
         # usual_run requires from and to
         run_ok = {"period": "term-2027-1", "weekday": "mon", "run": "mon-r10", "van": "v2", "way": "home", "leaves": "15:50", "ends": "16:10", "from": "2027-01-04", "to": None}
