@@ -4074,10 +4074,20 @@ def judge_and_build_rows(
             u_choices = []
             u_conflicts = []
             only_c_root = resolve_alias(_only_child, aliases_u) if _only_child is not None else None
+            already_undone_children = {
+                resolve_alias(ch["child"], aliases_u)
+                for ch in inp_state["day_changes"]
+                if ch["date"] == date_str
+                and ch["aspect"] == aspect
+                and ch.get("press_action") == "undo"
+                and ch.get("undo_of") == t_id
+            }
             for w in t_was:
                 cid = w["child"]
                 cid_root = resolve_alias(cid, aliases_u)
                 if only_c_root is not None and cid_root != only_c_root:
+                    continue
+                if not _ignore_was and cid_root in already_undone_children:
                     continue
                 has_later = False if _ignore_was else any(_later_for_field(inp_state, date_str, cid, way, f) for f in written_fields)
                 if has_later:
@@ -4119,6 +4129,9 @@ def judge_and_build_rows(
                 if not _ignore_was:
                     synth_ride["undo_of"] = t_id
                 after_state["day_changes"].append(synth_ride)
+            if not _ignore_was and not dc_rows and not u_conflicts:
+                code = "changed_since" if online else "undo_not_possible"
+                return _pack({}, {"press": pid, "result": "refused", "code": code}, {})
             after_day = _eval_day(after_state, received_at_dt, arrivals_used=arr_used, snap_fn=_snap_fn_for(date_str))
             rows = {"day_version": [{"day": date_str}]}
             if dc_rows:
