@@ -3743,6 +3743,32 @@ BEGIN
       'child_exists', EXISTS (SELECT 1 FROM app.child c WHERE c.id = v_cid AND c.deleted_at IS NULL),
       'child_deleted', app._is_child_deleted(v_load_inp->>'child'),
       'child_tell', (SELECT c.tell FROM app.child c WHERE c.id = v_cid),
+      'child_tell_writer', (
+        SELECT jsonb_build_object(
+          'device', p.device_id,
+          'line', COALESCE(p.line, true),
+          'saw_gen', p.saw_gen,
+          'saw_day', p.saw_day,
+          'at', p.received_at,
+          'day', p.meta->>'date',
+          'day_version', (p.answer->>'day')::bigint,
+          'gen', p.write_gen
+        )
+          FROM app.press p
+         WHERE p.result = 'done'
+           AND NOT COALESCE((p.meta->>'noop')::boolean, false)
+           AND (
+             (p.action = 'child_tell' AND app._resolve_alias(p.meta->>'child') = v_cid)
+             OR (
+               p.action = 'choice_set'
+               AND p.input_ids->>'aspect' = 'tell'
+               AND p.input_ids->>'pick' = 'mine'
+               AND app._resolve_alias(p.meta->>'child') = v_cid
+             )
+           )
+         ORDER BY p.received_at DESC, p.created_seq DESC
+         LIMIT 1
+      ),
       'today', v_day::text
     );
 

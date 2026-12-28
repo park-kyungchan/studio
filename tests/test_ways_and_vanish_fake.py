@@ -753,7 +753,7 @@ class WaysAndVanishFakeTests(unittest.TestCase):
         d_feb17 = _get_day(svc, "2027-02-17")
         self.assertIn("k2", {e["child"] for r in d_feb17["runs"] if r["run"] == "r_wed" for e in r["entries"]})
 
-    def test_8_child_tell_offline_same_device_asks_again(self) -> None:
+    def test_8_child_tell_offline_same_device_queue_both_done(self) -> None:
         svc = self._make_fake(open_all_actions=False)
         d0 = _get_day(svc, "2027-01-25")
         saw = {"gen": d0["gen"], "day": d0["version"]}
@@ -770,30 +770,24 @@ class WaysAndVanishFakeTests(unittest.TestCase):
             device="dev_ph", line=False, was=None, saw=saw,
             pressed_at="2027-01-25T09:51:00+09:00",
         )
-        self.assertEqual(a2.get("result"), "choose", a2)
-        self.assertEqual(
-            a2["conflicts"][0],
-            {"child": "k1", "way": None, "aspect": "tell", "mine": "Q2", "current": "Q1"},
-            a2,
-        )
+        self.assertEqual(a2.get("result"), "done", a2)
         d1 = _get_day(svc, "2027-01-25")
-        ch = next((c for c in d1["choices"] if c["press"] == "p_ct2"), None)
-        self.assertIsNotNone(ch, d1["choices"])
-        self.assertEqual((ch["mine"], ch["current"]), ("Q2", "Q1"), ch)
         k1_d1 = next(c for c in d1["children"] if c["child"] == "k1")
-        self.assertEqual(k1_d1["tell"], "Q1", k1_d1)
+        self.assertEqual(k1_d1["tell"], "Q2", k1_d1)
+        self.assertEqual(d1["choices"], [], d1["choices"])
 
         a3 = _press(
-            svc, "p_ct_pick", "choice_set",
-            {"press": "p_ct2", "child": "k1", "aspect": "tell", "pick": "mine"},
-            device="dev_ph", line=True, was="Q1",
-            pressed_at="2027-01-25T10:00:00+09:00",
+            svc, "p_ct3", "child_tell",
+            {"child": "k1", "tell": "Q3"},
+            device="dev_pc", line=False, was=None, saw=saw,
+            pressed_at="2027-01-25T09:52:00+09:00",
         )
-        self.assertEqual(a3.get("result"), "done", a3)
-        d2 = _get_day(svc, "2027-01-25")
-        k1_d2 = next(c for c in d2["children"] if c["child"] == "k1")
-        self.assertEqual(k1_d2["tell"], "Q2", k1_d2)
-        self.assertFalse(any(c["press"] == "p_ct2" for c in d2["choices"]), d2["choices"])
+        self.assertEqual(a3.get("result"), "choose", a3)
+        self.assertEqual(
+            a3["conflicts"][0],
+            {"child": "k1", "way": None, "aspect": "tell", "mine": "Q3", "current": "Q2"},
+            a3,
+        )
 
 
 if __name__ == "__main__":

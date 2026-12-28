@@ -4767,7 +4767,17 @@ def judge_and_build_rows(
         new_tell = raw_new if (isinstance(raw_new, str) and raw_new != "") else None
         raw_was = press.get("was")
         was_tell = raw_was if (isinstance(raw_was, str) and raw_was != "") else None
-        if not _ignore_was and cur_tell != was_tell and cur_tell != new_tell:
+        if (
+            not _ignore_was
+            and cur_tell != was_tell
+            and cur_tell != new_tell
+            and not same_queue_writer(
+                extra.get("child_tell_writer"),
+                cur_device,
+                online,
+                cur_saw,
+            )
+        ):
             ans = {
                 "press": pid,
                 "result": "choose",
@@ -4808,10 +4818,14 @@ def judge_and_build_rows(
             "child_tell": [{"child": cid, "tell": new_tell}],
             "day_version": [{"day": date_str}],
         }
+        changed = cur_tell != new_tell
+        meta_ct: dict[str, Any] = {"date": date_str, "child": cid}
+        if not changed:
+            meta_ct["noop"] = True
         return _pack(
             rows,
             {"press": pid, "result": "done", "scope": "from_date", "day": dv + 1, "runs": [], "undo": False},
-            {"date": date_str, "child": cid},
+            meta_ct,
         )
 
     # ---- person_new ----
