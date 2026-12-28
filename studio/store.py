@@ -2840,23 +2840,40 @@ def judge_and_build_rows(
             if m["to"] == "leave_out":
                 _apply_wc_split(resolve_alias(m["child"], aliases_wc), m["way"], None)
 
+        ride_index = _build_ride_index(wd_rides_clean, aliases_wc)
+        cstates_confirm = _child_states_for(inp_state, first_day, aliases_wc)
         for item in preview["items"]:
             cid = item["child"]
             way = item["way"]
             move_to = move_map.get((cid, way))
             part = item["part"]
+            ur_row = standing_usual_ride(
+                ride_index.get((period_id, weekday, way, cid), []), cid, first_day
+            )
+            c_st = cstates_confirm.get(cid)
+            w_st = c_st["way_in" if way == "in" else "way_home"] if c_st is not None else None
             chosen = None
+            chosen_at: str | None = None
             if move_to == "leave_out":
                 continue
             elif move_to == "only_today" or (move_to is None and part == "only_today"):
                 chosen = item["usual"]
+                chosen_at = ur_row.get("at") if ur_row is not None else None
             elif move_to == "not_known" or (move_to is None and part == "not_known"):
                 base = item["today"] or item["usual"]
                 if base is not None and base["mode"] != "none":
                     chosen = _fast_copy_row(base)
                     chosen["receive"] = {"kind": "not_known", "source": "manual"}
+                    if item["today"] is not None:
+                        chosen_at = w_st.get("at") if w_st is not None else None
+                    else:
+                        chosen_at = ur_row.get("at") if ur_row is not None else None
             elif move_to == "usual" or part in ("new_from_corrections", "rest"):
                 chosen = item["today"] or item["usual"]
+                if item["today"] is not None:
+                    chosen_at = w_st.get("at") if w_st is not None else None
+                else:
+                    chosen_at = ur_row.get("at") if ur_row is not None else None
 
             if chosen is not None and chosen["mode"] != "none":
                 new_row = {
@@ -2873,6 +2890,8 @@ def judge_and_build_rows(
                     "source": item["source"] if item["source"] != "today_correction" else "manual",
                     "fresh": (part == "new_from_corrections" or move_to == "usual"),
                 }
+                if chosen_at is not None:
+                    new_row["at"] = chosen_at
                 _apply_wc_split(cid, way, new_row)
 
         working_rides = other_rides + [r for b in working_by_key.values() for r in b]
@@ -3972,18 +3991,22 @@ def judge_and_build_rows(
             return _pack({}, {"press": pid, "result": "refused", "code": code}, {})
         if not target["answer"].get("undo"):
             return _pack({}, {"press": pid, "result": "refused", "code": "undo_not_possible"}, {})
-        if extra.get("already_undone"):
-            if _ignore_was:
-                return _pack({}, {"press": pid, "result": "done", "scope": "today", "day": 0, "runs": [], "undo": False}, {})
-            code = "changed_since" if online else "undo_not_possible"
-            return _pack({}, {"press": pid, "result": "refused", "code": code}, {})
-
         t_id = target["press"]
         t_act = target["action"]
         t_inp = target["input"]
         t_was = target["was"]
         t_meta = target.get("meta") or {}
         t_eff = parse_ts(target["effective_at"])
+        if extra.get("already_undone"):
+            if _ignore_was:
+                if not (
+                    t_act in ("child_absent", "child_back")
+                    or (t_act in ("ride_set", "receiver_set", "stop_set") and t_inp.get("scope") == "today")
+                ):
+                    return _pack({}, {"press": pid, "result": "done", "scope": "today", "day": 0, "runs": [], "undo": False}, {})
+            else:
+                code = "changed_since" if online else "undo_not_possible"
+                return _pack({}, {"press": pid, "result": "refused", "code": code}, {})
 
         def _later_for_field(inp_state: dict[str, Any], date_str: str, cid: str, way: str | None, field: str) -> list[dict[str, Any]]:
             return later_field_decisions(

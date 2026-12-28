@@ -16,9 +16,11 @@ from studio.contract.play import (
     CONTRACT_DIR,
     DEFAULT_CASES_DIR,
     HttpAdapter,
+    check_assertions,
     format_result,
     load_case_files,
     play_case,
+    resolve_path,
 )
 
 PHONE_RE = re.compile(r"\b0\d{1,3}-\d{3,4}-\d{4}\b")
@@ -840,6 +842,29 @@ class CaseSuiteTests(unittest.TestCase):
         self.assertEqual(res_seed["step"], -1)
         self.assertEqual(res_seed["code"], "eq")
 
+    def test_wildcard_missing_field_fails_on_non_empty_list(self) -> None:
+        non_empty = {"children": [{"child": "c01"}, {"child": "c02"}]}
+        self.assertEqual(resolve_path(non_empty, "$.children[*].chld"), (False, None))
+        self.assertEqual(
+            check_assertions(non_empty, [{"path": "$.children[*].chld", "not_contains": "c01"}]),
+            [{"path": "$.children[*].chld", "code": "missing"}],
+        )
+        self.assertEqual(
+            check_assertions(non_empty, [{"path": "$.children[*].chld", "exists": True}]),
+            [{"path": "$.children[*].chld", "code": "exists"}],
+        )
+
+        empty = {"children": []}
+        self.assertEqual(resolve_path(empty, "$.children[*].chld"), (True, []))
+        self.assertEqual(
+            check_assertions(empty, [{"path": "$.children[*].chld", "not_contains": "c01"}]),
+            [],
+        )
+        self.assertEqual(
+            check_assertions(empty, [{"path": "$.children[*].chld", "exists": True}]),
+            [],
+        )
+
     def test_http_adapter_refuses_non_loopback_hosts(self) -> None:
         for bad_url in (
             "http://localhost:8000",
@@ -913,6 +938,58 @@ class CaseSuiteTests(unittest.TestCase):
                     os.environ[k] = v
             server.shutdown()
             server.server_close()
+
+    def test_http_adapter_refuses_redirects(self) -> None:
+        target_hits: list[str] = []
+
+        class _TargetHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:
+                target_hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        target = ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+        target_port = target.server_address[1]
+        target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+        target_thread.start()
+
+        class _RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:
+                loc = (
+                    f"http://127.0.0.1:{target_port}/leaked"
+                    if self.path == "/api/day/2027-01-11"
+                    else "http://example.com/"
+                )
+                self.send_response(302)
+                self.send_header("Location", loc)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        redir = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        redir_port = redir.server_address[1]
+        redir_thread = threading.Thread(target=redir.serve_forever, daemon=True)
+        redir_thread.start()
+        try:
+            adapter = HttpAdapter(f"http://127.0.0.1:{redir_port}")
+            status_ext, body_ext = adapter.request("phone", "GET", "/api/session", None, role="head", contract="2")
+            self.assertEqual(status_ext, 302)
+            self.assertIsNone(body_ext)
+            status_loc, body_loc = adapter.request("phone", "GET", "/api/day/2027-01-11", None, role="head", contract="2")
+            self.assertEqual(status_loc, 302)
+            self.assertIsNone(body_loc)
+            self.assertEqual(target_hits, [])
+        finally:
+            redir.shutdown()
+            redir.server_close()
+            target.shutdown()
+            target.server_close()
 
     def test_h57_player_fails_on_queued_presses_at_end(self) -> None:
         case = {

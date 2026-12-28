@@ -1249,6 +1249,216 @@ class StoreH30Tests(unittest.TestCase):
                 for needle in needles:
                     self.assertNotIn(needle, blob, f"PII leaked in app.{tbl}: {needle!r}")
 
+    def test_15_weekday_confirm_preserves_at_and_digest(self) -> None:
+        self._set_clock("2027-02-08T12:45:00+09:00")
+        with db.connect(self.admin_dsn) as conn:
+            row = conn.one(
+                "SELECT child_id, run_id, stop_id, receive_kind, receive_person_id "
+                "FROM app.usual_ride "
+                "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
+                "  AND mode = 'run' AND superseded_at IS NULL "
+                "ORDER BY child_id LIMIT 1"
+            )
+            self.assertIsNotNone(row)
+            cid, run_id, stop_id, rec_kind, rec_person = row
+            conn.execute(
+                "UPDATE app.usual_ride SET ride_at = '15:10' "
+                "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
+                "  AND child_id = $1 AND superseded_at IS NULL",
+                [cid],
+            )
+        rec_inp = {"kind": "call", "who": rec_person} if rec_kind == "call" else {"kind": rec_kind}
+
+        # Preview with no change preserves usual at
+        _, p0 = self.svc.request(
+            "phone",
+            "POST",
+            "/api/press",
+            _make_press(
+                "wc_at_p0",
+                "weekday_confirm",
+                {"period": "term-2027-1", "weekday": "mon", "ways": ["home"], "first_day": "2027-02-08", "moves": [], "preview": True, "digest": None},
+            ),
+        )
+        self.assertEqual(p0["result"], "done", p0)
+        digest0 = p0["preview"]["digest"]
+
+        # Today-only at change shifts item into only_today and changes digest
+        _, ch_at = self.svc.request(
+            "phone",
+            "POST",
+            "/api/press",
+            _make_press(
+                "wc_at_chg",
+                "ride_set",
+                {"children": [cid], "date": "2027-02-08", "way": "home", "mode": "run", "run": run_id, "stop": stop_id, "receive": rec_inp, "at": "15:25", "scope": "today"},
+                was=[{"child": cid, "mode": "run", "run": run_id, "stop": stop_id, "receive": rec_inp, "at": "15:10"}],
+            ),
+        )
+        self.assertEqual(ch_at["result"], "done", ch_at)
+
+        _, p1 = self.svc.request(
+            "phone",
+            "POST",
+            "/api/press",
+            _make_press(
+                "wc_at_p1",
+                "weekday_confirm",
+                {"period": "term-2027-1", "weekday": "mon", "ways": ["home"], "first_day": "2027-02-08", "moves": [], "preview": True, "digest": None},
+            ),
+        )
+        self.assertEqual(p1["result"], "done", p1)
+        self.assertNotEqual(p1["preview"]["digest"], digest0)
+        it1 = next(it for it in p1["preview"]["items"] if it["child"] == cid and it["way"] == "home")
+        self.assertEqual(it1["part"], "only_today", it1)
+
+        # Default confirm keeps usual's ride_at ('15:10') rather than wiping it to NULL
+        _, c_keep = self.svc.request(
+            "phone",
+            "POST",
+            "/api/press",
+            _make_press(
+                "wc_at_keep",
+                "weekday_confirm",
+                {"period": "term-2027-1", "weekday": "mon", "ways": ["home"], "first_day": "2027-02-08", "moves": [], "preview": False, "digest": p1["preview"]["digest"]},
+            ),
+        )
+        self.assertEqual(c_keep["result"], "done", c_keep)
+        with db.connect(self.admin_dsn) as conn:
+            got_keep = conn.one(
+                "SELECT ride_at FROM app.usual_ride "
+                "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
+                "  AND child_id = $1 AND from_day = '2027-02-08' AND superseded_at IS NULL",
+                [cid],
+            )[0]
+        self.assertEqual(got_keep, "15:10")
+
+        # Confirming move_to='usual' promotes today's ride_at ('15:25')
+        _, p2 = self.svc.request(
+            "phone",
+            "POST",
+            "/api/press",
+            _make_press(
+                "wc_at_p2",
+                "weekday_confirm",
+                {"period": "term-2027-1", "weekday": "mon", "ways": ["home"], "first_day": "2027-02-08", "moves": [{"child": cid, "way": "home", "to": "usual"}], "preview": True, "digest": None},
+            ),
+        )
+        self.assertEqual(p2["result"], "done", p2)
+        _, c_move = self.svc.request(
+            "phone",
+            "POST",
+            "/api/press",
+            _make_press(
+                "wc_at_move",
+                "weekday_confirm",
+                {"period": "term-2027-1", "weekday": "mon", "ways": ["home"], "first_day": "2027-02-08", "moves": [{"child": cid, "way": "home", "to": "usual"}], "preview": False, "digest": p2["preview"]["digest"]},
+            ),
+        )
+        self.assertEqual(c_move["result"], "done", c_move)
+        with db.connect(self.admin_dsn) as conn:
+            got_hist = conn.one(
+                "SELECT ride_at FROM app.usual_ride "
+                "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
+                "  AND child_id = $1 AND to_day = '2027-02-07' AND superseded_at IS NULL",
+                [cid],
+            )[0]
+            got_move = conn.one(
+                "SELECT ride_at FROM app.usual_ride "
+                "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
+                "  AND child_id = $1 AND from_day = '2027-02-08' AND superseded_at IS NULL",
+                [cid],
+            )[0]
+        self.assertEqual(got_hist, "15:10")
+        self.assertEqual(got_move, "15:25")
+
+    def test_16_choice_set_mine_replays_already_undone_undo(self) -> None:
+        self._set_clock("2027-02-08T12:45:00+09:00")
+        with db.connect(self.admin_dsn) as conn:
+            row = conn.one(
+                "SELECT child_id, run_id, stop_id, receive_kind, receive_person_id "
+                "FROM app.usual_ride "
+                "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
+                "  AND mode = 'run' AND stop_id IS NOT NULL AND receive_kind = 'call' "
+                "  AND superseded_at IS NULL "
+                "ORDER BY child_id LIMIT 1"
+            )
+            self.assertIsNotNone(row)
+            cid, run_id, stop_id, _, rec_person = row
+            alt_stop = conn.one("SELECT id FROM app.place WHERE id <> $1 ORDER BY id LIMIT 1", [stop_id])[0]
+        self.assertIsNotNone(alt_stop)
+
+        def _reset() -> None:
+            load_academy(self.admin_dsn, self.academy, clear=True)
+            self._set_clock("2027-02-08T12:10:00+09:00")
+            self.svc.close()
+            self.svc = StoreService(self.svc_dsn, schema=self.schema, open_all_actions=True)
+
+        # 1) child_absent / presence
+        _reset()
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("au_p1", "child_absent", {"child": cid, "date": "2027-02-08"}, was="none", pressed_at="2027-02-08T12:00:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("au_p2", "child_back", {"child": cid, "date": "2027-02-08"}, was="absent", pressed_at="2027-02-08T12:01:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("phone", "POST", "/api/press", _make_press("au_p3", "undo", {"press": "au_p1"}, line=False, was=None, pressed_at="2027-02-08T12:02:00+09:00"))[1]["result"], "choose")
+        self.assertEqual(self.svc.request("phone", "POST", "/api/press", _make_press("au_p4", "undo", {"press": "au_p2"}, line=False, was=None, pressed_at="2027-02-08T12:03:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("au_p5", "undo", {"press": "au_p1"}, line=True, was=None, pressed_at="2027-02-08T12:04:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("au_p6", "child_absent", {"child": cid, "date": "2027-02-08"}, was="none", pressed_at="2027-02-08T12:05:00+09:00"))[1]["result"], "done")
+        dp = self.svc.request("pc", "GET", "/api/day/2027-02-08")[1]
+        qp = next(c for c in dp["choices"] if c["press"] == "au_p3" and c["child"] == cid)
+        self.assertEqual((qp["mine"], qp["current"]), ("none", "absent"))
+        ap = self.svc.request("pc", "POST", "/api/press", _make_press("au_p7", "choice_set", {"press": "au_p3", "child": cid, "aspect": "presence", "pick": "mine"}, was=qp["current"], pressed_at="2027-02-08T12:06:00+09:00"))[1]
+        self.assertEqual(ap["result"], "done", ap)
+        dp_after = self.svc.request("pc", "GET", "/api/day/2027-02-08")[1]
+        self.assertIn(cid, {e["child"] for r in dp_after["runs"] if r["run"] == run_id for e in r["entries"]})
+
+        # 2) receiver_set / receiver
+        _reset()
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("rv_p1", "receiver_set", {"child": cid, "date": "2027-02-08", "way": "home", "receive": {"kind": "alone"}, "scope": "today"}, was={"kind": "call", "who": rec_person}, pressed_at="2027-02-08T12:00:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("rv_p2", "receiver_set", {"child": cid, "date": "2027-02-08", "way": "home", "receive": {"kind": "not_known"}, "scope": "today"}, was={"kind": "alone"}, pressed_at="2027-02-08T12:01:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("phone", "POST", "/api/press", _make_press("rv_p3", "undo", {"press": "rv_p1"}, line=False, was=None, pressed_at="2027-02-08T12:02:00+09:00"))[1]["result"], "choose")
+        self.assertEqual(self.svc.request("phone", "POST", "/api/press", _make_press("rv_p4", "undo", {"press": "rv_p2"}, line=False, was=None, pressed_at="2027-02-08T12:03:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("rv_p5", "undo", {"press": "rv_p1"}, line=True, was=None, pressed_at="2027-02-08T12:04:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("rv_p6", "receiver_set", {"child": cid, "date": "2027-02-08", "way": "home", "receive": {"kind": "alone"}, "scope": "today"}, was={"kind": "call", "who": rec_person}, pressed_at="2027-02-08T12:05:00+09:00"))[1]["result"], "done")
+        dr = self.svc.request("pc", "GET", "/api/day/2027-02-08")[1]
+        qr = next(c for c in dr["choices"] if c["press"] == "rv_p3" and c["child"] == cid)
+        self.assertEqual((qr["mine"]["kind"], qr["current"]["kind"]), ("call", "alone"))
+        ar = self.svc.request("pc", "POST", "/api/press", _make_press("rv_p7", "choice_set", {"press": "rv_p3", "child": cid, "aspect": "receiver", "pick": "mine"}, was=qr["current"], pressed_at="2027-02-08T12:06:00+09:00"))[1]
+        self.assertEqual(ar["result"], "done", ar)
+        dr_after = self.svc.request("pc", "GET", "/api/day/2027-02-08")[1]
+        ch_r = next(c for c in dr_after["children"] if c["child"] == cid)
+        self.assertEqual(ch_r["receive"]["kind"], "call", ch_r)
+        self.assertEqual(ch_r["receive"]["who"]["id"], rec_person, ch_r)
+
+        # 3) stop_set / stop
+        _reset()
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("st_p1", "stop_set", {"child": cid, "date": "2027-02-08", "way": "home", "stop": alt_stop, "scope": "today"}, was=stop_id, pressed_at="2027-02-08T12:00:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("st_p2", "stop_set", {"child": cid, "date": "2027-02-08", "way": "home", "stop": None, "scope": "today"}, was=alt_stop, pressed_at="2027-02-08T12:01:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("phone", "POST", "/api/press", _make_press("st_p3", "undo", {"press": "st_p1"}, line=False, was=None, pressed_at="2027-02-08T12:02:00+09:00"))[1]["result"], "choose")
+        self.assertEqual(self.svc.request("phone", "POST", "/api/press", _make_press("st_p4", "undo", {"press": "st_p2"}, line=False, was=None, pressed_at="2027-02-08T12:03:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("st_p5", "undo", {"press": "st_p1"}, line=True, was=None, pressed_at="2027-02-08T12:04:00+09:00"))[1]["result"], "done")
+        self.assertEqual(self.svc.request("pc", "POST", "/api/press", _make_press("st_p6", "stop_set", {"child": cid, "date": "2027-02-08", "way": "home", "stop": alt_stop, "scope": "today"}, was=stop_id, pressed_at="2027-02-08T12:05:00+09:00"))[1]["result"], "done")
+        ds = self.svc.request("pc", "GET", "/api/day/2027-02-08")[1]
+        qs = next(c for c in ds["choices"] if c["press"] == "st_p3" and c["child"] == cid)
+        self.assertEqual((qs["mine"], qs["current"]), (stop_id, alt_stop))
+        as_ = self.svc.request("pc", "POST", "/api/press", _make_press("st_p7", "choice_set", {"press": "st_p3", "child": cid, "aspect": "stop", "pick": "mine"}, was=qs["current"], pressed_at="2027-02-08T12:06:00+09:00"))[1]
+        self.assertEqual(as_["result"], "done", as_)
+        ds_after = self.svc.request("pc", "GET", "/api/day/2027-02-08")[1]
+        ch_s = next(c for c in ds_after["children"] if c["child"] == cid)
+        self.assertEqual(ch_s["stop"]["id"], stop_id, ch_s)
+
+    def test_17_shut_actions_closed_by_default(self) -> None:
+        self._set_clock("2027-02-08T12:00:00+09:00")
+        closed_svc = StoreService(self.svc_dsn, schema=self.schema)
+        try:
+            st, ans = closed_svc.request(
+                "pc",
+                "POST",
+                "/api/press",
+                _make_press("shut_p1", "period_close", {"period": "term-2027-1", "to": "2027-06-30"}),
+            )
+            self.assertEqual((st, ans["result"], ans["code"]), (200, "refused", "not_open"))
+        finally:
+            closed_svc.close()
+
     # ---- B15: Reads GET /api/usual/..., /api/periods, /api/enrolments, /api/keep ----
 
     def test_15_reads_match_fake_service(self) -> None:

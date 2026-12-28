@@ -855,6 +855,28 @@ class WaysAndVanishFakeTests(unittest.TestCase):
         )
         self.assertEqual((a7.get("result"), a7.get("code")), ("refused", "changed_since"), a7)
 
+        # Part 13: picking "mine" on open choice p3 after p1 was already undone must restore r_mon.
+        k1_was = [{"child": "k1", "mode": "run", "run": "r_mon", "stop": "st1", "receive": {"kind": "call", "who": "g1"}}]
+        a8 = _press(
+            svc, "p8", "ride_set",
+            {"children": ["k1"], "date": "2027-01-25", "way": "home", "mode": "self", "run": None, "scope": "today"},
+            device="dev_pc", line=True, was=k1_was, pressed_at="2027-01-25T14:07:00+09:00",
+        )
+        self.assertEqual(a8["result"], "done", a8)
+        q = next(
+            c for c in _get_day(svc, "2027-01-25")["choices"]
+            if c["press"] == "p3" and c["child"] == "k1"
+        )
+        self.assertEqual((q["mine"]["run"], q["current"]["mode"]), ("r_mon", "self"))
+        a9 = _press(
+            svc, "p9", "choice_set",
+            {"press": "p3", "child": "k1", "aspect": "way_home", "pick": "mine"},
+            device="dev_pc", line=True, was=q["current"], pressed_at="2027-01-25T14:08:00+09:00",
+        )
+        self.assertEqual(a9["result"], "done", a9)
+        d9 = _get_day(svc, "2027-01-25")
+        self.assertIn("k1", {e["child"] for r in d9["runs"] if r["run"] == "r_mon" for e in r["entries"]})
+
         # Case 2 (5-press offline second undo without p4):
         svc2 = self._make_fake(open_all_actions=False)
         for pid, dev, line, act, inp, was, ts in (
@@ -873,6 +895,55 @@ class WaysAndVanishFakeTests(unittest.TestCase):
         d6_off = _get_day(svc2, "2027-01-25")
         self.assertEqual(next(c for c in d6_off["children"] if c["child"] == "k3")["home"]["mode"], "self", d6_off)
         self.assertNotIn("k3", {e["child"] for r in d6_off["runs"] if r["run"] in ("r_mon", "r_mon2") for e in r["entries"]})
+
+    def test_10_choice_set_mine_replays_already_undone_undo_all_aspects(self) -> None:
+        # 1) child_absent / presence
+        svc_p = self._make_fake(open_all_actions=False)
+        self.assertEqual(_press(svc_p, "p1", "child_absent", {"child": "k1", "date": "2027-01-25"}, device="dev_pc", line=True, was="none", pressed_at="2027-01-25T14:00:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_p, "p2", "child_back", {"child": "k1", "date": "2027-01-25"}, device="dev_pc", line=True, was="absent", pressed_at="2027-01-25T14:01:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_p, "p3", "undo", {"press": "p1"}, device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:02:00+09:00")["result"], "choose")
+        self.assertEqual(_press(svc_p, "p4", "undo", {"press": "p2"}, device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:03:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_p, "p5", "undo", {"press": "p1"}, device="dev_pc", line=True, was=None, pressed_at="2027-01-25T14:04:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_p, "p6", "child_absent", {"child": "k1", "date": "2027-01-25"}, device="dev_pc", line=True, was="none", pressed_at="2027-01-25T14:05:00+09:00")["result"], "done")
+        qp = next(c for c in _get_day(svc_p, "2027-01-25")["choices"] if c["press"] == "p3" and c["child"] == "k1")
+        self.assertEqual((qp["mine"], qp["current"]), ("none", "absent"))
+        ap = _press(svc_p, "p7", "choice_set", {"press": "p3", "child": "k1", "aspect": "presence", "pick": "mine"}, device="dev_pc", line=True, was=qp["current"], pressed_at="2027-01-25T14:06:00+09:00")
+        self.assertEqual(ap["result"], "done", ap)
+        dp = _get_day(svc_p, "2027-01-25")
+        self.assertIn("k1", {e["child"] for r in dp["runs"] if r["run"] == "r_mon" for e in r["entries"]})
+
+        # 2) receiver_set / receiver
+        svc_r = self._make_fake(open_all_actions=False)
+        self.assertEqual(_press(svc_r, "p1", "receiver_set", {"child": "k1", "date": "2027-01-25", "way": "home", "receive": {"kind": "alone"}, "scope": "today"}, device="dev_pc", line=True, was={"kind": "call", "who": "g1"}, pressed_at="2027-01-25T14:00:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_r, "p2", "receiver_set", {"child": "k1", "date": "2027-01-25", "way": "home", "receive": {"kind": "not_known"}, "scope": "today"}, device="dev_pc", line=True, was={"kind": "alone"}, pressed_at="2027-01-25T14:01:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_r, "p3", "undo", {"press": "p1"}, device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:02:00+09:00")["result"], "choose")
+        self.assertEqual(_press(svc_r, "p4", "undo", {"press": "p2"}, device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:03:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_r, "p5", "undo", {"press": "p1"}, device="dev_pc", line=True, was=None, pressed_at="2027-01-25T14:04:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_r, "p6", "receiver_set", {"child": "k1", "date": "2027-01-25", "way": "home", "receive": {"kind": "alone"}, "scope": "today"}, device="dev_pc", line=True, was={"kind": "call", "who": "g1"}, pressed_at="2027-01-25T14:05:00+09:00")["result"], "done")
+        qr = next(c for c in _get_day(svc_r, "2027-01-25")["choices"] if c["press"] == "p3" and c["child"] == "k1")
+        self.assertEqual((qr["mine"]["kind"], qr["current"]["kind"]), ("call", "alone"))
+        ar = _press(svc_r, "p7", "choice_set", {"press": "p3", "child": "k1", "aspect": "receiver", "pick": "mine"}, device="dev_pc", line=True, was=qr["current"], pressed_at="2027-01-25T14:06:00+09:00")
+        self.assertEqual(ar["result"], "done", ar)
+        dr = _get_day(svc_r, "2027-01-25")
+        k1_r = next(c for c in dr["children"] if c["child"] == "k1")
+        self.assertEqual(k1_r["receive"]["kind"], "call", k1_r)
+        self.assertEqual(k1_r["receive"]["who"]["id"], "g1", k1_r)
+
+        # 3) stop_set / stop
+        svc_s = self._make_fake(open_all_actions=False)
+        self.assertEqual(_press(svc_s, "p1", "stop_set", {"child": "k1", "date": "2027-01-25", "way": "home", "stop": "st2", "scope": "today"}, device="dev_pc", line=True, was="st1", pressed_at="2027-01-25T14:00:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_s, "p2", "stop_set", {"child": "k1", "date": "2027-01-25", "way": "home", "stop": None, "scope": "today"}, device="dev_pc", line=True, was="st2", pressed_at="2027-01-25T14:01:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_s, "p3", "undo", {"press": "p1"}, device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:02:00+09:00")["result"], "choose")
+        self.assertEqual(_press(svc_s, "p4", "undo", {"press": "p2"}, device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:03:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_s, "p5", "undo", {"press": "p1"}, device="dev_pc", line=True, was=None, pressed_at="2027-01-25T14:04:00+09:00")["result"], "done")
+        self.assertEqual(_press(svc_s, "p6", "stop_set", {"child": "k1", "date": "2027-01-25", "way": "home", "stop": "st2", "scope": "today"}, device="dev_pc", line=True, was="st1", pressed_at="2027-01-25T14:05:00+09:00")["result"], "done")
+        qs = next(c for c in _get_day(svc_s, "2027-01-25")["choices"] if c["press"] == "p3" and c["child"] == "k1")
+        self.assertEqual((qs["mine"], qs["current"]), ("st1", "st2"))
+        as_ = _press(svc_s, "p7", "choice_set", {"press": "p3", "child": "k1", "aspect": "stop", "pick": "mine"}, device="dev_pc", line=True, was=qs["current"], pressed_at="2027-01-25T14:06:00+09:00")
+        self.assertEqual(as_["result"], "done", as_)
+        ds = _get_day(svc_s, "2027-01-25")
+        k1_s = next(c for c in ds["children"] if c["child"] == "k1")
+        self.assertEqual(k1_s["stop"]["id"], "st1", k1_s)
 
 
 if __name__ == "__main__":

@@ -3774,6 +3774,7 @@ def compute_confirm_preview(
         return {"mode": mode, "run": run_id, "stop": stop_id, "receive": receive}
 
     items: list[dict[str, Any]] = []
+    at_by_item: list[dict[str, Any]] = []
     for c in sorted(academy["children"], key=lambda x: x["child"]):
         cid = c["child"]
         if cid in deleted_children or (aliases and cid in aliases):
@@ -3845,21 +3846,24 @@ def compute_confirm_preview(
                 if st["effective_absent"]:
                     is_only_today = True
                 elif w_state is not None and ur is not None:
+                    has_today_change = (
+                        aspect_key in st["today_only"]
+                        or "receiver" in st["today_only"]
+                        or "stop" in st["today_only"]
+                    )
                     if w_state["mode"] in ("self", "fetched") and w_state["mode"] != ur["mode"]:
                         is_only_today = True
                     elif (
-                        "receiver" in st["today_only"]
-                        and way == "home"
-                        and _receiver_key(w_state["receive"]) != _receiver_key(ur["receive"])
+                        has_today_change
+                        and w_state["mode"] != "none"
+                        and (
+                            w_state["mode"] != ur["mode"]
+                            or w_state["run"] != ur["run"]
+                            or w_state["stop"] != ur["stop"]
+                            or _receiver_key(w_state["receive"]) != _receiver_key(ur["receive"])
+                            or w_state.get("at") != ur.get("at")
+                        )
                     ):
-                        is_only_today = True
-                    elif (
-                        "stop" in st["today_only"]
-                        and way == "home"
-                        and w_state["stop"] != ur["stop"]
-                    ):
-                        is_only_today = True
-                    elif aspect_key in st["today_only"] and ur["mode"] == "run" and w_state["run"] != ur["run"]:
                         is_only_today = True
                 elif ur is None and w_state is not None and aspect_key in st["today_only"] and w_state["mode"] == "run":
                     is_new_corr = True
@@ -3903,9 +3907,18 @@ def compute_confirm_preview(
                     "source": source,
                 }
             )
+            at_by_item.append(
+                {
+                    "child": cid,
+                    "way": way,
+                    "today_at": w_state.get("at") if today_val is not None and w_state is not None else None,
+                    "usual_at": ur.get("at") if ur is not None else None,
+                }
+            )
 
     part_rank = {p: i for i, p in enumerate(CONFIRM_PART_ORDER)}
     items.sort(key=lambda it: (part_rank[it["part"]], it["child"], it["way"]))
+    at_by_item.sort(key=lambda it: (it["child"], it["way"]))
 
     digest_payload = json.dumps(
         {
@@ -3915,6 +3928,7 @@ def compute_confirm_preview(
             "first_day": first_day,
             "moves": sorted(moves, key=lambda m: (m["child"], m["way"], m["to"])),
             "items": items,
+            "at_by_item": at_by_item,
         },
         sort_keys=True,
         ensure_ascii=False,
