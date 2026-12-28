@@ -568,36 +568,47 @@ class WaysAndVanishTests(unittest.TestCase):
         d_feb17 = _get_day(svc, "2027-02-17")
         self.assertIn("k2", {e["child"] for r in d_feb17["runs"] if r["run"] == "r_wed" for e in r["entries"]})
 
-    def test_8_way_in_masks_not_called_receiver_on_store(self) -> None:
-        acad = _make_base_academy()
-        acad["guardians"].append({"person": "g_nc", "label": "NoCall Guardian", "phone": "010-0000-0099"})
-        acad["child_guardians"].append(
-            {"child": "k1", "person": "g_nc", "relation": "father", "is_contact": False, "may_call": False}
+    def test_8_child_tell_offline_same_device_asks_again_on_store(self) -> None:
+        svc = self._make_store(open_all_actions=False)
+        d0 = _get_day(svc, "2027-01-25")
+        saw = {"gen": d0["gen"], "day": d0["version"]}
+        a1 = _press(
+            svc, "p_ct1", "child_tell",
+            {"child": "k1", "tell": "Q1"},
+            device="dev_ph", line=False, was=None, saw=saw,
+            pressed_at="2027-01-25T09:50:00+09:00",
         )
-        mnu = Path(self.tmp_dir) / f"mnu_wayin_{next(_MNU_SEQ)}.jsonl"
-        host_list_begin(mnu)
-        self.cluster.set_clock("2027-01-25T10:00:00+09:00")
-        load_academy(self.admin_dsn, acad, clear=True)
-        svc = StoreService(
-            service_dsn_from_admin(self.admin_dsn),
-            must_not_undo_path=mnu,
-            open_all_actions=False,
+        self.assertEqual(a1.get("result"), "done", a1)
+        a2 = _press(
+            svc, "p_ct2", "child_tell",
+            {"child": "k1", "tell": "Q2"},
+            device="dev_ph", line=False, was=None, saw=saw,
+            pressed_at="2027-01-25T09:51:00+09:00",
         )
-        self.addCleanup(svc.close)
-        ans = _press(
-            svc, "p_rcv_in", "receiver_set",
-            {"child": "k1", "way": "in", "scope": "today", "date": "2027-01-27", "receive": {"kind": "call", "who": "g_nc"}},
-            was={"kind": "alone"},
+        self.assertEqual(a2.get("result"), "choose", a2)
+        self.assertEqual(
+            a2["conflicts"][0],
+            {"child": "k1", "way": None, "aspect": "tell", "mine": "Q2", "current": "Q1"},
+            a2,
         )
-        self.assertEqual(ans.get("result"), "done", ans)
-        d = _get_day(svc, "2027-01-27")
-        i_wed = next(r for r in d["runs"] if r["run"] == "i_wed")
-        k1_ent = next(e for e in i_wed["entries"] if e["child"] == "k1")
-        self.assertEqual(k1_ent["receive"]["kind"], "not_known", k1_ent)
-        self.assertFalse(
-            any(a["code"] == "receiver_not_called" and a.get("run") == "i_wed" for a in d["attention"]),
-            d["attention"],
+        d1 = _get_day(svc, "2027-01-25")
+        ch = next((c for c in d1["choices"] if c["press"] == "p_ct2"), None)
+        self.assertIsNotNone(ch, d1["choices"])
+        self.assertEqual((ch["mine"], ch["current"]), ("Q2", "Q1"), ch)
+        k1_d1 = next(c for c in d1["children"] if c["child"] == "k1")
+        self.assertEqual(k1_d1["tell"], "Q1", k1_d1)
+
+        a3 = _press(
+            svc, "p_ct_pick", "choice_set",
+            {"press": "p_ct2", "child": "k1", "aspect": "tell", "pick": "mine"},
+            device="dev_ph", line=True, was="Q1",
+            pressed_at="2027-01-25T10:00:00+09:00",
         )
+        self.assertEqual(a3.get("result"), "done", a3)
+        d2 = _get_day(svc, "2027-01-25")
+        k1_d2 = next(c for c in d2["children"] if c["child"] == "k1")
+        self.assertEqual(k1_d2["tell"], "Q2", k1_d2)
+        self.assertFalse(any(c["press"] == "p_ct2" for c in d2["choices"]), d2["choices"])
 
 
 if __name__ == "__main__":
