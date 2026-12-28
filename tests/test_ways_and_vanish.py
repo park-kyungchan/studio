@@ -585,9 +585,10 @@ class WaysAndVanishTests(unittest.TestCase):
         self.assertIn("k2", {e["child"] for r in d_feb15["runs"] if r["run"] == "r_mon2" for e in r["entries"]})
 
         # Standalone (no same_child): future wed ride followed by earlier wed ride.
+        svc2 = self._make_store(open_all_actions=False)
         self.assertEqual(
             _press(
-                svc, "p_wed_fut", "ride_set",
+                svc2, "p_wed_fut", "ride_set",
                 {"children": ["k2"], "way": "home", "mode": "run", "run": "r_wed", "stop": "st1", "receive": {"kind": "alone"}, "scope": "from_date", "date": "2027-02-17", "weekdays": ["wed"]},
                 was=[{"child": "k2", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
             ).get("result"),
@@ -595,16 +596,16 @@ class WaysAndVanishTests(unittest.TestCase):
         )
         self.assertEqual(
             _press(
-                svc, "p_wed_mid", "ride_set",
+                svc2, "p_wed_mid", "ride_set",
                 {"children": ["k2"], "way": "home", "mode": "self", "run": None, "scope": "from_date", "date": "2027-02-10", "weekdays": ["wed"]},
                 was=[{"child": "k2", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
             ).get("result"),
             "done",
         )
-        d_feb10 = _get_day(svc, "2027-02-10")
+        d_feb10 = _get_day(svc2, "2027-02-10")
         k2_feb10 = next(c for c in d_feb10["children"] if c["child"] == "k2")
         self.assertEqual(k2_feb10["home"]["mode"], "self", k2_feb10)
-        d_feb17 = _get_day(svc, "2027-02-17")
+        d_feb17 = _get_day(svc2, "2027-02-17")
         self.assertIn("k2", {e["child"] for r in d_feb17["runs"] if r["run"] == "r_wed" for e in r["entries"]})
 
     def test_8_child_tell_offline_same_device_queue_both_done_on_store(self) -> None:
