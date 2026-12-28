@@ -650,6 +650,131 @@ class WaysAndVanishFakeTests(unittest.TestCase):
         v_all = self._run_vanish_fake_batch(count=1600, seed0=20271228, open_all_actions=True)
         self.assertEqual(v_all, [], f"fake all vanish violations: {v_all[:5]}")
 
+    def test_6_same_child_remerge_refused_and_preserves_list(self) -> None:
+        svc = self._make_fake(open_all_actions=False)
+        self.assertEqual(
+            _press(svc, "p_cn", "child_new", {"child": "kn", "label": "Kid New", "tell": None, "birth_year": None, "preschool": False})["result"],
+            "done",
+        )
+        self.assertEqual(
+            _press(
+                svc, "p_rs", "ride_set",
+                {"children": ["kn"], "way": "home", "mode": "run", "run": "r_mon2", "stop": "st1", "receive": {"kind": "alone"}, "scope": "from_date", "date": "2027-01-25", "weekdays": ["mon"]},
+                was=[{"child": "kn", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
+            )["result"],
+            "done",
+        )
+        self.assertEqual(
+            _press(svc, "p_sc1", "same_child", {"keep": "k2", "merge": "kn", "decided": True})["result"],
+            "done",
+        )
+        d1 = _get_day(svc, "2027-01-25")
+        r_mon2_1 = {e["child"] for r in d1["runs"] if r["run"] == "r_mon2" for e in r["entries"]}
+        self.assertIn("k2", r_mon2_1, r_mon2_1)
+
+        stale = _press(
+            svc, "p_sc_stale", "same_child",
+            {"keep": "k3", "merge": "kn", "decided": True},
+            device="dev_pc",
+        )
+        self.assertEqual((stale.get("result"), stale.get("code")), ("refused", "changed_since"), stale)
+
+        d2 = _get_day(svc, "2027-01-25")
+        r_mon2_2 = {e["child"] for r in d2["runs"] if r["run"] == "r_mon2" for e in r["entries"]}
+        self.assertIn("k2", r_mon2_2, r_mon2_2)
+        self.assertNotIn("k3", r_mon2_2, r_mon2_2)
+
+        rep = _press(svc, "p_sc_rep", "same_child", {"keep": "k2", "merge": "kn", "decided": True})
+        self.assertEqual(rep.get("result"), "done", rep)
+
+        cyc = _press(svc, "p_sc_cyc", "same_child", {"keep": "kn", "merge": "k2", "decided": True})
+        self.assertEqual((cyc.get("result"), cyc.get("code")), ("refused", "invalid_input"), cyc)
+
+    def test_7_same_child_future_ride_from_date_no_overlap(self) -> None:
+        svc = self._make_fake(open_all_actions=False)
+        a_fut = _press(
+            svc, "p_fut", "ride_set",
+            {"children": ["k2"], "way": "home", "mode": "run", "run": "r_mon2", "stop": "st2", "receive": {"kind": "alone"}, "scope": "from_date", "date": "2027-02-15", "weekdays": ["mon"]},
+            was=[{"child": "k2", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
+        )
+        self.assertEqual(a_fut.get("result"), "done", a_fut)
+        a_sc = _press(svc, "p_sc", "same_child", {"keep": "k2", "merge": "k4", "decided": True})
+        self.assertEqual(a_sc.get("result"), "done", a_sc)
+        a_mid = _press(
+            svc, "p_mid", "ride_set",
+            {"children": ["k2"], "way": "home", "mode": "self", "run": None, "scope": "from_date", "date": "2027-02-08", "weekdays": ["mon"]},
+            was=[{"child": "k2", "mode": "run", "run": "r_mon", "stop": "st1", "receive": {"kind": "alone"}}],
+        )
+        self.assertEqual(a_mid.get("result"), "done", a_mid)
+
+        mon_rides = [
+            r for r in svc._academy["usual_rides"]
+            if r["period"] == "term" and r["weekday"] == "mon" and r["way"] == "home"
+        ]
+        k2_spans = sorted((r["from"], r["to"]) for r in mon_rides if r["child"] == "k2")
+        k4_spans = sorted((r["from"], r["to"]) for r in mon_rides if r["child"] == "k4")
+        self.assertEqual(k2_spans, [("2027-02-08", "2027-02-14"), ("2027-02-15", None)], mon_rides)
+        self.assertEqual(k4_spans, [("2027-01-01", "2027-02-07")], mon_rides)
+
+        d_feb01 = _get_day(svc, "2027-02-01")
+        self.assertIn("k2", {e["child"] for r in d_feb01["runs"] if r["run"] == "r_mon" for e in r["entries"]})
+        d_feb08 = _get_day(svc, "2027-02-08")
+        self.assertNotIn("k2", {e["child"] for r in d_feb08["runs"] if r["run"] in ("r_mon", "r_mon2") for e in r["entries"]})
+        k2_feb08 = next(c for c in d_feb08["children"] if c["child"] == "k2")
+        self.assertEqual(k2_feb08["home"]["mode"], "self", k2_feb08)
+        d_feb15 = _get_day(svc, "2027-02-15")
+        self.assertIn("k2", {e["child"] for r in d_feb15["runs"] if r["run"] == "r_mon2" for e in r["entries"]})
+
+        # Standalone (no same_child): future wed ride followed by earlier wed ride.
+        self.assertEqual(
+            _press(
+                svc, "p_wed_fut", "ride_set",
+                {"children": ["k2"], "way": "home", "mode": "run", "run": "r_wed", "stop": "st1", "receive": {"kind": "alone"}, "scope": "from_date", "date": "2027-02-17", "weekdays": ["wed"]},
+                was=[{"child": "k2", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
+            ).get("result"),
+            "done",
+        )
+        self.assertEqual(
+            _press(
+                svc, "p_wed_mid", "ride_set",
+                {"children": ["k2"], "way": "home", "mode": "self", "run": None, "scope": "from_date", "date": "2027-02-10", "weekdays": ["wed"]},
+                was=[{"child": "k2", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
+            ).get("result"),
+            "done",
+        )
+        wed_k2_spans = sorted(
+            (r["from"], r["to"]) for r in svc._academy["usual_rides"]
+            if r["period"] == "term" and r["weekday"] == "wed" and r["way"] == "home" and r["child"] == "k2"
+        )
+        self.assertEqual(wed_k2_spans, [("2027-02-10", "2027-02-16"), ("2027-02-17", None)], wed_k2_spans)
+        d_feb10 = _get_day(svc, "2027-02-10")
+        k2_feb10 = next(c for c in d_feb10["children"] if c["child"] == "k2")
+        self.assertEqual(k2_feb10["home"]["mode"], "self", k2_feb10)
+        d_feb17 = _get_day(svc, "2027-02-17")
+        self.assertIn("k2", {e["child"] for r in d_feb17["runs"] if r["run"] == "r_wed" for e in r["entries"]})
+
+    def test_8_way_in_masks_not_called_receiver(self) -> None:
+        acad = _make_base_academy()
+        acad["guardians"].append({"person": "g_nc", "label": "NoCall Guardian", "phone": "010-0000-0099"})
+        acad["child_guardians"].append(
+            {"child": "k1", "person": "g_nc", "relation": "father", "is_contact": False, "may_call": False}
+        )
+        svc = FakeService(acad, now="2027-01-25T10:00:00+09:00", open_all_actions=False)
+        ans = _press(
+            svc, "p_rcv_in", "receiver_set",
+            {"child": "k1", "way": "in", "scope": "today", "date": "2027-01-27", "receive": {"kind": "call", "who": "g_nc"}},
+            was={"kind": "alone"},
+        )
+        self.assertEqual(ans.get("result"), "done", ans)
+        d = _get_day(svc, "2027-01-27")
+        i_wed = next(r for r in d["runs"] if r["run"] == "i_wed")
+        k1_ent = next(e for e in i_wed["entries"] if e["child"] == "k1")
+        self.assertEqual(k1_ent["receive"]["kind"], "not_known", k1_ent)
+        self.assertFalse(
+            any(a["code"] == "receiver_not_called" and a.get("run") == "i_wed" for a in d["attention"]),
+            d["attention"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2435,7 +2435,7 @@ def _compute_run_entries_from_states(
     link_map: dict[tuple[str, str], dict[str, Any]],
     places_by_id: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Pure function: list(run, day) from resolved child states (masks not-called receivers on way home)."""
+    """Pure function: list(run, day) from resolved child states (masks not-called receivers)."""
     if run_info["cancelled"]:
         return []
     rid = run_info["run"]
@@ -2455,7 +2455,7 @@ def _compute_run_entries_from_states(
             if stop_id is not None and stop_id in places_by_id
             else None
         )
-        receive = _mask_not_called_receiver(cid, w["receive"], link_map) if way == "home" else w["receive"]
+        receive = _mask_not_called_receiver(cid, w["receive"], link_map)
         entry: dict[str, Any] = {
             "child": cid,
             "stop": stop_obj,
