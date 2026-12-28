@@ -790,6 +790,90 @@ class WaysAndVanishFakeTests(unittest.TestCase):
             a3,
         )
 
+    def test_9_partial_undo_does_not_reundo_child_over_later_from_date(self) -> None:
+        p1_was = [
+            {"child": "k1", "mode": "run", "run": "r_mon", "stop": "st1", "receive": {"kind": "call", "who": "g1"}},
+            {"child": "k3", "mode": "run", "run": "r_mon", "stop": "st1", "receive": {"kind": "alone"}},
+        ]
+        k3_was = [{"child": "k3", "mode": "run", "run": "r_mon", "stop": "st1", "receive": {"kind": "alone"}}]
+
+        # Case 1 (6-press online second undo from seed=4148407927 seq=228):
+        svc = self._make_fake(open_all_actions=False)
+        self.assertEqual(
+            _press(
+                svc, "p1", "ride_set",
+                {"children": ["k1", "k3"], "date": "2027-01-25", "way": "home", "mode": "run", "run": "r_mon2", "scope": "today", "receive": {"kind": "alone"}},
+                device="dev_pc", line=True, was=p1_was, pressed_at="2027-01-25T14:00:00+09:00",
+            ).get("result"),
+            "done",
+        )
+        self.assertEqual(
+            _press(
+                svc, "p2", "receiver_set",
+                {"child": "k1", "date": "2027-01-25", "way": "home", "receive": {"kind": "not_known"}, "scope": "today"},
+                device="dev_pc", line=True, was={"kind": "alone"}, pressed_at="2027-01-25T14:01:00+09:00",
+            ).get("result"),
+            "done",
+        )
+        a3 = _press(
+            svc, "p3", "undo", {"press": "p1"},
+            device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:02:00+09:00",
+        )
+        self.assertEqual(a3.get("result"), "choose", a3)
+        self.assertEqual(
+            _press(
+                svc, "p4", "undo", {"press": "p2"},
+                device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:03:00+09:00",
+            ).get("result"),
+            "done",
+        )
+        self.assertEqual(
+            _press(
+                svc, "p5", "ride_set",
+                {"children": ["k3"], "date": "2027-01-25", "way": "home", "mode": "self", "run": None, "scope": "from_date", "weekdays": ["mon"]},
+                device="dev_pc", line=True, was=k3_was, pressed_at="2027-01-25T14:04:00+09:00",
+            ).get("result"),
+            "done",
+        )
+        d5 = _get_day(svc, "2027-01-25")
+        self.assertEqual(next(c for c in d5["children"] if c["child"] == "k3")["home"]["mode"], "self", d5)
+        self.assertNotIn("k3", {e["child"] for r in d5["runs"] if r["run"] in ("r_mon", "r_mon2") for e in r["entries"]})
+
+        a6 = _press(
+            svc, "p6", "undo", {"press": "p1"},
+            device="dev_pc", line=True, was=None, pressed_at="2027-01-25T14:05:00+09:00",
+        )
+        self.assertEqual(a6.get("result"), "done", a6)
+        d6 = _get_day(svc, "2027-01-25")
+        self.assertEqual(next(c for c in d6["children"] if c["child"] == "k3")["home"]["mode"], "self", d6)
+        self.assertNotIn("k3", {e["child"] for r in d6["runs"] if r["run"] in ("r_mon", "r_mon2") for e in r["entries"]})
+        self.assertIn("k1", {e["child"] for r in d6["runs"] if r["run"] == "r_mon" for e in r["entries"]})
+
+        a7 = _press(
+            svc, "p7", "undo", {"press": "p1"},
+            device="dev_pc", line=True, was=None, pressed_at="2027-01-25T14:06:00+09:00",
+        )
+        self.assertEqual((a7.get("result"), a7.get("code")), ("refused", "changed_since"), a7)
+
+        # Case 2 (5-press offline second undo without p4):
+        svc2 = self._make_fake(open_all_actions=False)
+        for pid, dev, line, act, inp, was, ts in (
+            ("p1", "dev_pc", True, "ride_set", {"children": ["k1", "k3"], "date": "2027-01-25", "way": "home", "mode": "run", "run": "r_mon2", "scope": "today", "receive": {"kind": "alone"}}, p1_was, "2027-01-25T14:00:00+09:00"),
+            ("p2", "dev_pc", True, "receiver_set", {"child": "k1", "date": "2027-01-25", "way": "home", "receive": {"kind": "not_known"}, "scope": "today"}, {"kind": "alone"}, "2027-01-25T14:01:00+09:00"),
+            ("p3", "dev_ph", False, "undo", {"press": "p1"}, None, "2027-01-25T14:02:00+09:00"),
+            ("p5", "dev_pc", True, "ride_set", {"children": ["k3"], "date": "2027-01-25", "way": "home", "mode": "self", "run": None, "scope": "from_date", "weekdays": ["mon"]}, k3_was, "2027-01-25T14:04:00+09:00"),
+        ):
+            _press(svc2, pid, act, inp, device=dev, line=line, was=was, pressed_at=ts)
+        a6_off = _press(
+            svc2, "p6_off", "undo", {"press": "p1"},
+            device="dev_ph", line=False, was=None, pressed_at="2027-01-25T14:05:00+09:00",
+        )
+        self.assertEqual(a6_off.get("result"), "choose", a6_off)
+        self.assertEqual({c["child"] for c in a6_off["conflicts"]}, {"k1"}, a6_off)
+        d6_off = _get_day(svc2, "2027-01-25")
+        self.assertEqual(next(c for c in d6_off["children"] if c["child"] == "k3")["home"]["mode"], "self", d6_off)
+        self.assertNotIn("k3", {e["child"] for r in d6_off["runs"] if r["run"] in ("r_mon", "r_mon2") for e in r["entries"]})
+
 
 if __name__ == "__main__":
     unittest.main()

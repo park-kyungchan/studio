@@ -3762,11 +3762,21 @@ class Service:
                 written_fields.append("at")
             only_c_raw = getattr(self, "_only_child_for_undo", None)
             only_c_root = self._resolve_alias(only_c_raw) if only_c_raw is not None else None
+            already_undone_children = {
+                self._resolve_alias(ch["child"])
+                for ch in self._day_changes
+                if ch["date"] == date_str
+                and ch["aspect"] == aspect
+                and ch.get("press_action") == "undo"
+                and ch.get("undo_of") == target_id
+            }
             u_conflicts: list[dict[str, Any]] = []
             pending_changes: list[dict[str, Any]] = []
             for w in t_was:
                 cid = self._resolve_alias(w["child"])
                 if only_c_root is not None and cid != only_c_root:
+                    continue
+                if not self._ignore_was and cid in already_undone_children:
                     continue
                 has_later = False if self._ignore_was else any(_later_for_field(date_str, cid, way, f) for f in written_fields)
                 if has_later:
@@ -3810,6 +3820,10 @@ class Service:
                         **({"press_action": "choice_set"} if replaying_ch else {"press_action": "undo", "undo_of": target_id}),
                     }
                 )
+            if not self._ignore_was and not pending_changes and not u_conflicts:
+                if online:
+                    return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+                return {"press": pid, "result": "refused", "code": "undo_not_possible"}, {}
             applied_any = bool(pending_changes)
             if pending_changes:
                 self._day_changes.extend(pending_changes)
