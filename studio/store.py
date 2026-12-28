@@ -327,6 +327,31 @@ def _split_dated_rows_bitemporal(
     insert_rows: list[dict[str, Any]] = []
     inserted = False
     min_future_from: str | None = None
+    cap_to: str | None = None
+    capped_cover_to: str | None = None
+    if new_row is not None:
+        cover_open = False
+        max_cover_to: str | None = None
+        for row in rows:
+            if not match_fn(row):
+                continue
+            r_from = row["from"]
+            r_to = row["to"]
+            if in_date_range(start_date, r_from, r_to):
+                if r_to is None:
+                    cover_open = True
+                elif max_cover_to is None or r_to > max_cover_to:
+                    max_cover_to = r_to
+            elif r_from > start_date:
+                if min_future_from is None or r_from < min_future_from:
+                    min_future_from = r_from
+        cap_to = date_add_days(min_future_from, -1) if min_future_from is not None else None
+        cover_to = None if cover_open else max_cover_to
+        capped_cover_to = (
+            cap_to
+            if (cap_to is not None and (cover_to is None or cap_to < cover_to))
+            else cover_to
+        )
 
     for row in rows:
         if not match_fn(row):
@@ -334,11 +359,8 @@ def _split_dated_rows_bitemporal(
         r_from = row["from"]
         r_to = row["to"]
         if not in_date_range(start_date, r_from, r_to):
-            if r_from > start_date:
-                if new_row is None:
-                    supersede_seqs.append(int(row["seq"]))
-                elif min_future_from is None or r_from < min_future_from:
-                    min_future_from = r_from
+            if r_from > start_date and new_row is None:
+                supersede_seqs.append(int(row["seq"]))
             continue
 
         supersede_seqs.append(int(row["seq"]))
@@ -346,7 +368,7 @@ def _split_dated_rows_bitemporal(
             if new_row is not None and not inserted:
                 nr = _fast_copy_row(new_row)
                 nr["from"] = start_date
-                nr["to"] = r_to
+                nr["to"] = capped_cover_to
                 insert_rows.append(nr)
                 inserted = True
         else:
@@ -360,17 +382,19 @@ def _split_dated_rows_bitemporal(
             if new_row is not None and not inserted:
                 nr = _fast_copy_row(new_row)
                 nr["from"] = start_date
-                nr["to"] = r_to
+                nr["to"] = capped_cover_to
                 insert_rows.append(nr)
                 inserted = True
 
     if new_row is not None and not inserted:
         nr = _fast_copy_row(new_row)
         nr["from"] = start_date
-        if min_future_from is not None:
-            nr["to"] = date_add_days(min_future_from, -1)
-        else:
-            nr.setdefault("to", None)
+        base_to = new_row.get("to")
+        nr["to"] = (
+            cap_to
+            if (cap_to is not None and (base_to is None or cap_to < base_to))
+            else base_to
+        )
         insert_rows.append(nr)
 
     return supersede_seqs, insert_rows
@@ -4959,9 +4983,19 @@ def judge_and_build_rows(
         keep_raw = inp["keep"]
         merge_raw = inp["merge"]
         keep_root = extra.get("keep_resolved") or keep_raw
+        aliases = extra.get("aliases") or {}
+        merge_root = resolve_alias(merge_raw, aliases)
         date_str = to_kst_date(received_at_dt)
         if keep_raw != merge_raw and merge_raw == keep_root:
             return _pack({}, {"press": pid, "result": "refused", "code": "invalid_input"}, {})
+        if merge_root != merge_raw:
+            if merge_root != keep_root:
+                return _pack({}, {"press": pid, "result": "refused", "code": "changed_since"}, {})
+            return _pack(
+                {},
+                {"press": pid, "result": "done", "scope": "from_date", "day": 0, "runs": [], "undo": False},
+                {"date": date_str, "keep": keep_root, "merge": merge_raw},
+            )
         rows = {}
         if keep_raw != merge_raw:
             rows["child_alias"] = [{"keep": keep_root, "merge": merge_raw}]
