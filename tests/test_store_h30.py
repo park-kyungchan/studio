@@ -1328,7 +1328,7 @@ class StoreH30Tests(unittest.TestCase):
             got_keep = conn.one(
                 "SELECT ride_at FROM app.usual_ride "
                 "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
-                "  AND child_id = $1 AND superseded_at IS NULL",
+                "  AND child_id = $1 AND from_day = '2027-02-08' AND superseded_at IS NULL",
                 [cid],
             )[0]
         self.assertEqual(got_keep, "15:10")
@@ -1357,12 +1357,19 @@ class StoreH30Tests(unittest.TestCase):
         )
         self.assertEqual(c_move["result"], "done", c_move)
         with db.connect(self.admin_dsn) as conn:
+            got_hist = conn.one(
+                "SELECT ride_at FROM app.usual_ride "
+                "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
+                "  AND child_id = $1 AND to_day = '2027-02-07' AND superseded_at IS NULL",
+                [cid],
+            )[0]
             got_move = conn.one(
                 "SELECT ride_at FROM app.usual_ride "
                 "WHERE period_id = 'term-2027-1' AND weekday = 'mon' AND way = 'home' "
-                "  AND child_id = $1 AND superseded_at IS NULL",
+                "  AND child_id = $1 AND from_day = '2027-02-08' AND superseded_at IS NULL",
                 [cid],
             )[0]
+        self.assertEqual(got_hist, "15:10")
         self.assertEqual(got_move, "15:25")
 
     def test_16_choice_set_mine_replays_already_undone_undo(self) -> None:
