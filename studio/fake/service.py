@@ -118,28 +118,32 @@ def _split_dated_rows(
     cap_to: str | None = None
     capped_cover_to: str | None = None
     if new_row is not None:
+        owner = new_row.get("child")
         min_future_from: str | None = None
-        cover_open = False
-        max_cover_to: str | None = None
+        has_owner_cover = False
+        has_any_cover = False
+        base_cover_to: str | None = None
         for row in rows:
             if not match_fn(row):
                 continue
             r_from = row["from"]
             r_to = row["to"]
+            is_owner = owner is None or row.get("child") == owner
             if in_date_range(start_date, r_from, r_to):
-                if r_to is None:
-                    cover_open = True
-                elif max_cover_to is None or r_to > max_cover_to:
-                    max_cover_to = r_to
-            elif r_from > start_date:
+                if is_owner and not has_owner_cover:
+                    base_cover_to = r_to
+                    has_owner_cover = True
+                elif not has_owner_cover and not has_any_cover:
+                    base_cover_to = r_to
+                has_any_cover = True
+            elif r_from > start_date and is_owner:
                 if min_future_from is None or r_from < min_future_from:
                     min_future_from = r_from
         cap_to = date_add_days(min_future_from, -1) if min_future_from is not None else None
-        cover_to = None if cover_open else max_cover_to
         capped_cover_to = (
             cap_to
-            if (cap_to is not None and (cover_to is None or cap_to < cover_to))
-            else cover_to
+            if (cap_to is not None and (base_cover_to is None or cap_to < base_cover_to))
+            else base_cover_to
         )
 
     out: list[dict[str, Any]] = []
