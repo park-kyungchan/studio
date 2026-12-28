@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      MODULES: "tests.test_cases tests.test_contract tests.test_deploy tests.test_unit_cases"
+      MODULES: "tests.test_cases tests.test_contract tests.test_deploy tests.test_fake tests.test_faults tests.test_replay tests.test_table tests.test_told_again tests.test_unit_cases tests.test_ways_and_vanish_fake"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
