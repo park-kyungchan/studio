@@ -284,6 +284,54 @@ jobs:
           print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
           PY
 
+  store_install:
+    name: store_install
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODULES: "tests.test_app_install tests.test_copies"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install verified dependencies
+        run: pip install --require-hashes -r requirements.txt
+      - name: Build local PostgreSQL 17 archive
+        run: ci/pg17
+      - name: Run tests
+        run: |
+          set -o pipefail
+          # root, as on the host: two of these tests look at files that only root may own
+          sudo env "PATH=$PATH" "HOME=$HOME" python3 -m unittest $MODULES -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+      - name: Verify tests ran
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "unittest.log")
+          with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+              text = f.read()
+
+          matches = list(re.finditer(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\s*$", text, re.MULTILINE))
+          if not matches:
+              print("Could not find unittest summary line.", file=sys.stderr)
+              sys.exit(1)
+
+          count = int(matches[-1].group(1))
+          tail = text[matches[-1].end():]
+          m_skip = re.search(r"^(?:OK|FAILED)\s*\([^)]*\bskipped=(\d+)\b", tail, re.MULTILINE)
+          skipped = int(m_skip.group(1)) if m_skip else 0
+          ran = count - skipped
+          if ran <= 0:
+              print(f"No non-skipped tests ran (ran={count}, skipped={skipped}).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {ran} non-skipped test(s) ran (skipped={skipped}).")
+          PY
+
   store_first_load:
     name: store_first_load
     runs-on: ubuntu-latest
@@ -443,6 +491,7 @@ jobs:
       - intake
       - store_a
       - store_b
+      - store_install
       - store_first_load
       - store_said_done
       - store_load
@@ -459,6 +508,7 @@ jobs:
               "intake",
               "store_a",
               "store_b",
+              "store_install",
               "store_first_load",
               "store_said_done",
               "store_load",

@@ -2060,6 +2060,36 @@ sys.exit(0)
         step3b = txt.split("# 3b.", 1)[1].split("# 4.", 1)[0]
         self.assertNotIn("PASSWORD", step3b)
 
+    def test_h49_check_rules_pinned_literals_and_readme(self):
+        cr_path = _REPO / "deploy" / "pg" / "check_rules.py"
+        with tempfile.TemporaryDirectory() as td:
+            bad_src = Path(td)
+            (bad_src / "pg_hba.conf").write_text(
+                "local all studio peer map=studio_root\n"
+                "local studio studio_app scram-sha-256\n"
+                "local replication all trust\n",
+                encoding="utf-8",
+            )
+            (bad_src / "pg_ident.conf").write_text("studio_root root studio\n", encoding="utf-8")
+            hba_json = json.dumps([
+                {"type": "local", "database": ["all"], "user_name": ["studio"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_root"], "error": None},
+                {"type": "local", "database": ["studio"], "user_name": ["studio_app"], "address": None, "netmask": None, "auth_method": "scram-sha-256", "options": None, "error": None},
+                {"type": "local", "database": ["replication"], "user_name": ["all"], "address": None, "netmask": None, "auth_method": "trust", "options": None, "error": None},
+            ])
+            ident_json = json.dumps([{"map_name": "studio_root", "sys_name": "root", "pg_username": "studio", "error": None}])
+            res = subprocess.run(
+                [sys.executable, str(cr_path), hba_json, ident_json, str(bad_src)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0, "extra rule must be refused even if pg_src matches")
+            self.assertIn("pg_hba_file_rules", res.stderr)
+
+        readme = (_REPO / "deploy" / "README.md").read_text(encoding="utf-8")
+        step1 = readme.split("1. ", 1)[1].split("\n", 1)[0]
+        self.assertIn("quiet log", step1.lower())
+        step8 = readme.split("8. ", 1)[1].split("9. ", 1)[0]
+        self.assertIn("postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a", step8)
+
 
 if __name__ == "__main__":
     unittest.main()

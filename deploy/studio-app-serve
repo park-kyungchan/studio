@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# Managed by studio app-install
+"""Launcher for studio-app.service.
+
+Refuses to run as root (uid 0). Reads the studio_app PostgreSQL password from
+systemd LoadCredential ($CREDENTIALS_DIRECTORY/studio_app_password) so the
+secret never appears on a command line, in an environment variable, or in logs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+# Allow running from /opt/studio-app/current or repo checkout
+_HERE = Path(__file__).resolve().parent
+_CANDIDATES = [_HERE.parent, Path("/opt/studio-app/current")]
+for _cand in _CANDIDATES:
+    if (_cand / "studio" / "web.py").is_file() and str(_cand) not in sys.path:
+        sys.path.insert(0, str(_cand))
+        break
+
+from studio.web import create_app_server, load_db_dsn_from_credential, refuse_root
+
+# Sentinel that no valid HTTP Origin header can match; used when --no-address-yet is set.
+NO_ADDRESS_ORIGIN = "no-address-yet\x00invalid"
+
+
+def _load_config(config_arg: str | None) -> dict:
+    if config_arg:
+        p = Path(config_arg)
+        if p.is_file():
+            return json.loads(p.read_text(encoding="utf-8"))
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir:
+        cp = Path(cred_dir) / "config.json"
+        if cp.is_file():
+            return json.loads(cp.read_text(encoding="utf-8"))
+    return {}
+
+
+def main(argv: list[str] | None = None) -> int:
+    refuse_root()
+    p = argparse.ArgumentParser(prog="studio-app-serve", allow_abbrev=False)
+    p.add_argument("--config", default=None)
+    p.add_argument("--socket", default=None)
+    p.add_argument("--static", default=None)
+    p.add_argument("--origin", default=None)
+    p.add_argument("--no-address-yet", action="store_true")
+    p.add_argument("--log", default=None)
+    p.add_argument("--must-not-undo", dest="mnu", default=None)
+    p.add_argument("--db-socket", default=None)
+    p.add_argument("--db-user", default=None)
+    p.add_argument("--db-name", default=None)
+    p.add_argument("--practice", action="store_true")
+    a = p.parse_args(argv)
+
+    cfg = _load_config(a.config)
+    socket_path = a.socket or cfg.get("socket_path") or "/run/studio-app/app.sock"
+    static_dir = a.static or cfg.get("static_dir") or "/opt/studio-app/current/web"
+    no_address_yet = bool(a.no_address_yet or cfg.get("no_address_yet", False))
+    origin = a.origin or cfg.get("origin") or ""
+    log_path = a.log or cfg.get("log_path")
+    mnu_path = a.mnu or cfg.get("must_not_undo_path") or os.environ.get("STUDIO_MUST_NOT_UNDO") or ""
+    db_socket = a.db_socket or cfg.get("db_socket_dir") or "/run/studio-app-pg"
+    db_user = a.db_user or cfg.get("db_user") or "studio_app"
+    db_name = a.db_name or cfg.get("db_name") or "studio"
+    practice = bool(a.practice or cfg.get("practice", False))
+
+    if no_address_yet:
+        origin = NO_ADDRESS_ORIGIN
+        print("studio-app-serve: no address set yet; refusing every request with a body", file=sys.stderr)
+    elif not origin:
+        print("origin is required (or pass --no-address-yet)", file=sys.stderr)
+        return 1
+    if not str(mnu_path).strip():
+        print("must_not_undo_path_required", file=sys.stderr)
+        return 1
+
+    dsn = load_db_dsn_from_credential(
+        credential_name="studio_app_password",
+        db_socket_dir=db_socket,
+        db_user=db_user,
+        db_name=db_name,
+    )
+    os.umask(0o077)
+    srv = create_app_server(
+        socket_path=socket_path,
+        static_dir=static_dir,
+        origin=origin,
+        dsn=dsn,
+        log_path=log_path,
+        must_not_undo_path=mnu_path,
+        practice=practice,
+    )
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except PermissionError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)

@@ -278,8 +278,20 @@ def _fold_union(
             if state == "cut_off":
                 cut_offs.append(dev)
 
-    # Stop state: replay merged entries (go_on outgoing never lifts stop all)
-    _, _, stop_state = fold_entries(merged)
+    # Stop state: sort by timestamp when all stop/go_on entries carry timestamps; stop wins ties.
+    # Replay through fold_entries so go_on(outgoing) never lifts stop(all).
+    stop_events: list[tuple[str, int, dict[str, Any]]] = []
+    for obj in merged:
+        kind = obj.get("kind")
+        if kind in ("stop", "go_on"):
+            at_val = obj.get("at") or ""
+            prio = 1 if kind == "stop" else 0
+            stop_events.append((at_val, prio, obj))
+    if stop_events and all(e[0] for e in stop_events):
+        stop_events.sort(key=lambda e: (e[0], e[1]))
+        _, _, stop_state = fold_entries([e[2] for e in stop_events])
+    else:
+        _, _, stop_state = fold_entries(merged)
     return deletions, cut_offs, stop_state
 
 
@@ -677,26 +689,52 @@ def remember(
     If only copy_place (or settings_path) is given, writes the checksummed line directly there.
     """
     norm = _normalize_entry({"kind": kind, "number": number, "at": at})
+    settings_obj: dict[str, Any] | None = None
     if settings_path is not None and copy_place is None:
         from studio.copies import load_settings
 
-        s = load_settings(settings_path)
-        copy_place = s["copy_place"]
-        if host_path is None and s.get("must_not_undo_path"):
-            host_path = s["must_not_undo_path"]
+        settings_obj = load_settings(settings_path)
+        copy_place = settings_obj["copy_place"]
+        if host_path is None and settings_obj.get("must_not_undo_path"):
+            host_path = settings_obj["must_not_undo_path"]
 
     if host_path is not None:
         hp = Path(host_path)
         if not hp.exists():
             init_must_not_undo(hp, at=norm.get("at"))
         rec = append_must_not_undo(hp, norm)
-        if copy_place is not None:
+        if settings_obj is not None:
+            from studio.copies import make_store
+
+            try:
+                target_store = make_store(settings_obj)
+            except Exception as exc:
+                err_msg = " ".join(str(exc).splitlines()).strip() or "copy place unavailable"
+                prev_state = _read_sync_state(hp)
+                _write_sync_state(
+                    hp,
+                    {
+                        "copy_place": str(copy_place),
+                        "synced_sums": sorted(set(prev_state.get("synced_sums") or [])),
+                        "synced_at": prev_state.get("synced_at"),
+                        "last_attempt_at": _now_iso(),
+                        "last_error": err_msg,
+                    },
+                )
+            else:
+                sync_to_copy_place(hp, target_store, best_effort=True)
+        elif copy_place is not None:
             sync_to_copy_place(hp, copy_place, best_effort=True)
         return rec
 
-    if copy_place is None:
-        raise ValueError("host_path, copy_place, or settings_path is required")
-    store, label = _as_store(copy_place)
+    if settings_obj is not None:
+        from studio.copies import make_store
+
+        store, label = _as_store(make_store(settings_obj))
+    else:
+        if copy_place is None:
+            raise ValueError("host_path, copy_place, or settings_path is required")
+        store, label = _as_store(copy_place)
     raw = store.read_text(MUST_NOT_UNDO_FILENAME)
     if raw is None:
         entries: list[dict[str, Any]] = []
