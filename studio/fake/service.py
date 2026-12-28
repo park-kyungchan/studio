@@ -115,6 +115,33 @@ def _split_dated_rows(
     new_row: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
     """Replace on first day, end previous row the day before, or end future rows (design 3.1)."""
+    cap_to: str | None = None
+    capped_cover_to: str | None = None
+    if new_row is not None:
+        min_future_from: str | None = None
+        cover_open = False
+        max_cover_to: str | None = None
+        for row in rows:
+            if not match_fn(row):
+                continue
+            r_from = row["from"]
+            r_to = row["to"]
+            if in_date_range(start_date, r_from, r_to):
+                if r_to is None:
+                    cover_open = True
+                elif max_cover_to is None or r_to > max_cover_to:
+                    max_cover_to = r_to
+            elif r_from > start_date:
+                if min_future_from is None or r_from < min_future_from:
+                    min_future_from = r_from
+        cap_to = date_add_days(min_future_from, -1) if min_future_from is not None else None
+        cover_to = None if cover_open else max_cover_to
+        capped_cover_to = (
+            cap_to
+            if (cap_to is not None and (cover_to is None or cap_to < cover_to))
+            else cover_to
+        )
+
     out: list[dict[str, Any]] = []
     inserted = False
     for row in rows:
@@ -132,7 +159,7 @@ def _split_dated_rows(
             if new_row is not None and not inserted:
                 nr = copy.deepcopy(new_row)
                 nr["from"] = start_date
-                nr["to"] = r_to
+                nr["to"] = capped_cover_to
                 out.append(nr)
                 inserted = True
         else:
@@ -142,13 +169,18 @@ def _split_dated_rows(
             if new_row is not None and not inserted:
                 nr = copy.deepcopy(new_row)
                 nr["from"] = start_date
-                nr["to"] = r_to
+                nr["to"] = capped_cover_to
                 out.append(nr)
                 inserted = True
     if new_row is not None and not inserted:
         nr = copy.deepcopy(new_row)
         nr["from"] = start_date
-        nr.setdefault("to", None)
+        base_to = new_row.get("to")
+        nr["to"] = (
+            cap_to
+            if (cap_to is not None and (base_to is None or cap_to < base_to))
+            else base_to
+        )
         out.append(nr)
     return out
 
@@ -3326,23 +3358,31 @@ class Service:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if not inp["decided"]:
             return {"press": pid, "result": "refused", "code": "decision_required"}, {}
-        keep = self._resolve_alias(inp["keep"])
-        merge = inp["merge"]
+        keep_raw = inp["keep"]
+        merge_raw = inp["merge"]
+        keep = self._resolve_alias(keep_raw)
+        merge_root = self._resolve_alias(merge_raw)
         keep_c = self._find_child(keep)
-        merge_c = self._find_child(merge)
+        merge_c = self._find_child(merge_raw)
         if keep_c is None or merge_c is None:
             return {"press": pid, "result": "refused", "code": "not_found"}, {}
-        if keep != merge:
+        if keep_raw != merge_raw and merge_raw == keep:
+            return {"press": pid, "result": "refused", "code": "invalid_input"}, {}
+        if merge_root != merge_raw:
+            if merge_root != keep:
+                return {"press": pid, "result": "refused", "code": "changed_since"}, {}
+            return self._simple_done(pid, "from_date", to_kst_date(recorded_at), undo=False), {}
+        if keep != merge_raw:
             # Keep merge out of _deleted_children so aliased history (changes, arrivals, issues) resolves to keep.
-            self._aliases[merge] = keep
-            self._alias_times[merge] = self._current_now()
+            self._aliases[merge_raw] = keep
+            self._alias_times[merge_raw] = self._current_now()
             for cg in self._academy["child_guardians"]:
-                if cg["child"] == merge and not any(
+                if cg["child"] == merge_raw and not any(
                     x["child"] == keep and x["person"] == cg["person"] for x in self._academy["child_guardians"]
                 ):
                     cg["child"] = keep
             for en in self._academy["enrolments"]:
-                if en["child"] == merge:
+                if en["child"] == merge_raw:
                     en["child"] = keep
             # Point 18a: leave usual_rides with original child_id so rules.py keeps the kept child's ride.
             if any(self._resolve_alias(en["child"]) == keep for en in self._academy["enrolments"]):
