@@ -1368,7 +1368,8 @@ class WeekdayConfirmTests(unittest.TestCase):
         self.assertEqual(conf["result"], "done", conf)
 
         same_day = self._run_ats(svc, "2027-01-12", "tue-r01")
-        next_week = self._run_ats(svc, "2027-01-19", "tue-r01")
+        # 2027-01-18..29 is winter-2027; next term-2027-1 Tuesday is 2027-02-02.
+        next_week = self._run_ats(svc, "2027-02-02", "tue-r01")
         self.assertEqual(same_day.get("c09"), "13:38")
         self.assertEqual(same_day.get("c11"), "13:30")
         self.assertEqual(next_week.get("c09"), "13:38")
@@ -1436,8 +1437,8 @@ class WeekdayConfirmTests(unittest.TestCase):
             preview=False, digest=prev_after["preview"]["digest"], pressed_at="2027-01-12T10:03:00+09:00",
         )
         self.assertEqual(conf["result"], "done", conf)
-        # Default confirm keeps usual pickup minute (13:38) on the following week.
-        self.assertEqual(self._run_ats(svc, "2027-01-19", "tue-r01").get("c09"), "13:38")
+        # Default confirm keeps usual pickup minute (13:38) on the next term Tuesday.
+        self.assertEqual(self._run_ats(svc, "2027-02-02", "tue-r01").get("c09"), "13:38")
 
     def test_weekday_confirm_today_only_differences_stay_only_today(self) -> None:
         # 1) fetched usual overridden by a one-day van ride (c17 Mon home: fetched -> mon-r10)
@@ -1501,7 +1502,8 @@ class WeekdayConfirmTests(unittest.TestCase):
         )
         self.assertEqual(conf["result"], "done", conf)
 
-        st, next_mon = svc.request("pc", "GET", "/api/day/2027-01-18", None, role="head")
+        # 2027-01-18..29 is winter-2027; next term-2027-1 Monday is 2027-02-01.
+        st, next_mon = svc.request("pc", "GET", "/api/day/2027-02-01", None, role="head")
         self.assertEqual(st, 200, next_mon)
         c17_next = next(c for c in next_mon["children"] if c["child"] == "c17")
         c09_next = next(c for c in next_mon["children"] if c["child"] == "c09")
@@ -1539,7 +1541,7 @@ class WeekdayConfirmTests(unittest.TestCase):
             preview=False, digest=prev2["preview"]["digest"], pressed_at="2027-01-11T10:03:00+09:00",
         )
         self.assertEqual(conf2["result"], "done", conf2)
-        st, next_mon2 = svc2.request("pc", "GET", "/api/day/2027-01-18", None, role="head")
+        st, next_mon2 = svc2.request("pc", "GET", "/api/day/2027-02-01", None, role="head")
         self.assertEqual(st, 200, next_mon2)
         in_run2 = next(r for r in next_mon2["runs"] if r["run"] == "mon-r01")
         c09_in_entry2 = next(e for e in in_run2["entries"] if e["child"] == "c09")

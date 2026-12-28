@@ -415,13 +415,13 @@ class ReplayTests(unittest.TestCase):
         m2 = (2027, 1, 11, "월")
 
         runs = {
-            (m1, 845, "1"): [(800, "B1", {"아름"})],
-            (m1, 850, "2"): [(805, "B2", {"바다"})],
-            # Run 845 is handed over at 810, then run 850 moves 아름 off run 845 at 842
-            # (inside 20 min of 845's departure). Default `each` mode only hands over 850,
-            # so 845 is still asking at 844:59 -> left_while_asking == 1.
-            (m2, 845, "1"): [(810, "T1", {"아름"})],
-            (m2, 850, "2"): [(842, "T2", {"아름", "바다"})],
+            (m1, 845, "1"): [(800, "B1", {"바다"})],
+            (m1, 850, "2"): [(805, "B2", {"아름"})],
+            # Run 850 is handed over at 810, then earlier run 845 moves 아름 off run 850
+            # at 842 (since 845 < 850, 845 is primary_final_run for 아름). Default `each`
+            # mode only hands over 845, so 850 is still asking at 849:59 -> left_while_asking == 1.
+            (m2, 850, "2"): [(810, "T1", {"아름"})],
+            (m2, 845, "1"): [(842, "T2", {"아름", "바다"})],
         }
 
         res_each = replay(runs, [m2], "last", handing="each")
