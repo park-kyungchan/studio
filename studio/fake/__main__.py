@@ -156,6 +156,7 @@ def create_server(
     now: str | None = None,
     academy: dict[str, Any] | None = None,
     long_poll_timeout: float = 25.0,
+    open_all_actions: bool = False,
 ) -> tuple[ThreadingHTTPServer, Service]:
     """Create a ThreadingHTTPServer bound strictly to 127.0.0.1."""
     if host != "127.0.0.1":
@@ -172,7 +173,12 @@ def create_server(
     ):
         raise ValueError("academy contract version mismatch")
     start_now = now or datetime.now(tz=KST).replace(microsecond=0).isoformat()
-    service = Service(loaded_academy, start_now, long_poll_timeout=long_poll_timeout, open_all_actions=True)
+    service = Service(
+        loaded_academy,
+        start_now,
+        long_poll_timeout=long_poll_timeout,
+        open_all_actions=open_all_actions,
+    )
     service.start_live_clock(start_now)
     server = ThreadingHTTPServer(("127.0.0.1", port), _make_handler(service))
     server.daemon_threads = True

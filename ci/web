@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Run web tests without installing packages.
-# If web/ is absent, say so and succeed.
+# If web/ is absent, say so and exit 1.
 # If web/ is present, run `node --test` over web/test/ using the Node major
 # version named in web/README.md (default 22).
 

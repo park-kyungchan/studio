@@ -1387,6 +1387,15 @@ def _replay_one_day(
                         )
 
                 after_hand_day = runner.get_day(date_str)
+                for r in after_hand_day["runs"]:
+                    rid = r["run"]
+                    if rid in left_while_asking_runs:
+                        continue
+                    if r["phase"] in ("gone", "over") and any(
+                        code in ACTION_NEEDS for code in r.get("needs", [])
+                    ):
+                        if rid in pre_dep_written_runs or r.get("missed"):
+                            left_while_asking_runs.add(rid)
                 _, after_hand_needs = _run_needs_map(after_hand_day, run_id)
                 _record_needs(
                     bucket["asking"],
@@ -1586,14 +1595,13 @@ def _replay_one_day(
                 action_hits = [code for code in needs if code in ACTION_NEEDS]
                 for code in action_hits:
                     still_codes.add(code)
-                if handing == "waves" and cm == check_points[-1] and action_hits:
+                if cm == check_points[-1] and action_hits:
                     left_while_asking_runs.add(run_id)
             if still_codes:
                 bucket["asking"]["still_asked_until_departure"] += 1
                 for code in sorted(still_codes):
                     _inc(bucket["asking"]["still_asked_by_code"], code)
-        if handing == "waves":
-            bucket["asking"]["left_while_asking"] = len(left_while_asking_runs)
+        bucket["asking"]["left_while_asking"] = len(left_while_asking_runs)
     except Exception as exc:
         _record_exception(bucket, exc, "until_departure_check")
 

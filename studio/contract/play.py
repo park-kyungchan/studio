@@ -157,7 +157,7 @@ def resolve_path(doc: Any, path: str) -> tuple[bool, Any]:
                         if isinstance(item, dict) and fk in item and _value_equal(item[fk], fv):
                             nxt.append(item)
         if not nxt:
-            if multi:
+            if kind == "wildcard" and any(isinstance(node, list) for node in current):
                 return True, []
             return False, None
         current = nxt
@@ -687,6 +687,18 @@ def play_all(
 class HttpAdapter:
     """HTTP adapter targeting a local invented service on 127.0.0.1 only."""
 
+    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
+        ) -> None:
+            raise urllib.error.HTTPError(req.full_url, code, "redirects refused", headers, fp)
+
     def __init__(self, url: str, *, timeout: float = 10.0) -> None:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https"):
@@ -699,7 +711,10 @@ class HttpAdapter:
             raise ValueError("query and fragment are not allowed in --url")
         self.base_url = url.rstrip("/")
         self.timeout = timeout
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            self._NoRedirectHandler(),
+        )
 
     def _send(
         self,
@@ -735,25 +750,25 @@ class HttpAdapter:
 
     def reset(self, academy: dict[str, Any], now: str) -> Any:
         status, body = self._send("POST", "/test/reset", {"academy": academy, "now": now})
-        if status >= 400:
+        if status >= 300:
             raise RuntimeError(f"reset failed with status {status}")
         return body
 
     def at(self, time: str) -> Any:
         status, body = self._send("POST", "/test/at", {"time": time})
-        if status >= 400:
+        if status >= 300:
             raise RuntimeError(f"at failed with status {status}")
         return body
 
     def restore(self, time: str) -> Any:
         status, body = self._send("POST", "/test/restore", {"time": time})
-        if status >= 400:
+        if status >= 300:
             raise RuntimeError(f"restore failed with status {status}")
         return body
 
     def host(self, act: dict[str, Any]) -> Any:
         status, body = self._send("POST", "/test/host", act)
-        if status >= 400:
+        if status >= 300:
             raise RuntimeError(f"host failed with status {status}")
         return body
 
