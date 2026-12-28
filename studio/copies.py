@@ -1899,13 +1899,13 @@ def _make_single_archive(
                 written_inbox = 0
                 written_inbox_bytes = 0
                 for rel, fpath, fsize in files_list:
-                    ent = _stream_file_to_tar(tf, f"files/{rel}", fpath, fsize, skip_bad=skip_bad)
+                    ent = _stream_file_to_tar(tf, f"files/{rel}", fpath, fsize)
                     if ent is not None:
                         entries.append(ent)
                         written_files += 1
                         written_file_bytes += ent["size"]
                 for rel, fpath, fsize in inbox_list:
-                    ent = _stream_file_to_tar(tf, f"inbox/{rel}", fpath, fsize, skip_bad=skip_bad)
+                    ent = _stream_file_to_tar(tf, f"inbox/{rel}", fpath, fsize)
                     if ent is not None:
                         entries.append(ent)
                         written_inbox += 1

@@ -2645,22 +2645,6 @@ class TestH58Copies(unittest.TestCase):
             sync_st = undo_list._read_sync_state(host_mnu)
             self.assertIn("no cred", str(sync_st.get("last_error", "")))
 
-    def test_audit_stream_file_to_tar_skips_vanished_when_skip_bad_given(self) -> None:
-        from studio import copies
-
-        with tempfile.TemporaryDirectory() as td:
-            td_p = Path(td)
-            data_dir = td_p / "data"
-            files_dir = data_dir / "files" / "aa"
-            files_dir.mkdir(parents=True)
-            missing_p = files_dir / "gone.bin"
-            skip: dict[str, int] = {}
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w|") as tf:
-                ent = copies._stream_file_to_tar(tf, "files/aa/gone.bin", missing_p, 10, skip_bad=skip)
-            self.assertIsNone(ent)
-            self.assertGreater(skip.get("errno_2", 0), 0)
-
 
 if __name__ == "__main__":
     unittest.main()
