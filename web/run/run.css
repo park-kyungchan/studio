@@ -1,0 +1,67 @@
+/* Read in the sun, pressed with one thumb. Solid = a child, white with a black edge = something to press. The place says the state, the colour only repeats it. */
+:root {
+  --ink: #101114; --road: #26282d; --slab: #eceef0; --seam: #d3d7db; --van: #ffc400; --paper: #fff;
+  --waits: #1446b8; --done: #c9efd2; --done-ink: #06401c; --bad: #b80f1e; --over: #0a6b35;
+  --gap: 12px; --edge: 2px solid var(--ink);
+  --t-name: 1.3125rem; --t-press: 1.0625rem;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: var(--road); overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+body { font: 500 1rem/1.25 Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", Roboto, sans-serif; color: var(--ink); word-break: keep-all; overflow-wrap: anywhere; }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 0; background: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--waits); outline-offset: 2px; }
+ol, ul { list-style: none; }
+
+/* ---- the screen: a line on top, the road between, the thumb below */
+main { height: 100dvh; max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+header { color: var(--paper); }
+h1 { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; padding: 6px 12px; font-size: 1.0625rem; font-weight: 700; }
+h1 b { flex: none; } h1 button { flex: none; min-height: 44px; padding: 0 12px; border: 2px solid; border-radius: 8px; }
+.sums, ol li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr) minmax(0, 1fr); column-gap: var(--gap); }
+.sums > div { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; justify-content: center; column-gap: 8px; padding: 2px; background: var(--slab); color: var(--ink); font-size: .9375rem; font-weight: 700; }
+.sums span { white-space: nowrap; } .sums b { font-size: 1.5rem; line-height: 1.2; font-weight: 800; } .sums .less b { font-size: 1.0625rem; } .sums .some b { color: var(--waits); }
+/* the front of the van carries the count of who sits in it */
+.sums .nose { position: relative; background: var(--van); border: 3px solid var(--ink); border-bottom: 0; border-radius: 26px 26px 0 0; padding: 7px 9px 5px; }
+.nose span { width: 100%; text-align: center; background: var(--ink); color: var(--paper); border-radius: 15px 15px 5px 5px; } .nose b { font-size: 1.75rem; }
+
+.road { --lane: clamp(50px, calc((100dvh - 236px) / var(--lanes)), 72px); flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+ol { --c1: calc((100% - 2 * var(--gap)) / 3.08); background:
+  linear-gradient(90deg, var(--slab) var(--c1), transparent 0 calc(100% - var(--c1)), var(--slab) 0); }
+li { min-height: var(--lane); }
+ol li > div { display: flex; align-items: stretch; padding: 3px 4px; min-width: 0; border-top: 1px solid var(--seam); }
+ol li > div:nth-child(2) { background: var(--van); border: 3px solid var(--ink); border-width: 0 3px; padding: 3px 5px; }
+/* the next step of a child is painted on the road: from where it stands to the place to press */
+ol li { position: relative; }
+.at-waiting::after, .at-in::after { content: ""; position: absolute; top: 50%; left: calc(var(--c1) + 2px); margin-top: -9px; border: 9px solid transparent; border-left-color: var(--paper); border-right: 0; } .at-in::after { left: calc(100% - var(--c1) - var(--gap) + 2px); }
+.child, .goes { flex: 1; min-width: 0; border-radius: 10px; }
+li > div:nth-child(2) > .child, li > div:nth-child(2) > .goes { border-radius: 7px 7px 18px 18px; }        /* in the van everything is a seat */
+.child { position: relative; z-index: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 1px 5px; color: var(--paper); font-size: var(--t-name); font-weight: 800; line-height: 1.15; }
+.child small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; font-weight: 600; } .long { font-size: 1.0625rem; }
+.waiting { background: var(--waits); } .in { background: var(--ink); } .out { background: var(--done); color: var(--done-ink); } .absent { background: none; color: var(--ink); outline: 2px dashed #5b6168; outline-offset: -2px; }
+.held { outline: 4px solid var(--ink); outline-offset: 1px; }
+.goes { background: var(--paper); border: var(--edge); font-size: var(--t-press); font-weight: 700; } .goes:active, .wide:active, footer button:active { background: #b9c6e6; }
+.seat { flex: 1; margin: 2px 14px; border: 2px solid #a87f00; border-top-width: 0; border-radius: 4px 4px 14px 14px; }
+.bench { flex: 1; display: grid; place-items: center; border: 2px solid #a87f00; border-radius: 8px; font-weight: 700; font-size: .9375rem; }
+.rear { height: 16px; width: calc((100% - 2 * var(--gap)) * 1.08 / 3.08); margin: 0 auto; background: linear-gradient(90deg, #d3121f 18%, var(--van) 0 82%, #d3121f 0); border: 3px solid var(--ink); border-radius: 0 0 14px 14px; }
+.tail { padding: 12px; color: var(--paper); display: grid; gap: 8px; } .tail p { display: grid; gap: 2px; } .check { background: var(--van); color: var(--ink); border-radius: 10px; padding: 10px 12px; } .check span { font-size: var(--t-name); font-weight: 800; }
+.wide { min-height: 56px; border-radius: 12px; background: var(--paper); color: var(--ink); font-size: var(--t-press); font-weight: 800; } .wide:disabled { background: none; color: #c3c8cf; border: 2px dashed #8a9099; }
+.over header, .over footer p { background: var(--over); }
+
+nav { display: flex; flex-wrap: wrap; align-content: center; gap: 4px; height: 68px; padding: 0 8px; overflow: hidden; background: var(--slab); border-top: 3px solid var(--ink); } nav[hidden] { display: none; }
+nav button { max-width: 6.2em; height: 28px; padding: 0 6px; border-radius: 7px; color: var(--paper); font-weight: 700; font-size: .875rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } nav .out { color: var(--done-ink); } nav .absent { color: var(--ink); }
+
+/* ---- the thumb */
+footer { background: var(--ink); color: var(--paper); padding: 6px 8px 8px; } footer p { min-height: 28px; display: flex; align-items: center; padding: 2px 8px; border-radius: 6px; font-weight: 600; }
+footer > div { display: flex; gap: 8px; margin-top: 4px; } footer button { min-height: 54px; min-width: 76px; padding: 0 10px; border-radius: 12px; background: var(--paper); color: var(--ink); font-weight: 700; } footer .main { flex: 1; } footer .leave { background: var(--van); font-size: 1.25rem; font-weight: 800; } footer button:disabled { background: none; color: #c3c8cf; border: 2px dashed #8a9099; }
+footer input { flex: 1.6; min-width: 0; border: 0; border-radius: 12px; padding: 0 12px; background: var(--paper); color: var(--ink); font-size: 1.125rem; } footer input ~ button { min-width: 64px; }
+footer .bad, .form .bad { background: var(--bad); color: var(--paper); font-weight: 800; } footer .warn { background: var(--van); color: var(--ink); font-weight: 700; }
+
+/* ---- before the run */
+.form { flex: 1; min-height: 0; overflow-y: auto; background: var(--slab); padding: 14px 12px; display: grid; gap: 14px; align-content: start; } .form .bad { padding: 10px 12px; border-radius: 10px; }
+label { display: grid; gap: 5px; } label b { font-size: 1.125rem; font-weight: 800; } label small { font-size: .9375rem; }
+.form input, .form textarea { width: 100%; padding: 11px 12px; border: var(--edge); border-radius: 10px; background: var(--paper); font-size: 1.125rem; resize: none; } #count { width: 7.5rem; font-size: 1.5rem; font-weight: 800; }
+::placeholder { color: #6d737b; opacity: 1; font-weight: 500; }
+#read { display: flex; flex-wrap: wrap; gap: 6px; } #read:empty { display: none; } #read li { min-height: 0; padding: 6px 10px; border-radius: 9px; background: var(--waits); color: var(--paper); font-weight: 800; } #read small { margin-left: 6px; font-weight: 600; } #read .wrong { flex: 1 0 100%; background: var(--bad); font-weight: 600; } #read .wrong b { font-weight: 800; margin-right: 4px; }
+
+dialog { margin: auto; width: min(92vw, 420px); border: 0; border-radius: 14px; padding: 16px; } dialog::backdrop { background: #000a; } dialog textarea { width: 100%; margin: 10px 0; padding: 10px; border: var(--edge); border-radius: 10px; font-size: 1rem; } dialog button { width: 100%; min-height: 54px; border-radius: 12px; border: var(--edge); font-weight: 700; }
