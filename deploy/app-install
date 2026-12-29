@@ -905,13 +905,15 @@ def _check_db_fresh_for_trial(container: str, db_user: str, db_name: str, db_soc
 
 def _mark_trial_db(container: str, db_user: str, db_name: str, db_socket: str) -> None:
     sql = (
-        "CREATE SCHEMA IF NOT EXISTS studio_meta;\n"
-        "REVOKE ALL ON SCHEMA studio_meta FROM PUBLIC;\n"
+        "CREATE SCHEMA IF NOT EXISTS studio_meta AUTHORIZATION studio_app_owner;\n"
+        "REVOKE ALL ON SCHEMA studio_meta FROM PUBLIC, studio_app, studio_app_host;\n"
+        "GRANT USAGE ON SCHEMA studio_meta TO studio_app_owner;\n"
         "CREATE TABLE IF NOT EXISTS studio_meta.trial_mark (\n"
         "  id boolean PRIMARY KEY CHECK (id),\n"
         "  marked_at timestamptz NOT NULL DEFAULT now()\n"
         ");\n"
-        "REVOKE ALL ON TABLE studio_meta.trial_mark FROM PUBLIC;\n"
+        "REVOKE ALL ON TABLE studio_meta.trial_mark FROM PUBLIC, studio_app, studio_app_host;\n"
+        "GRANT SELECT ON TABLE studio_meta.trial_mark TO studio_app_owner;\n"
         "INSERT INTO studio_meta.trial_mark(id) VALUES (true) ON CONFLICT (id) DO NOTHING;\n"
     )
     res = _psql_run(container, db_user, db_name, db_socket, sql, tuples_only=False, timeout=30)

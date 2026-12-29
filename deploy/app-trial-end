@@ -434,18 +434,10 @@ def main(argv: list[str] | None = None) -> int:
             if res_m.returncode != 0:
                 raise TrialEndError(f"migration failed ({mf.name}): {_one_line(res_m.stderr or res_m.stdout)}")
 
-        # 4. Remove the trial mark (and drop studio_meta if empty).
+        # 4. Remove the trial mark (keep studio_meta schema owned by studio_app_owner for first_load).
         res_rm = _psql_run(
             a.container, a.db_user, a.db_name, a.db_socket,
-            "DROP TABLE IF EXISTS studio_meta.trial_mark;\n"
-            "DO $$ BEGIN\n"
-            "  IF to_regnamespace('studio_meta') IS NOT NULL AND NOT EXISTS (\n"
-            "    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace\n"
-            "    WHERE n.nspname = 'studio_meta'\n"
-            "  ) THEN\n"
-            "    DROP SCHEMA studio_meta;\n"
-            "  END IF;\n"
-            "END $$;\n",
+            "DROP TABLE IF EXISTS studio_meta.trial_mark;\n",
             tuples_only=False,
             timeout=30,
         )
