@@ -807,14 +807,20 @@ class StoreH34Tests(unittest.TestCase):
             shutil.rmtree(sock_dir, ignore_errors=True)
 
     def test_07c_real_pg_hba_and_pg_ident(self) -> None:
+        import pwd
+
+        # Cluster() runs PG under `unshare --user` when os.getuid() == 0, where the host caller
+        # appears as unmapped uid 65534 ("nobody") across SO_PEERCRED.
+        peer_os_user = "nobody" if os.getuid() == 0 else pwd.getpwuid(os.geteuid()).pw_name
         c = Cluster()
         try:
             admin_dsn = c.start()
             with db.connect(admin_dsn) as conn:
                 conn.execute("CREATE ROLE studio LOGIN SUPERUSER")
                 conn.execute("CREATE DATABASE studio OWNER studio")
-                conn.execute("CREATE ROLE studio_app LOGIN PASSWORD 'test_pw_only_for_pg_hba' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS")
-            # Copy real deploy/pg files into the throwaway cluster.
+                conn.execute("CREATE ROLE studio_app_host LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS")
+                conn.execute("CREATE ROLE studio_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS")
+            # Copy real deploy/pg files (R2 peer + ident map rules) into the throwaway cluster.
             shutil.copy2(REPO_ROOT / "deploy" / "pg" / "pg_ident.conf", Path(c.dir) / "data" / "pg_ident.conf")
             shutil.copy2(REPO_ROOT / "deploy" / "pg" / "pg_hba.conf", Path(c.dir) / "data" / "pg_hba.conf")
             os.chmod(Path(c.dir) / "data" / "pg_ident.conf", 0o600)
@@ -822,21 +828,57 @@ class StoreH34Tests(unittest.TestCase):
             c._run("pg_ctl", "-D", f"{c.dir}/data", "reload")
             time.sleep(0.2)
 
-            # Without password, studio_app MUST be refused (SCRAM).
-            with self.assertRaises(db.PGError) as ctx:
-                with db.connect(f"postgres://studio_app@/studio?host={c.dir}/run") as conn:
-                    conn.one("SELECT 1")
-            self.assertEqual(ctx.exception.code, "28P01")
-
-            # With password, studio_app MUST succeed.
-            with db.connect(f"postgres://studio_app:test_pw_only_for_pg_hba@/studio?host={c.dir}/run") as conn:
-                self.assertEqual(conn.one("SELECT current_user")[0], "studio_app")
-
-            # postgres login MUST be refused (no pg_hba entry).
-            with self.assertRaises(db.PGError) as ctx2:
+            # postgres login on studio MUST always be refused (local studio all reject).
+            with self.assertRaises(db.PGError) as ctx_pg:
                 with db.connect(f"postgres://postgres@/studio?host={c.dir}/run") as conn:
                     conn.one("SELECT 1")
-            self.assertEqual(ctx2.exception.code, "28000")
+            self.assertEqual(ctx_pg.exception.code, "28000")
+
+            # studio (superuser) is only mapped for OS user postgres (studio_admin).
+            if peer_os_user == "postgres":
+                with db.connect(f"postgres://studio@/studio?host={c.dir}/run") as conn:
+                    self.assertEqual(conn.one("SELECT current_user")[0], "studio")
+            else:
+                with self.assertRaises(db.PGError) as ctx_st:
+                    with db.connect(f"postgres://studio@/studio?host={c.dir}/run") as conn:
+                        conn.one("SELECT 1")
+                self.assertEqual(ctx_st.exception.code, "28000")
+
+            # studio_app_host is only mapped for OS user root (studio_host).
+            if peer_os_user == "root":
+                with db.connect(f"postgres://studio_app_host@/studio?host={c.dir}/run") as conn:
+                    self.assertEqual(conn.one("SELECT current_user")[0], "studio_app_host")
+            else:
+                with self.assertRaises(db.PGError) as ctx_host:
+                    with db.connect(f"postgres://studio_app_host@/studio?host={c.dir}/run") as conn:
+                        conn.one("SELECT 1")
+                self.assertEqual(ctx_host.exception.code, "28000")
+
+            # studio_app is only mapped for OS users studio-app and root (studio_app).
+            if peer_os_user in ("root", "studio-app"):
+                with db.connect(f"postgres://studio_app@/studio?host={c.dir}/run") as conn:
+                    self.assertEqual(conn.one("SELECT current_user")[0], "studio_app")
+            else:
+                with self.assertRaises(db.PGError) as ctx_app:
+                    with db.connect(f"postgres://studio_app@/studio?host={c.dir}/run") as conn:
+                        conn.one("SELECT 1")
+                self.assertEqual(ctx_app.exception.code, "28000")
+
+                # Verify positive peer-map login on unmapped test users by mapping only studio_app.
+                ident_path = Path(c.dir) / "data" / "pg_ident.conf"
+                ident_path.write_text(
+                    ident_path.read_text(encoding="utf-8") + f"\nstudio_app {peer_os_user} studio_app\n",
+                    encoding="utf-8",
+                )
+                os.chmod(ident_path, 0o600)
+                c._run("pg_ctl", "-D", f"{c.dir}/data", "reload")
+                time.sleep(0.2)
+                with db.connect(f"postgres://studio_app@/studio?host={c.dir}/run") as conn:
+                    self.assertEqual(conn.one("SELECT current_user")[0], "studio_app")
+                with self.assertRaises(db.PGError) as ctx_host2:
+                    with db.connect(f"postgres://studio_app_host@/studio?host={c.dir}/run") as conn:
+                        conn.one("SELECT 1")
+                self.assertEqual(ctx_host2.exception.code, "28000")
         finally:
             c.stop()
 

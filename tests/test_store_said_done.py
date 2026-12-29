@@ -1813,7 +1813,8 @@ class StoreSaidDoneTests(unittest.TestCase):
             conn.execute("INSERT INTO app.role_grant(person_id, role) VALUES ('__pc_fixture__', 'head') ON CONFLICT DO NOTHING")
             conn.execute("INSERT INTO app.role_grant(person_id, role) VALUES ('__pc_fixture__', 'keeper') ON CONFLICT DO NOTHING")
             conn.execute("UPDATE app.device SET person_id = '__pc_fixture__' WHERE id IN ('pc', 'phone', 'phone2')")
-        self.cluster.set_actions_open(SHUT_ACTIONS, True)
+        self.cluster.set_actions_open(SHUT_ACTIONS - {"child_delete"}, True)
+        self.cluster.set_deletion_open(False)
         svc = StoreService(self.svc_dsn, must_not_undo_path=self.mnu, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         return svc, self.cluster.set_clock
 

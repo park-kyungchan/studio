@@ -394,6 +394,7 @@ class AppServer:
             must_not_undo_path=must_not_undo_path,
             long_poll_timeout=long_poll_timeout,
             practice=practice,
+            startup_sync=False,
         )
         try:
             self._service.verify_db_login()
