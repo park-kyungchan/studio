@@ -5,10 +5,13 @@ from pathlib import Path
 from studio.db import PGError, connect
 from studio.look import _STATE_KO, _load_rows_inner, find_orphans, find_text, finding_summary_ko, kind_ko, list_imports, load_look, render_look_html
 from studio.parse import IMAGE_EXTS, fit_seg, mkdir_private, read_file_isolated, release_reader_tmp, safe_mtime, safe_text, sha256_file, stream_store_file, walk_safe_folder, write_private_text
-MIGRATION, _LOCK, _SEP_WORDS = Path(__file__).resolve().parent.parent / "db" / "migrations" / "001_intake.sql", 8374619201, {"comma": ",", "semicolon": ";", "tab": "\t", "pipe": "|"}
+MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "db" / "migrations"
+MIGRATION, _LOCK, _SEP_WORDS = MIGRATIONS_DIR / "001_intake.sql", 8374619201, {"comma": ",", "semicolon": ";", "tab": "\t", "pipe": "|"}
 _RAW_TABLES = ("import", "not_kept", "file", "sheet", "sheet_col", "cell", "look_file", "look_table", "look_finding", "look_stat")
 _env = lambda k: os.environ.get(k, "").strip() or (_ for _ in ()).throw(SystemExit(f"{k} is required"))
-init_schema = lambda conn: conn.exec_script(MIGRATION.read_text(encoding="utf-8"))
+def init_schema(conn):
+    for mig in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        conn.exec_script(mig.read_text(encoding="utf-8"))
 _kind_g = lambda ext: "spreadsheet" if ext in (".xlsx", ".csv") else "text" if ext == ".txt" else "image" if ext in IMAGE_EXTS else "pdf" if ext == ".pdf" else "other"
 @contextmanager
 def _tx(role: str):

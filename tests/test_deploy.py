@@ -48,6 +48,7 @@ class DeployTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="studio_dep_"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        os.chmod(self.tmp, 0o755)
 
         self.root = self.tmp / "var_lib_studio"
         self.inbox = self.root / "inbox"
@@ -62,6 +63,10 @@ class DeployTests(unittest.TestCase):
 
         for d in (self.inbox, self.files, self.export, self.pg, self.run_dir, self.opt, self.stub_bin, self.log_dir):
             d.mkdir(parents=True, exist_ok=True)
+        for d in (self.root, self.opt, self.stub_bin):
+            os.chmod(d, 0o755)
+        os.chmod(self.log_dir, 0o777)
+        os.chmod(self.files, 0o777)
         self.bin_path.write_text("#!/usr/bin/env python3\n# placeholder\n", encoding="utf-8")
         os.chmod(self.bin_path, 0o755)
 
@@ -75,7 +80,7 @@ import json, os, signal, sys, time
 log_p = {str(self.prog_log)!r}
 if sys.argv[1:] == ["list", "--json"]:  # the question before the phone view; logged apart
     with open({str(self.list_log)!r}, "a", encoding="utf-8") as f:
-        f.write("list\\n")
+        f.write(json.dumps({{"argv": sys.argv[1:], "uid": os.getuid(), "gid": os.getgid(), "groups": os.getgroups()}}) + "\\n")
     if os.environ.get("STUB_LIST_RC"):
         sys.stderr.write("데이터베이스 연결이 끊겼습니다\\n")
         sys.exit(int(os.environ["STUB_LIST_RC"]))
@@ -84,6 +89,9 @@ if sys.argv[1:] == ["list", "--json"]:  # the question before the phone view; lo
 entry = {{
     "argv": sys.argv[1:],
     "pid": os.getpid(),
+    "uid": os.getuid(),
+    "gid": os.getgid(),
+    "groups": os.getgroups(),
     "DATABASE_URL": os.environ.get("DATABASE_URL"),
     "STUDIO_FILES": os.environ.get("STUDIO_FILES"),
 }}
@@ -142,7 +150,7 @@ state_p = {str(self.ts_state)!r}
 pid_p = {str(self.ts_pid_file)!r}
 args = sys.argv[1:]
 with open(log_p, "a", encoding="utf-8") as f:
-    f.write(json.dumps({{"argv": args, "pid": os.getpid()}}, ensure_ascii=False) + "\\n")
+    f.write(json.dumps({{"argv": args, "pid": os.getpid(), "uid": os.getuid(), "gid": os.getgid()}}, ensure_ascii=False) + "\\n")
 st = json.load(open(state_p, encoding="utf-8"))
 if args == ["serve", "status", "--json"]:
     served_before = os.path.exists(pid_p)
@@ -391,7 +399,9 @@ raise SystemExit(mod.main({argv!r}))
     def test_2c_phone_accepts_an_import_id_written_another_way(self):
         rc, out, _ = self._call(["phone", "{0B8F0C2E-1111-4222-8333-944445555666}"], env_extra={"STUB_SERVE_MODE": "die"})
         self.assertIn("8455", out)
-        self.assertEqual(self.list_log.read_text(encoding="utf-8"), "list\n")
+        list_entries = self._read_jsonl(self.list_log)
+        self.assertEqual(len(list_entries), 1)
+        self.assertEqual(list_entries[0]["argv"], ["list", "--json"])
 
     def test_2c_phone_child_dies_ends_both_and_checks_status(self):
         # Case 1: studio serve dies -> tailscale serve is stopped
@@ -850,12 +860,104 @@ raise SystemExit(mod.main({args!r}))
         self.assertEqual(out, "ok-out\n")
         logged = self._read_jsonl(self.prog_log)
         self.assertEqual(logged[0]["argv"], args)
-        self.assertEqual(logged[0]["DATABASE_URL"], f"postgres://studio@/studio?host={self.run_dir}")
+        self.assertEqual(logged[0]["DATABASE_URL"], f"postgres://studio_app@/studio?host={self.run_dir}")
         self.assertEqual(logged[0]["STUDIO_FILES"], str(self.files))
         self.assertEqual(self._read_jsonl(self.sr_log), [])
         nice_calls = self._read_jsonl(self.nice_log)
         self.assertEqual(len(nice_calls), 1)
         self.assertEqual(nice_calls[0][:2], ["-n", "10"])
+
+    def test_deploy_studio_uses_studio_app_and_drops_phone_serve_proc(self):
+        # R5: deploy/studio builds DATABASE_URL with studio_app (never studio),
+        # drops _serve_phone serve_proc and read/serve commands to uid:975/gid:975,
+        # keeps ts_proc and intake/export at root (connecting as studio_app).
+        self.assertEqual(self.mod._db_url(), f"postgres://studio_app@/studio?host={self.run_dir}")
+        self.assertNotIn("postgres://studio@", _DEPLOY_STUDIO.read_text(encoding="utf-8"))
+        self.assertEqual(self.mod.APP_UID, 975)
+        self.assertEqual(self.mod.APP_GID, 975)
+        self.assertTrue({"serve", "list", "look", "find", "rows", "orphans"} <= set(self.mod.DROP_TO_APP_CMDS))
+        self.assertFalse({"intake", "export", "remove-all"} & set(self.mod.DROP_TO_APP_CMDS))
+
+        # Verify kwargs passed to subprocess when running as root (works on non-root CI too).
+        seen_run = []
+        def _fake_run(cmd, **kw):
+            seen_run.append((cmd, kw))
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+        with mock.patch("os.geteuid", return_value=0), \
+             mock.patch.object(self.mod.pwd, "getpwnam", side_effect=KeyError("studio-app")), \
+             mock.patch.object(self.mod.subprocess, "run", side_effect=_fake_run):
+            for cmd in ("serve", "list", "look", "find", "rows", "orphans"):
+                seen_run.clear()
+                rc, _, err = self._call([cmd, "arg1"])
+                self.assertEqual(rc, 0, (cmd, err))
+                self.assertEqual(seen_run[0][1].get("user"), 975, cmd)
+                self.assertEqual(seen_run[0][1].get("group"), 975, cmd)
+                self.assertEqual(seen_run[0][1].get("extra_groups"), [], cmd)
+                self.assertEqual(seen_run[0][1]["env"]["DATABASE_URL"], f"postgres://studio_app@/studio?host={self.run_dir}")
+
+            for cmd in ("intake", "export"):
+                seen_run.clear()
+                rc, _, err = self._call([cmd, "arg1"])
+                self.assertEqual(rc, 0, (cmd, err))
+                self.assertNotIn("user", seen_run[0][1], cmd)
+                self.assertNotIn("group", seen_run[0][1], cmd)
+                self.assertEqual(seen_run[0][1]["env"]["DATABASE_URL"], f"postgres://studio_app@/studio?host={self.run_dir}")
+
+        # Verify _serve_phone passes drop_to_app=True for serve_proc and False for ts_proc.
+        popen_calls = []
+        class _DummyProc:
+            def __init__(self, rc): self._rc = rc
+            def poll(self): return self._rc
+            def terminate(self): pass
+            def wait(self, timeout=None): return self._rc
+            def kill(self): pass
+        def _fake_popen(cmd, **kw):
+            popen_calls.append((cmd, kw))
+            return _DummyProc(0 if len(popen_calls) == 1 else None)
+        with mock.patch("os.geteuid", return_value=0), \
+             mock.patch.object(self.mod.pwd, "getpwnam", side_effect=KeyError("studio-app")), \
+             mock.patch.object(self.mod, "_read_tailscale_serve_status", return_value={"TCP": {}}), \
+             mock.patch.object(self.mod, "_tailnet_host", return_value="demo.tail.ts.net"), \
+             mock.patch.object(self.mod, "_import_refusal", return_value=None), \
+             mock.patch.object(self.mod.subprocess, "Popen", side_effect=_fake_popen):
+            rc, _, _ = self._call(["phone", "imp-1"])
+        self.assertEqual(len(popen_calls), 2)
+        serve_cmd, serve_kw = popen_calls[0]
+        ts_cmd, ts_kw = popen_calls[1]
+        self.assertIn("serve", serve_cmd)
+        self.assertEqual((serve_kw.get("user"), serve_kw.get("group"), serve_kw.get("extra_groups")), (975, 975, []))
+        self.assertEqual(serve_kw["env"]["DATABASE_URL"], f"postgres://studio_app@/studio?host={self.run_dir}")
+        self.assertIn("tailscale", ts_cmd[0])
+        self.assertNotIn("user", ts_kw)
+        self.assertNotIn("group", ts_kw)
+
+        # When executed as real root, verify kernel UID/GID drop end-to-end.
+        if os.geteuid() == 0:
+            self.prog_log.unlink(missing_ok=True)
+            self.ts_log.unlink(missing_ok=True)
+            self.list_log.unlink(missing_ok=True)
+            rc, _, _ = self._call(["phone", "imp-1"], env_extra={"STUB_SERVE_MODE": "die"})
+            self.assertNotEqual(rc, 0)
+            p_entries = self._read_jsonl(self.prog_log)
+            self.assertEqual((p_entries[0]["uid"], p_entries[0]["gid"], p_entries[0]["groups"]), (975, 975, []))
+            self.assertEqual(p_entries[0]["DATABASE_URL"], f"postgres://studio_app@/studio?host={self.run_dir}")
+            l_entries = self._read_jsonl(self.list_log)
+            self.assertEqual((l_entries[0]["uid"], l_entries[0]["gid"], l_entries[0]["groups"]), (975, 975, []))
+            ts_entries = self._read_jsonl(self.ts_log)
+            self.assertTrue(all(e["uid"] == 0 for e in ts_entries), ts_entries)
+
+            # Root-only 0700 directory for intake stays readable by intake (no uid drop), while DB URL is studio_app.
+            priv_in = self.tmp / "root_only_in"
+            priv_in.mkdir(mode=0o700)
+            os.chmod(priv_in, 0o700)
+            (priv_in / "a.csv").write_text("k,v\n1,2\n", encoding="utf-8")
+            self.prog_log.unlink(missing_ok=True)
+            with mock.patch.object(self.mod.shutil, "disk_usage", return_value=_Usage(100 * 1024**3, 0, 30 * 1024**3)):
+                rc_in, _, err_in = self._call(["intake", str(priv_in)])
+            self.assertEqual(rc_in, 0, err_in)
+            in_entry = self._read_jsonl(self.prog_log)[0]
+            self.assertEqual(in_entry["uid"], 0)
+            self.assertEqual(in_entry["DATABASE_URL"], f"postgres://studio_app@/studio?host={self.run_dir}")
 
     # --- item 1 static checks on deploy/install ---
     def test_install_script_constants_and_non_root_refusal(self):
@@ -1035,11 +1137,16 @@ raise SystemExit(mod.main({args!r}))
 
 
 _GOOD_HBA_RULES = [
-    {"type": "local", "database": ["all"], "user_name": ["studio"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_root"], "error": None},
-    {"type": "local", "database": ["studio"], "user_name": ["studio_app"], "address": None, "netmask": None, "auth_method": "scram-sha-256", "options": None, "error": None},
+    {"type": "local", "database": ["all"], "user_name": ["studio"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_admin"], "error": None},
+    {"type": "local", "database": ["studio"], "user_name": ["studio_app_host"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_host"], "error": None},
+    {"type": "local", "database": ["studio"], "user_name": ["studio_app"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_app"], "error": None},
+    {"type": "local", "database": ["studio"], "user_name": ["all"], "address": None, "netmask": None, "auth_method": "reject", "options": None, "error": None},
 ]
 _GOOD_IDENT_MAPPINGS = [
-    {"map_name": "studio_root", "sys_name": "root", "pg_username": "studio", "error": None},
+    {"map_name": "studio_admin", "sys_name": "postgres", "pg_username": "studio", "error": None},
+    {"map_name": "studio_host", "sys_name": "root", "pg_username": "studio_app_host", "error": None},
+    {"map_name": "studio_app", "sys_name": "studio-app", "pg_username": "studio_app", "error": None},
+    {"map_name": "studio_app", "sys_name": "root", "pg_username": "studio_app", "error": None},
 ]
 
 
@@ -1119,7 +1226,7 @@ def _parse_pg_ident(text: str):
     return maps, has_err
 
 
-def _eval_local_auth(hba_text: str, ident_text: str, user: str, db: str, is_root: bool):
+def _eval_local_auth(hba_text: str, ident_text: str, user: str, db: str, sys_user: str):
     rules, _ = _parse_pg_hba(hba_text)
     maps, _ = _parse_pg_ident(ident_text)
     for r in rules:
@@ -1148,11 +1255,10 @@ def _eval_local_auth(hba_text: str, ident_text: str, user: str, db: str, is_root
                 for m in maps:
                     if m.get("error") is not None:
                         continue
-                    if m["map_name"] == map_name and m["pg_username"] == user:
-                        if m["sys_name"] == "root" and is_root:
-                            return "peer_ok", ""
+                    if m["map_name"] == map_name and m["pg_username"] == user and m["sys_name"] == sys_user:
+                        return "peer_ok", ""
                 return "peer_fail", f'Peer authentication failed for user "{user}"'
-            if is_root and user == "studio":
+            if sys_user == user:
                 return "peer_ok", ""
             return "peer_fail", f'Peer authentication failed for user "{user}"'
     return "no_entry", f'no pg_hba.conf entry for host "[local]", user "{user}"'
@@ -1246,16 +1352,18 @@ class _FakePGServer:
             creds = conn.getsockopt(self._socket.SOL_SOCKET, self._socket.SO_PEERCRED, struct.calcsize("3i"))
             _pid, uid, _gid = struct.unpack("3i", creds)
             is_root = uid == self._root_uid
+            sys_user = "root" if is_root else ("studio-app" if uid == 975 else "nobody")
             loaded_hba, loaded_ident = self._loaded_texts(st)
-            outcome, detail = _eval_local_auth(loaded_hba, loaded_ident, user, db, is_root)
+            outcome, detail = _eval_local_auth(loaded_hba, loaded_ident, user, db, sys_user)
 
+            fail_allowed = set(st.get("fail_allowed_roles") or [])
             if user in open_roles or (user == "studio" and not is_root and "nobody" in open_roles):
                 conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
                 if user in missing_roles:
                     self._send_err(conn, "28000", f'role "{user}" does not exist')
                     return
-            elif user == "studio" and is_root and st.get("root_studio_fail"):
-                self._send_err(conn, "28000", 'Peer authentication failed for user "studio"')
+            elif user in fail_allowed and is_root:
+                self._send_err(conn, "28000", f'Peer authentication failed for user "{user}"')
                 return
             elif outcome in ("trust", "peer_ok"):
                 conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
@@ -1322,6 +1430,7 @@ class InstallScriptTests(unittest.TestCase):
         self.opt = self.tmp / "opt_studio"
         self.bin_path = self.tmp / "studio_bin"
         self.lock_file = self.tmp / "studio-install.lock"
+        self.systemd_dir = self.tmp / "systemd"
         self.stub_bin = self.tmp / "stub_bin"
         self.log_dir = self.tmp / "logs"
         for d in (self.stub_bin, self.log_dir):
@@ -1332,17 +1441,22 @@ class InstallScriptTests(unittest.TestCase):
         self.pid_counter = self.log_dir / "pid_idx.txt"
         self.pip_log = self.log_dir / "pip.jsonl"
         self.nice_log = self.log_dir / "nice.jsonl"
+        self.chown_log = self.log_dir / "chown.jsonl"
+        self.systemctl_log = self.log_dir / "systemctl.jsonl"
+        self.user_log = self.log_dir / "user.jsonl"
 
         self.real_git = shutil.which("git")
         self.real_python = sys.executable
+        self.real_getent = shutil.which("getent")
 
-        # Rewrite only ROOT, OPT, BIN, LOCK_FILE in a test copy of deploy/install.
+        # Rewrite only ROOT, OPT, BIN, LOCK_FILE, SYSTEMD_DIR in a test copy of deploy/install.
         src = _DEPLOY_INSTALL.read_text(encoding="utf-8")
         for old, new in (
             ('ROOT="/var/lib/studio"', f'ROOT="{self.root}"'),
             ('OPT="/opt/studio"', f'OPT="{self.opt}"'),
             ('BIN="/usr/local/bin/studio"', f'BIN="{self.bin_path}"'),
             ('LOCK_FILE="/run/studio-install.lock"', f'LOCK_FILE="{self.lock_file}"'),
+            ('SYSTEMD_DIR="/etc/systemd/system"', f'SYSTEMD_DIR="{self.systemd_dir}"'),
         ):
             self.assertEqual(src.count(old), 1, f"expected single occurrence of {old}")
             src = src.replace(old, new, 1)
@@ -1351,6 +1465,50 @@ class InstallScriptTests(unittest.TestCase):
 
         # Stub: id
         _write_exec(self.stub_bin / "id", "#!/usr/bin/env bash\necho 0\n")
+
+        # Stub: getent, groupadd, useradd, chown, systemctl (never mutate host /etc or fail on non-root CI)
+        _write_exec(
+            self.stub_bin / "getent",
+            f"""#!{self.real_python}
+import os, sys
+args = sys.argv[1:]
+if args in (["group", "975"], ["group", "studio-app"]):
+    print("studio-app:x:975:")
+    sys.exit(0)
+if args in (["passwd", "975"], ["passwd", "studio-app"]):
+    print("studio-app:x:975:975:studio-app service:/nonexistent:/usr/sbin/nologin")
+    sys.exit(0)
+os.execv({self.real_getent!r}, [{self.real_getent!r}, *args])
+""",
+        )
+        for tool in ("groupadd", "useradd"):
+            _write_exec(
+                self.stub_bin / tool,
+                f"""#!{self.real_python}
+import json, sys
+with open({str(self.user_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps([{tool!r}, *sys.argv[1:]]) + "\\n")
+sys.exit(0)
+""",
+            )
+        _write_exec(
+            self.stub_bin / "chown",
+            f"""#!{self.real_python}
+import json, sys
+with open({str(self.chown_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(0)
+""",
+        )
+        _write_exec(
+            self.stub_bin / "systemctl",
+            f"""#!{self.real_python}
+import json, sys
+with open({str(self.systemctl_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(0)
+""",
+        )
 
         # Stub: pip
         _write_exec(
@@ -1456,11 +1614,16 @@ if args[:1] == ["start"]:
     sys.exit(0)
 if args[:1] == ["run"]:
     sys.exit(0)
+if args[:1] == ["update"]:
+    sys.exit(0)
 if args[:1] == ["exec"]:
     i = 1
     user = None
     exec_env = {{}}
-    while i < len(args) and args[i] in ("-u", "--user", "-e", "--env"):
+    while i < len(args) and args[i] in ("-i", "--interactive", "-u", "--user", "-e", "--env"):
+        if args[i] in ("-i", "--interactive"):
+            i += 1
+            continue
         if args[i] in ("-u", "--user"):
             user = args[i + 1]
         else:
@@ -1468,6 +1631,8 @@ if args[:1] == ["exec"]:
             exec_env[k] = v
         i += 2
     cmd = args[i + 1:]
+    if cmd and cmd[0] == "sh":
+        sys.exit(1 if st.get("container_user_fail") else 0)
     if cmd and cmd[0] == "pg_isready":
         sys.exit(0 if st.get("pg_ready", True) else 1)
     if any("postmaster.pid" in a for a in cmd):
@@ -1519,9 +1684,12 @@ if args[:1] == ["exec"]:
                 if msg:
                     sys.stderr.write(msg)
                 sys.exit(int(st.get("nobody_psql_rc", 2)))
+            pg_role = "studio"
+            if "-U" in cmd:
+                pg_role = cmd[cmd.index("-U") + 1]
             loaded_hba = st.get("loaded_hba_text", "local all all trust\\n")
             loaded_ident = st.get("loaded_ident_text", "")
-            outcome, detail = _eval_local_auth(loaded_hba, loaded_ident, "studio", "studio", False)
+            outcome, detail = _eval_local_auth(loaded_hba, loaded_ident, pg_role, "studio", "nobody")
             if outcome == "trust":
                 sys.exit(0)
             if exec_env.get("LC_ALL") != "C":
@@ -1691,12 +1859,112 @@ sys.exit(0)
         hba_txt = (_REPO / "deploy" / "pg" / "pg_hba.conf").read_text(encoding="utf-8")
         ident_txt = (_REPO / "deploy" / "pg" / "pg_ident.conf").read_text(encoding="utf-8")
         self.assertEqual(hba_txt.splitlines(), [
-            "local all studio peer map=studio_root",
-            "local studio studio_app scram-sha-256",
+            "local all studio peer map=studio_admin",
+            "local studio studio_app_host peer map=studio_host",
+            "local studio studio_app peer map=studio_app",
+            "local studio all reject",
         ])
-        self.assertEqual(ident_txt.splitlines(), ["studio_root root studio"])
-        for word in ("trust", "host", "replication"):
-            self.assertNotIn(word, hba_txt)
+        self.assertEqual(ident_txt.splitlines(), [
+            "studio_admin postgres studio",
+            "studio_host root studio_app_host",
+            "studio_app studio-app studio_app",
+            "studio_app root studio_app",
+        ])
+        for pat in (r"\btrust\b", r"(?m)^\s*host\w*\b", r"\breplication\b", r"\bscram-sha-256\b", r"\bstudio_root\b"):
+            self.assertNotRegex(hba_txt, pat)
+        self.assertNotIn("studio_root", ident_txt)
+
+    def test_studio_pg_hba_ident_blocks_host_root_superuser_and_allows_studio_app_and_host(self):
+        # R2 + R2-01: verify check_rules.py and auth evaluation enforce exact peer maps.
+        hba_txt = (_REPO / "deploy" / "pg" / "pg_hba.conf").read_text(encoding="utf-8")
+        ident_txt = (_REPO / "deploy" / "pg" / "pg_ident.conf").read_text(encoding="utf-8")
+
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio", "studio", "root")[0], "peer_fail")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio", "studio", "studio-app")[0], "peer_fail")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio", "studio", "nobody")[0], "peer_fail")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio", "studio", "postgres")[0], "peer_ok")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio_app_host", "studio", "root")[0], "peer_ok")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio_app_host", "studio", "studio-app")[0], "peer_fail")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio_app", "studio", "studio-app")[0], "peer_ok")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio_app", "studio", "root")[0], "peer_ok")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio_app", "studio", "nobody")[0], "peer_fail")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "postgres", "studio", "root")[0], "reject")
+        self.assertEqual(_eval_local_auth(hba_txt, ident_txt, "studio_app_owner", "studio", "root")[0], "reject")
+
+        check_py = _REPO / "deploy" / "pg" / "check_rules.py"
+        ok_res = subprocess.run(
+            [sys.executable, str(check_py), json.dumps(_GOOD_HBA_RULES), json.dumps(_GOOD_IDENT_MAPPINGS), str(_REPO / "deploy" / "pg")],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+
+        bad_ident = [{"map_name": "studio_root", "sys_name": "root", "pg_username": "studio", "error": None}]
+        bad_res = subprocess.run(
+            [sys.executable, str(check_py), json.dumps(_GOOD_HBA_RULES), json.dumps(bad_ident)],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertNotEqual(bad_res.returncode, 0)
+
+    def test_studio_pg_service_unit_hardening_and_shared_install_rules(self):
+        # R1 + A-03 + M-04: studio-pg.service hardening, flags, and single shared reconcile helper.
+        unit_p = _REPO / "deploy" / "studio-pg.service"
+        unit_txt = unit_p.read_text(encoding="utf-8")
+        for req in (
+            "--network none",
+            "--cpus 1",
+            "--memory 512m",
+            "--memory-swap 512m",
+            "--shm-size 128m",
+            "-c listen_addresses=",
+            "NoNewPrivileges=yes",
+            "ProtectSystem=full",
+            "RestrictSUIDSGID=yes",
+            "ExecStartPost=/opt/studio/deploy/pg/reconcile.sh --post-start",
+            self.IMAGE,
+        ):
+            self.assertIn(req, unit_txt, req)
+        self.assertNotIn("unless-stopped", unit_txt)
+
+        inst_txt = _DEPLOY_INSTALL.read_text(encoding="utf-8")
+        self.assertIn('source "$RECONCILE_SH"', inst_txt)
+        self.assertNotIn('chmod 0700 "$ROOT"', inst_txt)
+        docker_run_branch = inst_txt.split("# 2.", 1)[1].split("\nelse\n", 1)[1].split("\nfi\n", 1)[0]
+        self.assertNotIn("unless-stopped", docker_run_branch)
+        self.assertIn("--restart no", docker_run_branch)
+
+        self._seed_old_pg_files()
+        self._set_docker_state(inspect=self._inspect_payload(running=True))
+        res = self._run_install()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(os.stat(self.root).st_mode & 0o777, 0o750)
+        for sub in ("inbox", "files", "export"):
+            self.assertEqual(os.stat(self.root / sub).st_mode & 0o777, 0o770, sub)
+        chown_calls = self._read_jsonl(self.chown_log)
+        self.assertIn(["0:975", str(self.root)], chown_calls)
+        for sub in ("inbox", "files", "export"):
+            self.assertIn(["0:975", str(self.root / sub)], chown_calls)
+        installed_unit = self.systemd_dir / "studio-pg.service"
+        self.assertTrue(installed_unit.is_file())
+        self.assertEqual(installed_unit.read_bytes(), unit_p.read_bytes())
+        self.assertEqual(os.stat(installed_unit).st_mode & 0o777, 0o644)
+
+        # Direct ExecStartPost invocation of shared reconcile.sh --post-start succeeds and preserves 0750/0770.
+        env = {
+            **os.environ,
+            "PATH": f"{self.stub_bin}:{os.environ.get('PATH', '')}",
+            "CONTAINER": "studio-pg",
+            "ROOT": str(self.root),
+            "PG_SRC": str(_REPO / "deploy" / "pg"),
+            "CHECK_RULES_PY": str(_REPO / "deploy" / "pg" / "check_rules.py"),
+        }
+        post_res = subprocess.run(
+            ["bash", str(_REPO / "deploy" / "pg" / "reconcile.sh"), "--post-start"],
+            cwd=str(_REPO), env=env, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(post_res.returncode, 0, post_res.stderr)
+        self.assertEqual(os.stat(self.root).st_mode & 0o777, 0o750)
+        for sub in ("inbox", "files", "export"):
+            self.assertEqual(os.stat(self.root / sub).st_mode & 0o777, 0o770, sub)
 
     def test_new_container_never_uses_trust_or_listen_addresses(self):
         self._set_docker_state(inspect=self._inspect_payload(running=True), exists=False)
@@ -1706,6 +1974,7 @@ sys.exit(0)
         run_call = next(c for c in calls if c[:1] == ["run"])
         joined = " ".join(run_call)
         self.assertNotIn("trust", joined)
+        self.assertNotIn("unless-stopped", joined)
         self.assertIn("POSTGRES_HOST_AUTH_METHOD=reject", run_call)
         self.assertIn("POSTGRES_INITDB_ARGS=--auth-host=reject", run_call)
         self.assertIn("POSTGRES_PASSWORD", run_call)
@@ -1713,6 +1982,8 @@ sys.exit(0)
         self.assertEqual(run_call[-3:], ["postgres", "-c", "listen_addresses="])
         self.assertIn("--network", run_call)
         self.assertIn("none", run_call)
+        self.assertIn("--memory", run_call)
+        self.assertIn("--memory-swap", run_call)
         self.assertIn("512m", run_call)
         self.assertEqual(res.stdout, "")
 
@@ -1731,7 +2002,7 @@ sys.exit(0)
         reloads = [c for c in calls if c[:1] == ["exec"] and "pg_ctl" in c and "reload" in c]
         self.assertEqual(len(reloads), 1, calls)
         nobody_calls = [c for c in calls if c[:1] == ["exec"] and "nobody" in c and "psql" in c]
-        self.assertEqual(len(nobody_calls), 1, calls)
+        self.assertEqual(len(nobody_calls), 2, calls)
 
     def test_second_run_changes_nothing(self):
         hba_p, ident_p = self._seed_old_pg_files()
@@ -1749,6 +2020,9 @@ sys.exit(0)
         ident_st2 = os.stat(ident_p)
         self.assertEqual((hba_st2.st_ino, hba_st2.st_uid, hba_st2.st_gid, hba_st2.st_mode & 0o777, hba_st2.st_mtime_ns), hba_stat1)
         self.assertEqual((ident_st2.st_ino, ident_st2.st_uid, ident_st2.st_gid, ident_st2.st_mode & 0o777, ident_st2.st_mtime_ns), ident_stat1)
+        self.assertEqual(os.stat(self.root).st_mode & 0o777, 0o750)
+        for sub in ("inbox", "files", "export"):
+            self.assertEqual(os.stat(self.root / sub).st_mode & 0o777, 0o770, sub)
         calls2 = self._read_jsonl(self.docker_log)
         self.assertFalse(any(c[:1] in (["run"], ["rm"], ["start"]) for c in calls2), calls2)
         reloads2 = [c for c in calls2 if c[:1] == ["exec"] and "pg_ctl" in c and "reload" in c]
@@ -1757,7 +2031,7 @@ sys.exit(0)
         self.assertGreaterEqual(len(load_queries), 2, calls2)
         self.assertTrue(any(c[:1] == ["exec"] and any("pg_hba_file_rules" in a for a in c) for c in calls2), calls2)
         nobody_calls = [c for c in calls2 if c[:1] == ["exec"] and "nobody" in c and "psql" in c]
-        self.assertEqual(len(nobody_calls), 1, calls2)
+        self.assertEqual(len(nobody_calls), 2, calls2)
         self.assertIn("LC_ALL=C", nobody_calls[0], nobody_calls[0])
 
     def test_stopped_after_swap_then_run_again(self):
@@ -1782,7 +2056,7 @@ sys.exit(0)
         self.assertEqual(after.get("loaded_ident_text"), good_ident)
         calls = self._read_jsonl(self.docker_log)
         nobody_calls = [c for c in calls if c[:1] == ["exec"] and "nobody" in c and "psql" in c]
-        self.assertEqual(len(nobody_calls), 1, calls)
+        self.assertEqual(len(nobody_calls), 2, calls)
         self.assertIn("LC_ALL=C", nobody_calls[0], nobody_calls[0])
 
     def test_signals_int_term_hup_roll_back_after_swap(self):
@@ -1908,7 +2182,7 @@ sys.exit(0)
         self.assertEqual(res2.returncode, 0, res2.stderr)
 
     def test_bash_syntax_check_on_install_and_live_script(self):
-        for rel in ("deploy/install", "tests/live_db_login.sh"):
+        for rel in ("deploy/install", "deploy/pg/reconcile.sh", "tests/live_db_login.sh"):
             with self.subTest(script=rel):
                 res = subprocess.run(["bash", "-n", str(_REPO / rel)], capture_output=True, text=True, timeout=10)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -1950,8 +2224,8 @@ sys.exit(0)
 
     def test_refuses_when_disallowed_login_is_open(self):
         cases = [
+            ("studio_superuser", {"open_roles": ["studio"]}),
             ("postgres", {"open_roles": ["postgres"]}),
-            ("studio_app", {"open_roles": ["studio_app"]}),
             ("nobody_container", {"nobody_psql_rc": 0}),
         ]
         for label, extra in cases:
@@ -1986,15 +2260,14 @@ sys.exit(0)
         self.assertIn(self.MSG_OPEN, res.stderr)
         self.assertIn(self.MSG_REVERTED, res.stderr)
 
-    def test_refuses_when_studio_app_role_missing_under_trust(self):
+    def test_refuses_when_root_studio_superuser_login_is_open(self):
         self._seed_old_pg_files()
         st = {
             "exists": True,
             "inspect": self._inspect_payload(running=True),
             "pg_ready": True,
             "pid_sequence": ["1"],
-            "open_roles": ["studio_app"],
-            "missing_roles": ["studio_app"],
+            "open_roles": ["studio"],
         }
         self.docker_state.write_text(json.dumps(st), encoding="utf-8")
         res = self._run_install()
@@ -2002,40 +2275,45 @@ sys.exit(0)
         self.assertIn(self.MSG_OPEN, res.stderr)
         self.assertIn(self.MSG_REVERTED, res.stderr)
 
-    def test_fails_when_root_studio_login_fails(self):
+    def test_fails_when_allowed_host_login_fails(self):
         orig_hba = "local all all trust\nhost all all all trust\n"
         orig_ident = "# old ident\n"
-        hba_p, ident_p = self._seed_old_pg_files(orig_hba, orig_ident, mode=0o640)
-        st = {
-            "exists": True,
-            "inspect": self._inspect_payload(running=True),
-            "pg_ready": True,
-            "pid_sequence": ["1"],
-            "loaded_hba_text": orig_hba,
-            "loaded_ident_text": orig_ident,
-            "root_studio_fail": True,
-        }
-        self.docker_state.write_text(json.dumps(st), encoding="utf-8")
-        res = self._run_install()
-        self.assertNotEqual(res.returncode, 0)
-        self.assertEqual(res.stdout, "")
-        self.assertIn(self.MSG_ROOT_LOGIN_FAILED, res.stderr)
-        self.assertIn(self.MSG_REVERTED, res.stderr)
-        self.assertEqual(hba_p.read_text(encoding="utf-8"), orig_hba)
-        self.assertEqual(ident_p.read_text(encoding="utf-8"), orig_ident)
-        self.assertEqual(os.stat(hba_p).st_mode & 0o777, 0o640)
-        self.assertEqual(os.stat(ident_p).st_mode & 0o777, 0o640)
-        after = json.loads(self.docker_state.read_text(encoding="utf-8"))
-        self.assertEqual(after.get("loaded_hba_text"), orig_hba)
-        self.assertEqual(after.get("loaded_ident_text"), orig_ident)
-        leftovers = [p.name for p in (self.root / "pg").iterdir() if p.name.startswith((".pg_hba.conf.", ".pg_ident.conf."))]
-        self.assertEqual(leftovers, [])
-        calls = self._read_jsonl(self.docker_log)
-        reloads = [c for c in calls if c[:1] == ["exec"] and "pg_ctl" in c and "reload" in c]
-        self.assertEqual(len(reloads), 2, calls)
+        for role in ("studio_app", "studio_app_host"):
+            with self.subTest(role=role):
+                self.docker_log.unlink(missing_ok=True)
+                hba_p, ident_p = self._seed_old_pg_files(orig_hba, orig_ident, mode=0o640)
+                st = {
+                    "exists": True,
+                    "inspect": self._inspect_payload(running=True),
+                    "pg_ready": True,
+                    "pid_sequence": ["1"],
+                    "loaded_hba_text": orig_hba,
+                    "loaded_ident_text": orig_ident,
+                    "fail_allowed_roles": [role],
+                }
+                self.docker_state.write_text(json.dumps(st), encoding="utf-8")
+                res = self._run_install()
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(res.stdout, "")
+                self.assertIn(self.MSG_ROOT_LOGIN_FAILED, res.stderr)
+                self.assertIn(self.MSG_REVERTED, res.stderr)
+                self.assertEqual(hba_p.read_text(encoding="utf-8"), orig_hba)
+                self.assertEqual(ident_p.read_text(encoding="utf-8"), orig_ident)
+                self.assertEqual(os.stat(hba_p).st_mode & 0o777, 0o640)
+                self.assertEqual(os.stat(ident_p).st_mode & 0o777, 0o640)
+                after = json.loads(self.docker_state.read_text(encoding="utf-8"))
+                self.assertEqual(after.get("loaded_hba_text"), orig_hba)
+                self.assertEqual(after.get("loaded_ident_text"), orig_ident)
+                leftovers = [p.name for p in (self.root / "pg").iterdir() if p.name.startswith((".pg_hba.conf.", ".pg_ident.conf."))]
+                self.assertEqual(leftovers, [])
+                calls = self._read_jsonl(self.docker_log)
+                reloads = [c for c in calls if c[:1] == ["exec"] and "pg_ctl" in c and "reload" in c]
+                self.assertEqual(len(reloads), 2, calls)
 
     def test_install_only_uses_the_defined_korean_messages_and_no_password_text(self):
         txt = _DEPLOY_INSTALL.read_text(encoding="utf-8")
+        rec_txt = (_REPO / "deploy" / "pg" / "reconcile.sh").read_text(encoding="utf-8")
+        combined = txt + "\n" + rec_txt
         for msg in (
             self.MSG_REVERTED,
             self.MSG_REVERT_FAILED,
@@ -2045,7 +2323,7 @@ sys.exit(0)
             self.MSG_NOBODY_UNPROVEN,
             self.MSG_ROOT_LOGIN_FAILED,
         ):
-            self.assertIn(msg, txt)
+            self.assertIn(msg, combined)
         step3b = txt.split("# 3b.", 1)[1].split("# 4.", 1)[0]
         self.assertNotIn("PASSWORD", step3b)
 

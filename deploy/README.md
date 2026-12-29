@@ -7,8 +7,9 @@ root 권한 SSH 창에서 실행한다.
 ```bash
 sudo deploy/install
 ```
-`/var/lib/studio/{inbox,files,export,pg,run}`(0700), 컨테이너 `studio-pg`(네트워크 없음,
-소켓 `/var/lib/studio/run`), `/opt/studio`(해시 검증 venv), `/usr/local/bin/studio`를 만든다.
+`/var/lib/studio`(0750 `root:studio-app`), `/var/lib/studio/{inbox,files,export}`(0770 `root:studio-app`),
+`/var/lib/studio/{pg,run}`, systemd 유닛 `studio-pg.service`(네트워크 없음, 소켓 `/var/lib/studio/run`),
+`/opt/studio`(해시 검증 venv), `/usr/local/bin/studio`(비슈퍼유저 `studio_app` 접속)를 만든다.
 이미 있는 `studio-pg`의 이미지·마운트가 다르거나 네트워크가 `none`이 아니면 설치를 거부한다.
 
 ## 폴더 올리기 및 가져오기

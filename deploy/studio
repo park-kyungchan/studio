@@ -4,6 +4,7 @@ import ctypes
 import fcntl
 import json
 import os
+import pwd
 import shutil
 import signal
 import socket
@@ -17,6 +18,10 @@ PHONE_PORT = 8455
 MIN_FREE_AFTER = 15 * (1024 ** 3)
 CONTAINER_NAME = "studio-pg"
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+APP_USER = "studio-app"
+APP_UID = 975
+APP_GID = 975
+DROP_TO_APP_CMDS = frozenset({"serve", "list", "look", "find", "rows", "orphans"})
 
 PATHS = {
     "root": "/var/lib/studio",
@@ -39,7 +44,7 @@ def _err(msg: str) -> None:
 
 
 def _db_url() -> str:
-    return f"postgres://studio@/studio?host={PATHS['run']}"
+    return f"postgres://studio_app@/studio?host={PATHS['run']}"
 
 
 def _prog_env() -> dict[str, str]:
@@ -51,6 +56,21 @@ def _prog_env() -> dict[str, str]:
 
 def _program_cmd(args: list[str]) -> list[str]:
     return ["nice", "-n", "10", PATHS["venv_python"], PATHS["program"], *args]
+
+
+def _drop_privs_kwargs(drop: bool) -> dict:
+    """Drop child to studio-app (uid 975 / gid 975) when running as root."""
+    if not drop or os.geteuid() != 0:
+        return {}
+    try:
+        pw = pwd.getpwnam(APP_USER)
+    except KeyError:
+        pw = None
+    if pw is not None and (pw.pw_uid != APP_UID or pw.pw_gid != APP_GID):
+        raise PermissionError(
+            f"{APP_USER} 계정의 UID/GID가 예상({APP_UID}:{APP_GID})과 다릅니다: {pw.pw_uid}:{pw.pw_gid}"
+        )
+    return {"user": APP_UID, "group": APP_GID, "extra_groups": []}
 
 
 def _dir_size(path: str) -> int:
@@ -195,8 +215,19 @@ def _die_with_parent(parent_pid: int):
     return preexec
 
 
-def _start_child(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.Popen:
-    return subprocess.Popen(cmd, env=env, start_new_session=True, preexec_fn=_die_with_parent(os.getpid()))
+def _start_child(
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    *,
+    drop_to_app: bool = False,
+) -> subprocess.Popen:
+    return subprocess.Popen(
+        cmd,
+        env=env,
+        start_new_session=True,
+        preexec_fn=_die_with_parent(os.getpid()),
+        **_drop_privs_kwargs(drop_to_app),
+    )
 
 
 def _end_child(proc: subprocess.Popen | None) -> None:
@@ -252,7 +283,13 @@ def _import_refusal(imp_id: str) -> str | None:
     unread = "가져오기 기록을 확인하지 못해 휴대폰 보기를 시작하지 않습니다"
     try:
         r = subprocess.run(
-            _program_cmd(["list", "--json"]), env=_prog_env(), capture_output=True, text=True, errors="replace", timeout=60
+            _program_cmd(["list", "--json"]),
+            env=_prog_env(),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+            **_drop_privs_kwargs(True),
         )
     except subprocess.TimeoutExpired:
         return unread
@@ -298,7 +335,7 @@ def _serve_phone(ts_bin: str, imp_id: str) -> int:
     rc = 0
     try:
         serve_cmd = _program_cmd(["serve", imp_id, "--host", "127.0.0.1", "--port", str(local_port)])
-        serve_proc = _start_child(serve_cmd, _prog_env())
+        serve_proc = _start_child(serve_cmd, _prog_env(), drop_to_app=True)
         ts_proc = _start_child([ts_bin, "serve", f"--https={PHONE_PORT}", f"http://127.0.0.1:{local_port}"])
         print(f"휴대폰 보기 주소(Ctrl-C로 종료): https://{host}:{PHONE_PORT}/", flush=True)
         while True:
@@ -432,11 +469,15 @@ def _serve_host_error(args: list[str]) -> str | None:
     return None
 
 
-def _run_program(args: list[str]) -> int:
+def _run_program(args: list[str], *, drop_to_app: bool = False) -> int:
     # Ctrl-C reaches the program too: it ends by itself, and the wrapper only waits for it.
     prev = signal.signal(signal.SIGINT, lambda *_: None)
     try:
-        rc = subprocess.run(_program_cmd(args), env=_prog_env()).returncode
+        rc = subprocess.run(
+            _program_cmd(args),
+            env=_prog_env(),
+            **_drop_privs_kwargs(drop_to_app),
+        ).returncode
     finally:
         signal.signal(signal.SIGINT, prev)
     return rc if rc >= 0 else 128 - rc
@@ -459,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
         if refusal:
             _err(refusal)
             return 1
-        return _run_program(args)
+        return _run_program(args, drop_to_app=(cmd in DROP_TO_APP_CMDS))
     except KeyboardInterrupt:
         _err("작업을 중단했습니다")
         return 130

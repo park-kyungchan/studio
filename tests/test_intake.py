@@ -1380,4 +1380,133 @@ class StudioIntakeTests(unittest.TestCase):
             self.assertEqual((many["files_matched"], len(many["files"])), (101, 100))
             none = find("없음XYZ")
             self.assertEqual((none["files_matched"], none["files"]), (0, []))
+
+    def test_raw_ownership_non_superuser_views_temp_host_login_and_set_local_role(self):
+        # Verify 001b_roles_and_ownership.sql (R4, M-07, A-09, R2-01) end-to-end.
+        with connect(self.db_url) as c:
+            # 1. Roles exist with exact least-privilege attributes.
+            roles = {
+                r[0]: r[1:]
+                for r in c.query(
+                    "SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolinherit, rolreplication, rolbypassrls "
+                    "FROM pg_roles "
+                    "WHERE rolname IN ('studio_app_owner','studio_app','studio_app_host','studio_intake_writer','studio_raw_reader','studio_look_reader')"
+                )
+            }
+            self.assertEqual(roles["studio_app_owner"], (False, False, False, False, False, False, False))
+            self.assertEqual(roles["studio_app"], (True, False, False, False, False, False, False))
+            self.assertEqual(roles["studio_app_host"], (True, False, False, False, False, False, False))
+            for rname in ("studio_intake_writer", "studio_raw_reader", "studio_look_reader"):
+                self.assertEqual(roles[rname], (False, False, False, False, False, False, False), rname)
+
+            # 2. Zero superuser-owned objects in schema raw (schema, tables, all 5 views, sequences, all functions).
+            super_objs = c.query(
+                "SELECT 'schema', n.nspname, r.rolname FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner WHERE n.nspname='raw' AND r.rolsuper "
+                "UNION ALL "
+                "SELECT c.relkind::text, c.relname, r.rolname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner "
+                "WHERE n.nspname='raw' AND c.relkind IN ('r','p','v','m','S') AND r.rolsuper "
+                "UNION ALL "
+                "SELECT CASE WHEN p.prosecdef THEN 'secdef' ELSE 'func' END, p.proname, r.rolname "
+                "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner "
+                "WHERE n.nspname='raw' AND r.rolsuper"
+            )
+            self.assertEqual(super_objs, [])
+
+            # All 5 raw views and all 15+ SECURITY DEFINER functions belong to studio_app_owner.
+            view_owners = dict(c.query("SELECT viewname, viewowner FROM pg_views WHERE schemaname='raw'"))
+            want_views = {"v_look_imports", "v_committed_imports", "v_look_files", "v_look_tables", "v_look_findings"}
+            self.assertEqual(set(view_owners.keys()), want_views)
+            self.assertTrue(all(owner == "studio_app_owner" for owner in view_owners.values()), view_owners)
+
+            secdef_funcs = c.query(
+                "SELECT p.proname, r.rolname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner "
+                "WHERE n.nspname='raw' AND p.prosecdef"
+            )
+            self.assertGreaterEqual(len(secdef_funcs), 15)
+            self.assertTrue(all(owner == "studio_app_owner" for _, owner in secdef_funcs), secdef_funcs)
+
+            # 3. Database TEMP grant (A-09) and role memberships (M-07) and PUBLIC revocations.
+            self.assertTrue(c.one("SELECT has_database_privilege('studio_app_owner', current_database(), 'TEMP')")[0])
+            self.assertFalse(c.one("SELECT has_database_privilege('studio_app', current_database(), 'TEMP')")[0])
+            self.assertFalse(c.one("SELECT has_database_privilege('studio_app_host', current_database(), 'TEMP')")[0])
+            self.assertFalse(c.one("SELECT has_database_privilege('public', current_database(), 'TEMP')")[0])
+            for rname in ("studio_intake_writer", "studio_raw_reader", "studio_look_reader"):
+                self.assertTrue(c.one("SELECT pg_has_role('studio_app', $1, 'MEMBER')", [rname])[0], rname)
+                self.assertFalse(c.one("SELECT pg_has_role('studio_app_host', $1, 'MEMBER')", [rname])[0], rname)
+
+            # 4. Run full studio_app lifecycle under SET SESSION AUTHORIZATION studio_app:
+            #    - direct raw access & direct CREATE TEMP TABLE fail (NOINHERIT + REVOKE TEMP)
+            #    - SET LOCAL ROLE studio_intake_writer + analyze_import + recompare_import (CREATE TEMP TABLE) pass!
+            imp_id = None
+            try:
+                c.execute("SET SESSION AUTHORIZATION studio_app")
+                with c.tx():
+                    with self.assertRaises(PGError) as e:
+                        c.execute("SELECT * FROM raw.import LIMIT 1")
+                    self.assertEqual(e.exception.code, "42501")
+                with c.tx():
+                    with self.assertRaises(PGError) as e:
+                        c.execute("CREATE TEMP TABLE _blocked_temp(x int) ON COMMIT DROP")
+                    self.assertEqual(e.exception.code, "42501")
+
+                with c.tx():
+                    c.execute("SET LOCAL ROLE studio_intake_writer")
+                    imp_id = c.one("SELECT raw.open_import('role_test', 'tester', 'r4_check')::text")[0]
+                    f1 = c.one("SELECT raw.add_file($1::uuid,'a.csv','1111',10,'spreadsheet','read',now(),NULL,'absent',NULL,'{}'::jsonb)", [imp_id])[0]
+                    f2 = c.one("SELECT raw.add_file($1::uuid,'b.csv','2222',10,'spreadsheet','read',now(),NULL,'absent',NULL,'{}'::jsonb)", [imp_id])[0]
+                    s1 = c.one("SELECT raw.add_sheet($1::uuid,$2::bigint,1,'a',0,'[]'::jsonb,false,false)", [imp_id, f1])[0]
+                    s2 = c.one("SELECT raw.add_sheet($1::uuid,$2::bigint,1,'b',0,'[]'::jsonb,false,false)", [imp_id, f2])[0]
+                    cells1 = [
+                        {"r": 1, "c": 1, "ref": "A1", "v": "이름", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 1, "c": 2, "ref": "B1", "v": "금액", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 2, "c": 1, "ref": "A2", "v": "별솔", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 2, "c": 2, "ref": "B2", "v": "100000", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 3, "c": 1, "ref": "A3", "v": "다솜", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 3, "c": 2, "ref": "B3", "v": "200000", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                    ]
+                    cells2 = [
+                        {"r": 1, "c": 1, "ref": "A1", "v": "이름", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 1, "c": 2, "ref": "B1", "v": "금액", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 2, "c": 1, "ref": "A2", "v": "별솔", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 2, "c": 2, "ref": "B2", "v": "150000", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 3, "c": 1, "ref": "A3", "v": "다솜", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                        {"r": 3, "c": 2, "ref": "B3", "v": "200000", "f": None, "isf": False, "ism": False, "mr": None, "ish": False},
+                    ]
+                    c.execute("SELECT raw.add_cells($1::uuid,$2::bigint,$3::jsonb)", [imp_id, s1, cells1])
+                    c.execute("SELECT raw.add_cells($1::uuid,$2::bigint,$3::jsonb)", [imp_id, s2, cells2])
+                    c.execute("SELECT raw.analyze_import($1::uuid)", [imp_id])
+                    c.one("SELECT raw.set_header($1::uuid,'a.csv','a',$2::jsonb,'tester')", [imp_id, [1]])
+                    c.one("SELECT raw.set_header($1::uuid,'b.csv','b',$2::jsonb,'tester')", [imp_id, [1]])
+                    # Exercises CREATE TEMP TABLE _mv/_kr/_kd as SECURITY DEFINER studio_app_owner (A-09).
+                    c.execute("SELECT raw.recompare_import($1::uuid,NULL)", [imp_id])
+
+                with c.tx():
+                    c.execute("SET LOCAL ROLE studio_look_reader")
+                    f_cnt = c.one("SELECT count(*) FROM raw.v_look_findings WHERE import_id=$1::uuid AND kind='contradiction'", [imp_id])[0]
+                    self.assertGreaterEqual(f_cnt, 1)
+                with c.tx():
+                    c.execute("SET LOCAL ROLE studio_raw_reader")
+                    self.assertEqual(c.one("SELECT count(*) FROM raw.v_look_files WHERE import_id=$1::uuid", [imp_id])[0], 2)
+
+                # 5. studio_app_host is non-superuser and cannot access raw or assume raw roles (R2-01).
+                c.execute("RESET SESSION AUTHORIZATION")
+                c.execute("SET SESSION AUTHORIZATION studio_app_host")
+                with c.tx():
+                    with self.assertRaises(PGError) as e:
+                        c.execute("SET LOCAL ROLE studio_intake_writer")
+                    self.assertEqual(e.exception.code, "42501")
+                with c.tx():
+                    with self.assertRaises(PGError) as e:
+                        c.execute("SELECT count(*) FROM raw.import")
+                    self.assertEqual(e.exception.code, "42501")
+                with c.tx():
+                    with self.assertRaises(PGError) as e:
+                        c.execute("CREATE TEMP TABLE _host_blocked(x int) ON COMMIT DROP")
+                    self.assertEqual(e.exception.code, "42501")
+            finally:
+                c.execute("RESET SESSION AUTHORIZATION")
+                if imp_id:
+                    with c.tx():
+                        c.execute("SET LOCAL ROLE studio_intake_writer")
+                        c.execute("SELECT raw.destroy_import($1::uuid)", [imp_id])
 if __name__ == "__main__": unittest.main()
