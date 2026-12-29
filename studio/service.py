@@ -132,6 +132,13 @@ class StoreService:
         self._changes_cond = threading.Condition()
         self._change_seq = 0
         self._closed = False
+        # Replay any post-COMMIT / pre-fsync unsynced must-not-undo rows on startup (R23).
+        if (
+            conn_factory is None
+            and self._must_not_undo_path is not None
+            and self._must_not_undo_path.is_file()
+        ):
+            self.sync_pending_must_not_undo(press_id="startup")
 
     def _get_conn(self) -> Any:
         if self._conn is None:
