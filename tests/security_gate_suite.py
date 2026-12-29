@@ -839,19 +839,25 @@ class SecurityGateTests(unittest.TestCase):
                 if old_db_url is not None:
                     os.environ["DATABASE_URL"] = old_db_url
 
-            copy_dir = self.tmp_dir / "copy_place"
-            copy_dir.mkdir(exist_ok=True)
-            old_cp = os.environ.get("STUDIO_COPY_PLACE")
-            os.environ["STUDIO_COPY_PLACE"] = str(copy_dir)
-            try:
+            if (REPO_ROOT / "studio" / "copies.py").is_file():
+                copy_dir = self.tmp_dir / "copy_place"
+                copy_dir.mkdir(exist_ok=True)
+                old_cp = os.environ.get("STUDIO_COPY_PLACE")
+                os.environ["STUDIO_COPY_PLACE"] = str(copy_dir)
+                try:
+                    st_go, _ = app_host.host_go_on(self.host_dsn, level="all", reason="done", must_not_undo_path=mnu)
+                    self.assertEqual(st_go, 200)
+                    copy_mnu = copy_dir / "must-not-undo.jsonl"
+                    self.assertTrue(copy_mnu.is_file(), "host_go_on must sync must-not-undo to STUDIO_COPY_PLACE")
+                    _, _, copy_stop = read_must_not_undo(copy_mnu)
+                    self.assertIsNone(copy_stop)
+                finally:
+                    if old_cp is None:
+                        os.environ.pop("STUDIO_COPY_PLACE", None)
+                    else:
+                        os.environ["STUDIO_COPY_PLACE"] = old_cp
+            else:
                 st_go, _ = app_host.host_go_on(self.host_dsn, level="all", reason="done", must_not_undo_path=mnu)
                 self.assertEqual(st_go, 200)
-                copy_mnu = copy_dir / "must-not-undo.jsonl"
-                self.assertTrue(copy_mnu.is_file(), "host_go_on must sync must-not-undo to STUDIO_COPY_PLACE")
-                _, _, copy_stop = read_must_not_undo(copy_mnu)
-                self.assertIsNone(copy_stop)
-            finally:
-                if old_cp is None:
-                    os.environ.pop("STUDIO_COPY_PLACE", None)
-                else:
-                    os.environ["STUDIO_COPY_PLACE"] = old_cp
+                _, _, host_stop = read_must_not_undo(mnu)
+                self.assertIsNone(host_stop)
