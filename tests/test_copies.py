@@ -1264,12 +1264,13 @@ class TestCopies(unittest.TestCase):
         # Second turn: inject a real press DURING pg_dump (after snapshot exported!)
         injected = {"done": False}
         src_dsn = self.service_dsn
+        admin_dsn = self.src_dsn
 
         class PressDuringDumpRunner(LocalPGContainer):
             def spawn_pg_dump(self, *args, **kwargs):
                 if not injected["done"]:
                     injected["done"] = True
-                    svc = StoreService(src_dsn, device_cookies=test_device_cookies(self.src_dsn))
+                    svc = StoreService(src_dsn, device_cookies=test_device_cookies(admin_dsn))
                     try:
                         st, ans = svc.request(
                             "phone",
