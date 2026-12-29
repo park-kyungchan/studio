@@ -99,9 +99,11 @@ export function sameTap(a, b) {
 // ---- what the phone keeps
 const KINDS = [...Object.keys(MOVES), 'add', 'undo', 'end'];
 const sound = r => r?.v === 1 && typeof r.head === 'string' && typeof r.at === 'string' && Array.isArray(r.kids) && r.kids.length > 0 && r.kids.every(k => Number.isInteger(k.id) && k.name) && Array.isArray(r.events) && r.events.every((e, i) => e.n === i + 1 && KINDS.includes(e.kind));
-// -> { run } (null: nothing kept) or { broken: true }: something is there or the store is shut, and nobody may take that for "no run"
+// What a start that was taken back leaves in place of the run: so "nothing kept" always means lost, and no other window brings an old run back
+export const CANCELLED = { v: 1, cancelled: true };
+// -> { run } (null: nothing kept), { run: null, cancelled: true } or { broken: true }: something is there or the store is shut, and nobody may take that for "no run"
 export function load(store) {
-  try { const s = store.getItem(KEY); if (s == null) return { run: null }; const run = JSON.parse(s); if (!sound(run)) return { broken: true }; fold(run); return { run }; } catch { return { broken: true }; }
+  try { const s = store.getItem(KEY); if (s == null) return { run: null }; const run = JSON.parse(s); if (run?.v === 1 && run.cancelled === true) return { run: null, cancelled: true }; if (!sound(run)) return { broken: true }; fold(run); return { run }; } catch { return { broken: true }; }
 }
 // true only when the store gives back what was written
 export function save(store, run) {

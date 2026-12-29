@@ -28,6 +28,7 @@ A new state of a child: one line in `MOVES`, its name in `STATES`, its words in 
 - The strip for a full van names everybody outside the screen who was not handed over, or counts them; it never cuts a name off without a word.
 - An added child cannot be undone away, only marked as not riding: nobody leaves the list.
 - A record that cannot be read is said to be there; it is never taken for "no run".
+- Nothing removes the record. A start that was taken back leaves a mark in its place (`CANCELLED`), so no record means lost: a window with an open run on its screen saves that again, but never over the mark or over another run.
 
 ## What it cannot know
 A child that is missing from the pasted list is missing here too. So the list in the chat stays the first list.

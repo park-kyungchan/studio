@@ -72,4 +72,26 @@ await trap('a window that missed the news never writes over an open run', SMALL,
   await deaf.evaluate(() => { const run = JSON.parse(localStorage['studio-run']); localStorage['studio-run'] = JSON.stringify({ ...run, kids: [{ id: 1, name: '다솔', note: '' }], events: [{ n: 1, at: run.at, kind: 'in', id: 1 }] }); });
   await tap('새 운행 적기'); assert.deepEqual(await places('in'), ['다솔']);
 });
+// a window that the phone put to sleep hears nothing of the others until it wakes; drowsy() before the page opens: at the window itself, whoever listens first hears first
+const drowsy = () => context.addInitScript(() => { for (const kind of ['storage', 'visibilitychange']) addEventListener(kind, e => self.asleep && e.stopImmediatePropagation(), true); }), sleeps = p => p.evaluate(() => { self.asleep = true; });
+const looks = p => p.evaluate(() => { self.asleep = false; document.dispatchEvent(new Event('visibilitychange')); }), kept = () => page.evaluate(() => localStorage['studio-run'] ?? null);
+for (const then of ['a cancelled start', 'a newer run']) for (const how of ['wakes', 'is pressed']) await trap('a window that slept through the end and ' + then + ' never brings its old run back when it ' + how, SMALL, async () => {
+  await drowsy(); page = await open(); await start(['누리', '다솔']); await tap('누리 태우기'); await calm(); const old = page; await sleeps(old);
+  page = await open(); await tap('다솔 태우기'); await calm(); await all('인계하기', ['누리', '다솔']); await tap(/운행 끝/); await calm(); await tap('새 운행 적기'); await calm(); await start(['가온', '소담']);
+  if (then === 'a cancelled start') { await tap(/출발 되돌리기/); await calm(); } const was = await kept();
+  if (how === 'wakes') await looks(old); else await tap('다솔 태우기', old);
+  assert.deepEqual(await old.locator('.child').evaluateAll(e => e.map(x => x.className + ' ' + x.firstChild.textContent)), then === 'a newer run' ? ['child waiting 가온', 'child waiting 소담'] : []); assert.equal(await kept(), was, 'what is kept stays as it was');
+  await page.reload(); if (then === 'a newer run') return assert.deepEqual(await places('waiting'), ['가온', '소담']);
+  assert.equal(await page.getByLabel(/^아이들/).inputValue(), '가온\n소담'); assert.equal(await page.locator('.bad').count(), 0, 'the mark is not a record that cannot be read'); await calm(); await tap('출발'); await calm(); assert.deepEqual(await places('waiting'), ['가온', '소담']);
+});
+await trap('storage wiped after the start and before the first press: the list stays and is kept again', SMALL, async () => {
+  const kids = ['누리', '다솔', '가온'], wipe = () => page.evaluate(() => localStorage.clear()); page = await open(); await start(kids); const was = await kept();
+  await wipe(); await looks(page); assert.deepEqual(await places('waiting'), kids); assert.equal(await kept(), was); await page.reload(); assert.deepEqual(await places('waiting'), kids);
+  await wipe(); await tap(/출발 되돌리기/); assert.equal(await page.getByLabel(/^아이들/).inputValue(), kids.join('\n')); await calm(); await tap('출발'); await calm();
+  await wipe(); await tap('다솔 태우기'); assert.deepEqual(await places('in'), ['다솔']); await page.reload(); assert.deepEqual([await places('waiting'), await places('in')], [['누리', '가온'], ['다솔']]);
+});
+await trap('an undo of the start that cannot be saved says so, and the run stays', SMALL, async () => {
+  page = await open(); await start(['누리', '다솔']); const was = await kept(); await page.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('full'); }; });
+  await tap(/출발 되돌리기/); assert.deepEqual(await places('waiting'), ['누리', '다솔']); assert.match(await status(), /출발 되돌리기, 저장이 안 됐어요/); assert.equal(await kept(), was); await shot('cancel-not-saved'); await uncut();
+});
 await browser.close(); server.close(); server.closeAllConnections(); console.log(bad ? bad + ' caught' : 'no trap left'); process.exitCode = bad ? 1 : 0;

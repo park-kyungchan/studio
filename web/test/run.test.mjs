@@ -114,4 +114,11 @@ test('a store that fails says so and keeps the record before; what cannot be rea
   for (const bad of ['', '{', '{"v":2}', 'null', JSON.stringify({ ...run, events: [{ n: 1, kind: 'in', id: 99 }] })]) { store.kept.set(KEY, bad); assert.deepEqual(load(store), { broken: true }, bad); }
 });
 
+test('a start that was taken back leaves a mark, neither "nothing kept" nor unreadable; a run takes its place, and a record of before the mark is read as ever', () => {
+  const store = memory(), run = press(start(), 'in', 1); assert.equal(save(store, { v: 1, cancelled: true }), true); assert.deepEqual(load(store), { run: null, cancelled: true });
+  assert.equal(save(store, run), true); assert.deepEqual(load(store), { run });
+  store.kept.set(KEY, '{"v":1,"at":"2026-01-12T06:50:00.000Z","head":"15:50 2호차 하원","kids":[{"id":1,"name":"누리","note":""},{"id":2,"name":"다솔","note":"피아노"}],"events":[{"n":1,"at":"2026-01-12T06:52:00.000Z","kind":"in","id":1}]}');
+  assert.deepEqual([fold(load(store).run).in.length, fold(load(store).run).waiting.length], [1, 1]);
+});
+
 test('the phone keeps the files as they are now', () => assert.equal(fs.readFileSync(path.join(RUN, 'kept.js'), 'utf8'), kept(), 'run: node web/make/run-kept.mjs'));

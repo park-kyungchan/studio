@@ -1,6 +1,6 @@
 // The screen of one run: a van from above, a pavement on either side, one lane for every child. Where the name stands is where the child is.
 // Every press goes through ACTS (below) and, if it changes the run, through press(): read what is kept, add, save, read back, and only then draw.
-import { KEY, add, begin, fold, load, otherDay, parseList, readLine, sameButton, sameTap, save, shortNames, textOf, tidy, undoable, when } from './run.js';
+import { CANCELLED, KEY, add, begin, fold, load, otherDay, parseList, readLine, sameButton, sameTap, save, shortNames, textOf, tidy, undoable, when } from './run.js';
 
 const DRAFT = KEY + '-draft', BROKEN = KEY + '-broken';
 const page = document.getElementById('page');
@@ -139,16 +139,17 @@ const buzz = how => { try { navigator.vibrate?.(how); } catch { /* a phone that 
 // ---- what is kept rules, not what is shown. -> true when the screen shows it already
 function read() {
   const was = run && JSON.stringify(run), got = load(store); broken = !!got.broken;
-  if (!got.run && run?.events.length && !fold(run).ended) { if (!broken) save(store, run); return true; }        // wiped or shut in the middle of a run: the screen is the last copy, and the next press says whether saving works
+  if (!got.run && !got.cancelled && open()) { if (!broken) save(store, run); return true; }        // wiped or shut in the middle of a run: the screen is the last copy, and the next press says whether saving works
   run = got.run ?? null; if (run && !fold(run).ended) ui.view = 'run';
   return (run && JSON.stringify(run)) === was;
 }
 const MOVED = '다른 창에서 바뀌었어요. 화면을 보고 다시 눌러 주세요';
+const unsaved = what => { say(what + ', 저장이 안 됐어요. 채팅에 적으세요', 'bad'); buzz([200, 100, 200]); draw(); };
 function press(event) {
   if (!read()) { ui.card = null; say(MOVED, 'warn'); return draw(); }
   const next = add(run, event, new Date()), what = event.kind === 'undo' ? '되돌리기' : event.kind === 'add' ? event.name + ' 추가' : nameOf(event) + BACK[event.kind];
   if (!next) { say('지금은 누를 수 없어요. 화면을 다시 봐 주세요', 'warn'); return draw(); }
-  if (!save(store, next)) { say(what + ', 저장이 안 됐어요. 채팅에 적으세요', 'bad'); buzz([200, 100, 200]); return draw(); }
+  if (!save(store, next)) return unsaved(what);
   const of = run.events.find(e => e.n === event.of); run = next; ui.card = null; say(); buzz(30); draw(event.id ?? of?.id);
 }
 
@@ -180,8 +181,9 @@ const ACTS = {
   },
   cancel: () => {
     if (!read() || run.events.length) { say(MOVED, 'warn'); return draw(); }
+    if (!save(store, CANCELLED)) return unsaved('출발 되돌리기');
     const lines = run.kids.map(k => k.name + (k.note && ' (' + k.note + ')')); keepDraft({ head: run.head, text: lines.join('\n'), count: String(run.kids.length), sure: lines });
-    try { store.removeItem(KEY); } catch { /* read() below says what is kept */ } read(); ui.view = 'start'; say(); draw();
+    read(); ui.view = 'start'; say(); draw();
   },
   fresh: () => { read(); if (open()) say(MOVED, 'warn'); else { ui.view = 'start'; say(); } draw(); }, kept: () => { keepDraft(typed()); ui.view = 'run'; say(); draw(); },
 };
