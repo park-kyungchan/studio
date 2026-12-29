@@ -83,7 +83,7 @@ def _restore_db_from_file(cluster: Cluster, src: Path) -> None:
     ]
     cleaned.write_text("".join(lines), encoding="utf-8")
     with db.connect(cluster.dsn) as conn:
-        conn.exec_script("DROP SCHEMA IF EXISTS api CASCADE; DROP SCHEMA IF EXISTS app CASCADE;")
+        conn.exec_script("DROP SCHEMA IF EXISTS api CASCADE; DROP SCHEMA IF EXISTS app CASCADE; DROP SCHEMA IF EXISTS studio_meta CASCADE;")
     cluster._run("psql", "-U", "postgres", "-h", f"{cluster.dir}/run", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", str(cleaned))
 
 

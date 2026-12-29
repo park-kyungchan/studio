@@ -30,10 +30,13 @@ END $$;
 
 CREATE SCHEMA IF NOT EXISTS app;
 CREATE SCHEMA IF NOT EXISTS api;
+CREATE SCHEMA IF NOT EXISTS studio_meta AUTHORIZATION studio_app_owner;
 ALTER SCHEMA app OWNER TO studio_app_owner;
 ALTER SCHEMA api OWNER TO studio_app_owner;
+ALTER SCHEMA studio_meta OWNER TO studio_app_owner;
 REVOKE ALL ON SCHEMA app FROM PUBLIC;
 REVOKE ALL ON SCHEMA api FROM PUBLIC;
+REVOKE ALL ON SCHEMA studio_meta FROM PUBLIC, studio_app, studio_app_host;
 
 -- Tables (schema app). Tables marked P hold names, phones, places, or texts.
 
@@ -5374,6 +5377,17 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'raw') THEN
     EXECUTE 'ALTER SCHEMA raw OWNER TO studio_app_owner';
   END IF;
+  EXECUTE 'CREATE SCHEMA IF NOT EXISTS studio_meta AUTHORIZATION studio_app_owner';
+  EXECUTE 'ALTER SCHEMA studio_meta OWNER TO studio_app_owner';
+  EXECUTE 'REVOKE ALL ON SCHEMA studio_meta FROM PUBLIC, studio_app, studio_app_host';
+  IF to_regclass('studio_meta.first_load_manifest') IS NOT NULL THEN
+    EXECUTE 'ALTER TABLE studio_meta.first_load_manifest OWNER TO studio_app_owner';
+    EXECUTE 'REVOKE ALL ON TABLE studio_meta.first_load_manifest FROM PUBLIC, studio_app, studio_app_host';
+  END IF;
+  IF to_regclass('studio_meta.trial_mark') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL ON TABLE studio_meta.trial_mark FROM PUBLIC, studio_app, studio_app_host';
+    EXECUTE 'GRANT SELECT ON TABLE studio_meta.trial_mark TO studio_app_owner';
+  END IF;
   FOR r IN
     SELECT schemaname, tablename
       FROM pg_tables
@@ -5443,6 +5457,12 @@ GRANT USAGE ON SCHEMA api TO studio_app, studio_app_host;
 GRANT EXECUTE ON FUNCTION api.read(jsonb, text, date) TO studio_app, studio_app_host;
 GRANT EXECUTE ON FUNCTION api.begin(jsonb, jsonb) TO studio_app, studio_app_host;
 GRANT EXECUTE ON FUNCTION api.commit(jsonb, jsonb, jsonb) TO studio_app, studio_app_host;
+
+-- Allow studio_app_host (NOINHERIT) to opt into studio_app_owner strictly inside
+-- first_load transactions (SET LOCAL ROLE studio_app_owner) while keeping default
+-- studio_app_host sessions restricted to api.{read,begin,commit} ONLY (R18).
+GRANT pg_read_all_settings TO studio_app_owner WITH INHERIT TRUE;
+GRANT studio_app_owner TO studio_app_host WITH INHERIT FALSE, SET TRUE;
 
 -- Fail migration if any table, view, or function in raw, app, or api remains owned by a superuser (R18).
 DO $$

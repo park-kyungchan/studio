@@ -88,7 +88,12 @@ def _restore_db_sql(cluster: Cluster, src: Path) -> None:
     ]
     cleaned.write_text("".join(lines), encoding="utf-8")
     with db.connect(cluster.dsn) as conn:
-        conn.exec_script("DROP SCHEMA IF EXISTS api CASCADE; DROP SCHEMA IF EXISTS app CASCADE; DROP SCHEMA IF EXISTS raw CASCADE;")
+        conn.exec_script(
+            "DROP SCHEMA IF EXISTS api CASCADE; "
+            "DROP SCHEMA IF EXISTS app CASCADE; "
+            "DROP SCHEMA IF EXISTS raw CASCADE; "
+            "DROP SCHEMA IF EXISTS studio_meta CASCADE;"
+        )
     cluster._run(
         "psql",
         "-U",
@@ -240,6 +245,85 @@ class SecurityGateTests(unittest.TestCase):
 
                 devs = conn.one("SELECT api.read($1::jsonb, 'host_devices', NULL)", [{"host": True}])[0]
                 self.assertIn("devices", devs)
+
+            # 5b. studio.first_load works end-to-end strictly via clean_host (studio_app_host -> SET LOCAL ROLE studio_app_owner)
+            #     while default studio_app_host sessions remain denied on app.* (R18(d),(e)).
+            from deploy.pg import check_rules
+            from studio import first_load
+
+            old_db_url = os.environ.pop("DATABASE_URL", None)
+            try:
+                _, _, _, parsed_dsn = first_load._parse_cli(["show", "academy.json"])
+                self.assertEqual(parsed_dsn, first_load.DEFAULT_HOST_DSN)
+            finally:
+                if old_db_url is not None:
+                    os.environ["DATABASE_URL"] = old_db_url
+
+            with db.connect(clean_admin) as conn:
+                for stmt in check_rules.log_settings_alter_sql().splitlines():
+                    if stmt.strip():
+                        conn.execute(stmt)
+                conn.execute("SELECT pg_reload_conf()")
+
+            with db.connect(clean_host) as conn:
+                first_load.check_db_log_settings(conn)
+                # After check_db_log_settings transaction finishes, SET LOCAL ROLE reverted -> direct SELECT still 42501!
+                with self.assertRaises(db.PGError) as e_after_log:
+                    conn.query("SELECT * FROM app.child")
+                self.assertEqual(e_after_log.exception.code, "42501")
+
+            diff = first_load.show_diff(clean_host, copy.deepcopy(self.academy))
+            self.assertGreater(diff["children"]["new"], 0)
+
+            load_res = first_load.load_data(
+                clean_host,
+                copy.deepcopy(self.academy),
+                again=False,
+                force_draft=True,
+                record_manifest=True,
+            )
+            self.assertTrue(load_res["ok"])
+
+            again_res = first_load.load_data(
+                clean_host,
+                copy.deepcopy(self.academy),
+                again=True,
+                force_draft=True,
+                record_manifest=True,
+            )
+            self.assertTrue(again_res["ok"])
+
+            # Clear data and simulate deploy/app-install --trial mark -> first_load as studio_app_host refuses with trial_database_marked (not 42501).
+            with db.connect(clean_admin) as conn, conn.tx():
+                conn.execute("TRUNCATE TABLE " + ", ".join(f"app.{t}" for t in first_load.ALL_TRUNCATE_TABLES) + " RESTART IDENTITY CASCADE")
+                conn.execute("DROP TABLE IF EXISTS studio_meta.first_load_manifest")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS studio_meta.trial_mark ("
+                    "  id boolean PRIMARY KEY CHECK (id),"
+                    "  marked_at timestamptz NOT NULL DEFAULT now()"
+                    ");"
+                )
+                conn.execute("REVOKE ALL ON TABLE studio_meta.trial_mark FROM PUBLIC, studio_app, studio_app_host")
+                conn.execute("GRANT SELECT ON TABLE studio_meta.trial_mark TO studio_app_owner")
+                conn.execute("INSERT INTO studio_meta.trial_mark(id) VALUES (true) ON CONFLICT (id) DO NOTHING")
+
+            with self.assertRaises(first_load.FirstLoadError) as e_trial:
+                first_load.load_data(
+                    clean_host,
+                    copy.deepcopy(self.academy),
+                    again=False,
+                    force_draft=True,
+                    record_manifest=True,
+                )
+            self.assertEqual(e_trial.exception.code, "trial_database_marked")
+
+            # studio_app_host (even with SET LOCAL ROLE studio_app_owner) cannot tamper with studio_meta.trial_mark.
+            with db.connect(clean_host) as conn:
+                with self.assertRaises(db.PGError) as e_tamper:
+                    with conn.tx():
+                        conn.execute("SET LOCAL ROLE studio_app_owner")
+                        conn.execute("DELETE FROM studio_meta.trial_mark")
+                self.assertEqual(e_tamper.exception.code, "42501")
         finally:
             clean.stop()
 
@@ -685,13 +769,40 @@ class SecurityGateTests(unittest.TestCase):
             finally:
                 svc_fail.close()
 
-            # PG holds the unsynced stop row; calling sync_pending_must_not_undo on healthy svc replays it idempotently!
-            synced = svc.sync_pending_must_not_undo(press_id="replay")
-            self.assertGreaterEqual(synced, 1)
-            entries_before = read_entries(mnu)
-            # Re-running sync is idempotent (0 new lines).
-            self.assertEqual(svc.sync_pending_must_not_undo(press_id="replay2"), 0)
-            self.assertEqual(len(read_entries(mnu)), len(entries_before))
+            # PG holds the unsynced stop row and disk mnu does NOT have it yet.
+            _, _, stop_before_restart = read_must_not_undo(mnu)
+            self.assertIsNone(stop_before_restart)
+            with db.connect(self.admin_dsn) as conn:
+                unsynced = conn.one(
+                    "SELECT count(*) FROM app.must_not_undo_log WHERE press_id = 'stop_fail_sync' AND synced_at IS NULL"
+                )[0]
+                self.assertEqual(unsynced, 1)
+
+            # Simulating restart: creating a new StoreService with the healthy mnu path MUST replay
+            # unsynced rows on startup BEFORE any press arrives, and subsequent syncs are idempotent (R23).
+            restarted_svc = StoreService(
+                self.svc_dsn,
+                schema=self.schema,
+                must_not_undo_path=mnu,
+                deletion_open=True,
+                open_all_actions=True,
+                device_cookies=self.cookies,
+            )
+            try:
+                _, _, stop_after_restart = read_must_not_undo(mnu)
+                self.assertIsNotNone(stop_after_restart)
+                self.assertTrue(stop_after_restart["active"])
+                with db.connect(self.admin_dsn) as conn:
+                    unsynced_after = conn.one(
+                        "SELECT count(*) FROM app.must_not_undo_log WHERE press_id = 'stop_fail_sync' AND synced_at IS NULL"
+                    )[0]
+                    self.assertEqual(unsynced_after, 0)
+                entries_before = read_entries(mnu)
+                # Re-running sync is idempotent (0 new lines).
+                self.assertEqual(restarted_svc.sync_pending_must_not_undo(press_id="replay2"), 0)
+                self.assertEqual(len(read_entries(mnu)), len(entries_before))
+            finally:
+                restarted_svc.close()
         finally:
             svc.close()
 
@@ -716,3 +827,31 @@ class SecurityGateTests(unittest.TestCase):
             self.assertIsNotNone(c_del_at, "deleted child must NOT resurrect after older backup restore")
             stop_now = conn.one("SELECT active, level FROM app.stop ORDER BY seq DESC LIMIT 1")
             self.assertEqual(stop_now, (True, "all"))
+
+        # 4. When studio/app_host.py exists (PR #19/#20), verify _env_dsn default and copy_place sync on host_stop/host_go_on.
+        if (REPO_ROOT / "studio" / "app_host.py").is_file():
+            from studio import app_host
+
+            old_db_url = os.environ.pop("DATABASE_URL", None)
+            try:
+                self.assertEqual(app_host._env_dsn(), app_host.DEFAULT_HOST_DSN)
+            finally:
+                if old_db_url is not None:
+                    os.environ["DATABASE_URL"] = old_db_url
+
+            copy_dir = self.tmp_dir / "copy_place"
+            copy_dir.mkdir(exist_ok=True)
+            old_cp = os.environ.get("STUDIO_COPY_PLACE")
+            os.environ["STUDIO_COPY_PLACE"] = str(copy_dir)
+            try:
+                st_go, _ = app_host.host_go_on(self.host_dsn, level="all", reason="done", must_not_undo_path=mnu)
+                self.assertEqual(st_go, 200)
+                copy_mnu = copy_dir / "must-not-undo.jsonl"
+                self.assertTrue(copy_mnu.is_file(), "host_go_on must sync must-not-undo to STUDIO_COPY_PLACE")
+                _, _, copy_stop = read_must_not_undo(copy_mnu)
+                self.assertIsNone(copy_stop)
+            finally:
+                if old_cp is None:
+                    os.environ.pop("STUDIO_COPY_PLACE", None)
+                else:
+                    os.environ["STUDIO_COPY_PLACE"] = old_cp
