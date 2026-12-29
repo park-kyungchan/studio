@@ -14,9 +14,9 @@ from typing import Any
 
 from studio import db, first_load
 from studio.fake.service import Service as FakeService
-from studio.rules import weekday_of
+from studio.rules import SHUT_ACTIONS, weekday_of
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, truncate_app_data
+from tests.load_academy import apply_migration, load_academy, seed_test_device_sessions, service_dsn_from_admin, test_device_cookies, truncate_app_data
 from tests.pg import Cluster
 
 TERM_ID = "term-2026-w"
@@ -349,7 +349,8 @@ class PeriodChangeTrialTest(unittest.TestCase):
     def setUp(self) -> None:
         self.cluster.set_clock("2026-12-30T10:00:00+09:00")
         load_academy(self.admin_dsn, self.academy, clear=True)
-        self.svc = StoreService(self.service_dsn, open_all_actions=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
+        self.svc = StoreService(self.service_dsn, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         self.fake = FakeService(copy.deepcopy(self.academy), now="2026-12-30T10:00:00+09:00", open_all_actions=True)
 
     def tearDown(self) -> None:
@@ -659,7 +660,7 @@ class PeriodChangeTrialTest(unittest.TestCase):
         self.assertTrue(r_again_clean["ok"])
 
         # Even a single GET /api/day/ (which writes access_record) blocks again=True!
-        svc_ro = StoreService(self.service_dsn)
+        svc_ro = StoreService(self.service_dsn, device_cookies=seed_test_device_sessions(self.admin_dsn))
         try:
             st_ro, _ = svc_ro.request("pc", "GET", "/api/day/2026-12-30")
             self.assertEqual(st_ro, 200)
@@ -673,7 +674,7 @@ class PeriodChangeTrialTest(unittest.TestCase):
         with db.connect(self.admin_dsn) as conn:
             truncate_app_data(conn)
         first_load.load_data(self.admin_dsn, self.academy, record_manifest=True, force_draft=False)
-        svc_p = StoreService(self.service_dsn)
+        svc_p = StoreService(self.service_dsn, device_cookies=seed_test_device_sessions(self.admin_dsn))
         try:
             ans_p = svc_p.request(
                 "pc",

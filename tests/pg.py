@@ -50,12 +50,24 @@ class Cluster:
         self.dsn = f"postgres://postgres@/postgres?host={self.dir}/run"
         return self.dsn
 
-    def set_clock(self, ts: str | None) -> None:
-        """Set or clear the superuser-only test clock (app.test_clock) for tests."""
+    def install_test_clock(self) -> None:
+        """Install test-only app.test_clock override from tests/fixtures/test_clock.sql."""
         from studio import db
 
         if not self.dsn:
             raise RuntimeError("cluster not started")
+        fixture = ROOT / "tests" / "fixtures" / "test_clock.sql"
+        with db.connect(self.dsn) as conn:
+            if conn.one("SELECT to_regclass('app.test_clock')")[0] is None:
+                conn.exec_script(fixture.read_text(encoding="utf-8"))
+
+    def set_clock(self, ts: str | None) -> None:
+        """Set or clear the test-only clock (injected via tests/fixtures/test_clock.sql)."""
+        from studio import db
+
+        if not self.dsn:
+            raise RuntimeError("cluster not started")
+        self.install_test_clock()
         with db.connect(self.dsn) as conn:
             if ts is None:
                 conn.execute(
@@ -70,17 +82,22 @@ class Cluster:
                 )
 
     def set_deletion_open(self, enabled: bool) -> None:
-        """Test-only switch controlling deletion_open in app.test_clock (default false)."""
+        """Test-only switch controlling child_delete in app.action_gate (default false)."""
+        self.set_actions_open(["child_delete"], enabled)
+
+    def set_actions_open(self, actions: list[str] | tuple[str, ...] | set[str] | frozenset[str], enabled: bool = True) -> None:
+        """Test-only switch controlling app.action_gate rows for specified actions."""
         from studio import db
 
         if not self.dsn:
             raise RuntimeError("cluster not started")
         with db.connect(self.dsn) as conn:
-            conn.execute(
-                "INSERT INTO app.test_clock(id, deletion_open) VALUES (true, $1) "
-                "ON CONFLICT (id) DO UPDATE SET deletion_open = EXCLUDED.deletion_open",
-                [bool(enabled)],
-            )
+            for act in actions:
+                conn.execute(
+                    "INSERT INTO app.action_gate(action, is_open, updated_at) VALUES ($1, $2, now()) "
+                    "ON CONFLICT (action) DO UPDATE SET is_open = EXCLUDED.is_open, updated_at = now()",
+                    [str(act), bool(enabled)],
+                )
 
     def stop(self) -> None:
         if self.dir:

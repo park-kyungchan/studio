@@ -1737,6 +1737,26 @@ def judge_and_build_rows(
 
     def _pack(rows: dict[str, Any], answer: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
         out = dict(rows)
+        if "day_version" in out and isinstance(out["day_version"], list):
+            dv_items = []
+            for item in out["day_version"]:
+                if isinstance(item, dict) and "expected_day_version" not in item:
+                    d_str = item.get("day")
+                    snap_d = days_map.get(d_str) if isinstance(d_str, str) else None
+                    if snap_d is not None and "day_version" in snap_d:
+                        item = dict(item, expected_day_version=int(snap_d["day_version"]))
+                dv_items.append(item)
+            out["day_version"] = dv_items
+        if "day_record" in out and isinstance(out["day_record"], list):
+            dr_items = []
+            for item in out["day_record"]:
+                if isinstance(item, dict) and "expected_day_version" not in item:
+                    d_str = item.get("day")
+                    snap_d = days_map.get(d_str) if isinstance(d_str, str) else None
+                    if snap_d is not None and "day_version" in snap_d:
+                        item = dict(item, expected_day_version=int(snap_d["day_version"]))
+                dr_items.append(item)
+            out["day_record"] = dr_items
         out["_answer"] = answer
         out["_meta"] = meta
         return out

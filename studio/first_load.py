@@ -27,6 +27,7 @@ from typing import Any, Callable
 from studio import db
 
 CONTRACT_VERSION = 2
+DEFAULT_HOST_DSN = "postgres://studio_app_host@/studio?host=/var/lib/studio/run"
 
 TOP_KEYS: frozenset[str] = frozenset(
     {
@@ -133,9 +134,11 @@ ACTIVITY_TABLES: tuple[str, ...] = (
     "login",
     "device_session",
     "day_version",
+    "must_not_undo_log",
 )
 
 ALL_TRUNCATE_TABLES: tuple[str, ...] = (
+    "must_not_undo_log",
     "access_record",
     "host_word",
     "stop",

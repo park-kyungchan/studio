@@ -24,11 +24,48 @@ from studio.undo_list import (
     init_must_not_undo,
     list_state as undo_list_state,
     read_must_not_undo,
+    sync_log_rows_to_file,
     verify_must_not_undo,
 )
 
 HOST_SESSION: dict[str, Any] = {"host": True}
+DEFAULT_HOST_DSN = "postgres://studio_app_host@/studio?host=/var/lib/studio/run"
 MIGRATION_002 = Path(__file__).resolve().parent.parent / "db" / "migrations" / "002_van.sql"
+
+
+def _sync_host_must_not_undo(
+    dsn: str,
+    must_not_undo_path: Path | str | None,
+    *,
+    copy_place: str | Path | None = None,
+) -> int:
+    """Post-commit synchronous fsync of unsynced app.must_not_undo_log rows to host JSONL (R23)."""
+    if must_not_undo_path is None:
+        return 0
+    with db.connect(dsn) as conn:
+        pending_res = conn.one(
+            "SELECT api.read($1::jsonb, 'must_not_undo_pending', NULL)",
+            [HOST_SESSION],
+        )[0]
+        entries = pending_res.get("entries") or []
+        if not entries:
+            return 0
+        synced_seqs = sync_log_rows_to_file(
+            must_not_undo_path,
+            entries,
+            copy_place=copy_place,
+        )
+        if synced_seqs:
+            with conn.tx():
+                conn.one(
+                    "SELECT api.commit($1::jsonb, $2::jsonb, $3::jsonb)",
+                    [
+                        HOST_SESSION,
+                        {"press": "host_mnu_sync", "action": "must_not_undo_mark_synced"},
+                        {"seqs": synced_seqs},
+                    ],
+                )
+        return len(synced_seqs)
 
 
 def _env_dsn() -> str:
@@ -231,6 +268,8 @@ def host_device_approve(
     *,
     must_not_undo_path: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    if must_not_undo_path is not None:
+        verify_must_not_undo(must_not_undo_path)
     payload: dict[str, Any] = (
         {"dev_num": int(identifier)} if (identifier.isascii() and identifier.isdigit()) else {"device": identifier}
     )
@@ -248,11 +287,7 @@ def host_device_approve(
         return 404, {"ok": False, "code": "not_found"}
     if status == "cut_off":
         return 403, {"ok": False, "code": "device_cut_off", "device": res.get("device")}
-    if must_not_undo_path is not None and res.get("device"):
-        append_must_not_undo(
-            must_not_undo_path,
-            {"kind": "device_ok", "device": res["device"]},
-        )
+    _sync_host_must_not_undo(dsn, must_not_undo_path)
     return 200, {"ok": True, "device": res["device"], "device_num": res["device_num"], "state": "approved"}
 
 
@@ -289,8 +324,9 @@ def host_stop(
     reason: str = "incident",
     must_not_undo_path: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    # Read-only verification before COMMIT; fsync-append happens strictly post-commit (R23).
     if must_not_undo_path is not None:
-        append_must_not_undo(must_not_undo_path, {"kind": "stop", "level": level, "reason": reason})
+        verify_must_not_undo(must_not_undo_path)
     with db.connect(dsn) as conn, conn.tx():
         res = conn.one(
             "SELECT api.commit($1::jsonb, $2::jsonb, $3::jsonb)",
@@ -300,6 +336,7 @@ def host_stop(
                 {"level": level, "reason": reason},
             ],
         )[0]
+    _sync_host_must_not_undo(dsn, must_not_undo_path)
     return 200, {"ok": True, **res}
 
 
@@ -310,8 +347,9 @@ def host_go_on(
     reason: str = "incident",
     must_not_undo_path: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    # Read-only verification before COMMIT; fsync-append happens strictly post-commit (R23).
     if must_not_undo_path is not None:
-        append_must_not_undo(must_not_undo_path, {"kind": "go_on", "level": level, "reason": reason})
+        verify_must_not_undo(must_not_undo_path)
     with db.connect(dsn) as conn, conn.tx():
         res = conn.one(
             "SELECT api.commit($1::jsonb, $2::jsonb, $3::jsonb)",
@@ -321,6 +359,7 @@ def host_go_on(
                 {"level": level, "reason": reason},
             ],
         )[0]
+    _sync_host_must_not_undo(dsn, must_not_undo_path)
     return 200, {"ok": True, **res}
 
 

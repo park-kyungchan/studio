@@ -23,10 +23,10 @@ from typing import Any
 from studio import db
 from studio.contract.check import load_schema
 from studio.fake.service import Service as FakeService
-from studio.rules import compute_confirm_preview, parse_ts
+from studio.rules import SHUT_ACTIONS, compute_confirm_preview, parse_ts
 from studio.service import StoreService
 from studio.web import create_app_server
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -254,6 +254,8 @@ class StoreH34Tests(unittest.TestCase):
         self.mnu_path = self.tmp_dir / f"mnu-{self._testMethodName}.jsonl"
         self._init_mnu(self.mnu_path)
         load_academy(self.admin_dsn, self.academy, clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
+        self.cluster.set_deletion_open(False)
         self.cluster.set_clock("2027-02-08T12:00:00+09:00")
         self.svc = StoreService(
             self.svc_dsn,
@@ -261,6 +263,7 @@ class StoreH34Tests(unittest.TestCase):
             must_not_undo_path=self.mnu_path,
             long_poll_timeout=0.3,
             open_all_actions=True,
+            device_cookies=test_device_cookies(self.admin_dsn),
         )
 
     def tearDown(self) -> None:
@@ -329,6 +332,7 @@ class StoreH34Tests(unittest.TestCase):
                     self.svc_dsn,
                     schema=self.schema,
                     must_not_undo_path=self.mnu_path,
+                    device_cookies=test_device_cookies(self.admin_dsn),
                     conn_factory=lambda d, _f=faults: _FaultConn(db.connect(d), _f),
                 )
                 try:
@@ -999,9 +1003,9 @@ class StoreH34Tests(unittest.TestCase):
 
         with db.connect(self.admin_dsn) as conn:
             conn.execute("UPDATE app.device SET person_id = 'u02' WHERE id = 'pc'")
-        self.cluster.set_deletion_open(True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         host_word_delete(self.admin_dsn, "c01", must_not_undo_path=self.mnu_path)
-        bad_svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=corrupt, deletion_open=True, open_all_actions=True)
+        bad_svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=corrupt, deletion_open=True, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             with self.assertRaises(Exception):
                 bad_svc.request("pc", "POST", "/api/press", _make_press("del_bad_mnu", "child_delete", {"child": "c01"}), role="keeper")
@@ -1082,9 +1086,9 @@ class StoreH34Tests(unittest.TestCase):
         bak_before_del = self.tmp_dir / "bak3_before_del.sql"
         _dump_db(self.cluster, bak_before_del)
 
-        self.cluster.set_deletion_open(True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         self.svc.close()
-        self.svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=self.mnu_path, deletion_open=True, open_all_actions=True)
+        self.svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=self.mnu_path, deletion_open=True, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         host_word_delete(self.admin_dsn, "c1", must_not_undo_path=self.mnu_path)
         _, adel = self.svc.request("pc", "POST", "/api/press", _make_press("d_exec", "child_delete", {"child": "c1"}), role="keeper")
         self.assertEqual(adel["result"], "done")
@@ -1123,7 +1127,11 @@ class StoreH34Tests(unittest.TestCase):
                 host_restore_begins(self.admin_dsn, must_not_undo_path=self.mnu_path)
                 with db.connect(self.admin_dsn) as conn:
                     conn.execute("UPDATE app.device SET state = 'approved' WHERE id = 'phone'")
-                self.svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=self.mnu_path)
+                    conn.execute(
+                        "UPDATE app.device_session SET ended_at = NULL, expires_at = '2099-12-31T23:59:59Z'::timestamptz "
+                        "WHERE device_id = 'phone'"
+                    )
+                self.svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=self.mnu_path, device_cookies=test_device_cookies(self.admin_dsn))
                 for cid in ("c1", "c1_m"):
                     _, r_cn = self.svc.request(
                         "phone",

@@ -26,8 +26,15 @@ from studio.contract.play import format_result, load_case_files, play_case
 from studio.fake.service import Service as FakeService
 from studio.rules import parse_ts
 from studio.service import OutcomeUnknown, StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import (
+    apply_migration,
+    load_academy,
+    service_dsn_from_admin,
+    test_cookie_hash,
+    test_device_cookies,
+)
 from tests.pg import Cluster
+from tests.security_gate_suite import SecurityGateTests  # noqa: F401 — run all 5 security gates in store_a
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ACADEMY_PATH = REPO_ROOT / "studio" / "contract" / "invented" / "academy.json"
@@ -188,7 +195,11 @@ class _ContractAdapter:
             self.service.close()
         load_academy(self.admin_dsn, academy, clear=True)
         self.cluster.set_clock(now)
-        self.service = StoreService(self.svc_dsn, schema=self.schema)
+        self.service = StoreService(
+            self.svc_dsn,
+            schema=self.schema,
+            device_cookies=test_device_cookies(self.admin_dsn),
+        )
         return {"ok": True, "gen": 1, "now": now}
 
     def at(self, time_str: str) -> dict[str, Any]:
@@ -233,7 +244,8 @@ class StoreTests(unittest.TestCase):
     def setUp(self) -> None:
         load_academy(self.admin_dsn, self.academy, clear=True)
         self.cluster.set_clock("2027-01-11T12:00:00+09:00")
-        self.svc = StoreService(self.svc_dsn, schema=self.schema)
+        self.cookies = test_device_cookies(self.admin_dsn)
+        self.svc = StoreService(self.svc_dsn, schema=self.schema, device_cookies=self.cookies)
 
     def tearDown(self) -> None:
         self.svc.close()
@@ -365,7 +377,7 @@ class StoreTests(unittest.TestCase):
         barrier = threading.Barrier(2)
 
         def worker() -> dict[str, Any]:
-            sv = StoreService(self.svc_dsn, schema=self.schema)
+            sv = StoreService(self.svc_dsn, schema=self.schema, device_cookies=self.cookies)
             try:
                 barrier.wait(timeout=5)
                 _, ans = sv.request("phone", "POST", "/api/press", copy.deepcopy(body2))
@@ -425,7 +437,7 @@ class StoreTests(unittest.TestCase):
         self.cluster.set_clock("2027-01-11T12:40:05+09:00")
 
         def send(dev: str, body: dict[str, Any]) -> dict[str, Any]:
-            sv = StoreService(self.svc_dsn, schema=self.schema)
+            sv = StoreService(self.svc_dsn, schema=self.schema, device_cookies=self.cookies)
             try:
                 barrier.wait(timeout=5)
                 _, ans = sv.request(dev, "POST", "/api/press", body)
@@ -460,9 +472,10 @@ class StoreTests(unittest.TestCase):
             "import os, sys\n"
             "from studio import db\n"
             "from studio.service import StoreService\n"
+            "from tests.load_academy import test_cookie_hash\n"
             "from tests.test_store import _PauseConnWrapper\n"
             "dsn, pid, point, fd = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])\n"
-            "svc = StoreService(dsn, conn_factory=lambda d: _PauseConnWrapper(db.connect(d), point, fd))\n"
+            "svc = StoreService(dsn, conn_factory=lambda d: _PauseConnWrapper(db.connect(d), point, fd), device_cookies={'phone': test_cookie_hash('phone')})\n"
             "body = {\n"
             "  'press': pid, 'action': 'child_absent',\n"
             "  'input': {'child': 'c01', 'date': '2027-01-11', 'who_said': 'mother'},\n"
@@ -606,6 +619,7 @@ class StoreTests(unittest.TestCase):
         dropping = StoreService(
             self.svc_dsn,
             schema=self.schema,
+            device_cookies=self.cookies,
             conn_factory=lambda dsn: DroppingConn(db.connect(dsn), drop_on_commit=True),
         )
         try:
@@ -673,21 +687,23 @@ class StoreTests(unittest.TestCase):
                 conn.query("SELECT app._read_day_rows('2027-01-11'::date)")
             self.assertEqual(e_fn.exception.code, "42501")
 
-            session = {"device": "phone", "role": "head"}
+            session = {"device": "phone", "role": "head", "cookie_hash": self.cookies["phone"]}
             press = _make_press(
                 "bad_kind_01",
                 "child_absent",
                 {"child": "c01", "date": "2027-01-11", "who_said": "mother"},
             )
             with self.assertRaises(db.PGError) as e_kind:
-                conn.query(
-                    "SELECT api.commit($1::jsonb, $2::jsonb, $3::jsonb)",
-                    [
-                        session,
-                        press,
-                        {"list_issue": [{"id": "ill_iss", "day": "2027-01-11", "runs": []}]},
-                    ],
-                )
+                with conn.tx():
+                    conn.one("SELECT api.begin($1::jsonb, $2::jsonb)", [session, press])
+                    conn.query(
+                        "SELECT api.commit($1::jsonb, $2::jsonb, $3::jsonb)",
+                        [
+                            session,
+                            press,
+                            {"list_issue": [{"id": "ill_iss", "day": "2027-01-11", "runs": []}]},
+                        ],
+                    )
             self.assertEqual(e_kind.exception.code, "P0406")
 
             bad_press = _make_press("bad_act_01", "child_delete", {"child": "c01"}, was=None)
@@ -701,24 +717,42 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(e_unk.exception.code, "P0405")
 
     def test_10_device_cut_off_unknown_no_role_refused(self) -> None:
+        norole_cookie = test_cookie_hash("norole_dev")
         with db.connect(self.admin_dsn) as conn:
             conn.execute("UPDATE app.device SET state = 'cut_off' WHERE id = 'pc'")
             conn.execute("DELETE FROM app.role_grant WHERE person_id = 'u02'")
             conn.execute(
-                "INSERT INTO app.device(id, person_id, kind, state) VALUES ('norole_dev', 'u02', 'pc', 'approved')"
+                "INSERT INTO app.device(id, person_id, kind, state, cookie_hash, session_expires_at) "
+                "VALUES ('norole_dev', 'u02', 'pc', 'approved', decode($1, 'hex'), '2099-12-31T23:59:59Z'::timestamptz)",
+                [norole_cookie],
             )
+            conn.execute(
+                "INSERT INTO app.device_session(device_id, opened_at, last_seen, expires_at, ended_at) "
+                "VALUES ('norole_dev', '2020-01-01T00:00:00Z'::timestamptz, '2020-01-01T00:00:00Z'::timestamptz, "
+                "'2099-12-31T23:59:59Z'::timestamptz, NULL)"
+            )
+        self.svc._device_cookies["norole_dev"] = norole_cookie
 
         with db.connect(self.svc_dsn) as conn:
             with self.assertRaises(db.PGError) as e_cut:
-                conn.query("SELECT api.read($1::jsonb, 'day', '2027-01-11'::date)", [{"device": "pc"}])
+                conn.query(
+                    "SELECT api.read($1::jsonb, 'day', '2027-01-11'::date)",
+                    [{"device": "pc", "cookie_hash": self.cookies["pc"]}],
+                )
             self.assertEqual(e_cut.exception.code, "P0403")
 
             with self.assertRaises(db.PGError) as e_unk:
-                conn.query("SELECT api.read($1::jsonb, 'day', '2027-01-11'::date)", [{"device": "unknown_xyz"}])
+                conn.query(
+                    "SELECT api.read($1::jsonb, 'day', '2027-01-11'::date)",
+                    [{"device": "unknown_xyz", "cookie_hash": test_cookie_hash("unknown_xyz")}],
+                )
             self.assertEqual(e_unk.exception.code, "P0401")
 
             with self.assertRaises(db.PGError) as e_role:
-                conn.query("SELECT api.read($1::jsonb, 'day', '2027-01-11'::date)", [{"device": "norole_dev"}])
+                conn.query(
+                    "SELECT api.read($1::jsonb, 'day', '2027-01-11'::date)",
+                    [{"device": "norole_dev", "cookie_hash": norole_cookie}],
+                )
             self.assertEqual(e_role.exception.code, "P0404")
 
         st_cut, ans_cut = self.svc.request("pc", "GET", "/api/day/2027-01-11")

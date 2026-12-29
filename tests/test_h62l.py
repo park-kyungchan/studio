@@ -14,7 +14,7 @@ from studio.app_host import host_list_begin
 from studio.fake.service import Service as FakeService
 from studio.rules import entries_differ
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 from tests.test_table import DEVICE, EXCLUDED_NEEDS, PERIOD, WEEKDAY
 
@@ -193,7 +193,7 @@ class _PgEnv:
             conn.execute(f"UPDATE app.device SET person_id = '__pc_fixture__' WHERE id = '{DEVICE}'")
             conn.execute("UPDATE app.device SET person_id = '__pc_fixture__' WHERE id = 'dev_pc'")
         self.cluster.set_clock(start_time)
-        svc = StoreService(self.svc_dsn, must_not_undo_path=self.mnu)
+        svc = StoreService(self.svc_dsn, must_not_undo_path=self.mnu, device_cookies=test_device_cookies(self.admin_dsn))
         return svc, self.cluster.set_clock, svc.close
 
     def stop(self) -> None:

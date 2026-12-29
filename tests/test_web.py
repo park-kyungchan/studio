@@ -21,7 +21,7 @@ from typing import Any
 from studio import db
 from studio.app_host import host_device_approve, host_devices, host_list_begin, host_login_add, host_restore_begins
 from studio.web import create_app_server, refuse_tcp_address
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -604,7 +604,7 @@ class WebDoorTests(unittest.TestCase):
         from studio import db
         from studio.service import OutcomeUnknown, StoreService
 
-        svc = StoreService(self.svc_dsn, long_poll_timeout=0.1)
+        svc = StoreService(self.svc_dsn, long_poll_timeout=0.1, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             real_conn = svc._get_conn()
 

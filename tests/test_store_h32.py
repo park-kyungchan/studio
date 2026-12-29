@@ -21,9 +21,9 @@ from studio import db
 from studio.contract.check import load_schema
 from studio.contract.play import format_result, load_case_files, play_case
 from studio.fake.service import Service as FakeService
-from studio.rules import parse_ts
+from studio.rules import SHUT_ACTIONS, parse_ts
 from studio.service import OutcomeUnknown, StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -140,7 +140,7 @@ class _H32ContractAdapter:
         load_academy(self.admin_dsn, academy, clear=True)
         self._grant_pc_keeper_for_fixture()
         self.cluster.set_clock(now)
-        self.cluster.set_deletion_open(True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         self.service = StoreService(
             self.svc_dsn,
             schema=self.schema,
@@ -148,6 +148,7 @@ class _H32ContractAdapter:
             long_poll_timeout=0.5,
             deletion_open=True,
             open_all_actions=True,
+            device_cookies=test_device_cookies(self.admin_dsn),
         )
         return {"ok": True, "gen": 1, "now": now}
 
@@ -235,6 +236,8 @@ class StoreH32Tests(unittest.TestCase):
             self.mnu_path.unlink()
         host_list_begin(self.mnu_path)
         load_academy(self.admin_dsn, self.academy, clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
+        self.cluster.set_deletion_open(False)
         self.cluster.set_clock("2027-02-08T12:00:00+09:00")
         self.svc = StoreService(
             self.svc_dsn,
@@ -242,6 +245,7 @@ class StoreH32Tests(unittest.TestCase):
             must_not_undo_path=self.mnu_path,
             long_poll_timeout=0.5,
             open_all_actions=True,
+            device_cookies=test_device_cookies(self.admin_dsn),
         )
 
     def tearDown(self) -> None:
@@ -395,9 +399,9 @@ class StoreH32Tests(unittest.TestCase):
         _dump_db_bytes(self.cluster, backup_sql)
 
         # Host word + keeper deletes child
-        self.cluster.set_deletion_open(True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         self.svc.close()
-        self.svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=self.mnu_path, deletion_open=True, open_all_actions=True)
+        self.svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=self.mnu_path, deletion_open=True, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         st, _ = host_word_delete(self.admin_dsn, "c_del99", must_not_undo_path=self.mnu_path)
         self.assertEqual(st, 200)
         st, ans = self.svc.request("pc", "POST", "/api/press", _make_press("del_exec", "child_delete", {"child": "c_del99"}), role="keeper")
@@ -418,7 +422,7 @@ class StoreH32Tests(unittest.TestCase):
 
         # Approve phone so we can send old press about deleted child
         host_device_approve(self.admin_dsn, "phone", must_not_undo_path=self.mnu_path)
-        self.svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=self.mnu_path)
+        self.svc = StoreService(self.svc_dsn, schema=self.schema, must_not_undo_path=self.mnu_path, device_cookies=test_device_cookies(self.admin_dsn))
         _, old_ans = self.svc.request("phone", "POST", "/api/press", _make_press("del_old_press", "child_absent", {"child": "c_del99", "date": "2027-02-08"}, was="none", line=False))
         self.assertEqual((old_ans["result"], old_ans["child"]), ("gone", "c_del99"))
 
@@ -531,7 +535,7 @@ class StoreH32Tests(unittest.TestCase):
             load_academy(admin_dsn, self.academy, clear=True)
             svc_dsn = service_dsn_from_admin(admin_dsn)
             c.set_clock("2027-02-08T12:00:00+09:00")
-            svc = StoreService(svc_dsn, schema=self.schema)
+            svc = StoreService(svc_dsn, schema=self.schema, device_cookies=test_device_cookies(admin_dsn))
             try:
                 # First request succeeds
                 st, _ = svc.request("phone", "GET", "/api/session")

@@ -343,6 +343,85 @@ def append_must_not_undo(path: Path | str, entry: dict[str, Any]) -> dict[str, A
     return rec
 
 
+def append_must_not_undo_idempotent(path: Path | str, entry: dict[str, Any]) -> dict[str, Any]:
+    """Idempotently fsync-append one checksummed JSON line (skipping if exact sum already exists)."""
+    p = Path(path)
+    existing = read_entries(p)
+    rec = _normalize_entry(entry)
+    rec["sum"] = _mnu_line_sum(rec)
+    if any(e.get("sum") == rec["sum"] for e in existing):
+        return rec
+    line = (json.dumps(rec, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    fd = os.open(str(p), os.O_WRONLY | os.O_APPEND, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        # Re-read under lock to avoid duplicate appends across concurrent syncs.
+        existing_locked = read_entries(p)
+        if not any(e.get("sum") == rec["sum"] for e in existing_locked):
+            os.write(fd, line)
+            os.fsync(fd)
+    finally:
+        with suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    _fsync_dir(p)
+    return rec
+
+
+def expand_log_row_entries(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expand one app.must_not_undo_log row into normalized JSONL entry dict(s)."""
+    kind = row.get("kind")
+    payload = row.get("payload") or {}
+    at_val = payload.get("at") or row.get("recorded_at")
+    if kind == "delete":
+        children = payload.get("children")
+        if isinstance(children, list) and children:
+            cids = sorted({str(c) for c in children if c})
+        elif payload.get("child"):
+            cids = [str(payload["child"])]
+        else:
+            cids = []
+        return [{"kind": "delete", "child": cid, "at": at_val} for cid in cids]
+    if kind in ("device_off", "device_ok"):
+        return [{"kind": kind, "device": str(payload["device"]), "at": at_val}]
+    if kind == "stop":
+        return [{
+            "kind": "stop",
+            "level": str(payload.get("level") or "all"),
+            "reason": str(payload.get("reason") or "incident"),
+            "at": at_val,
+        }]
+    if kind == "go_on":
+        entry: dict[str, Any] = {
+            "kind": "go_on",
+            "level": str(payload.get("level") or "all"),
+            "at": at_val,
+        }
+        if payload.get("reason") is not None:
+            entry["reason"] = str(payload["reason"])
+        return [entry]
+    raise MustNotUndoError(f"must_not_undo_unknown_kind:{kind}")
+
+
+def sync_log_rows_to_file(
+    host_path: Path | str,
+    rows: list[dict[str, Any]],
+    *,
+    copy_place: Any = None,
+) -> list[int]:
+    """Synchronously fsync-append pending app.must_not_undo_log rows to host_path (and copy_place if set)."""
+    if not rows:
+        return []
+    synced_seqs: list[int] = []
+    for row in rows:
+        for entry in expand_log_row_entries(row):
+            append_must_not_undo_idempotent(host_path, entry)
+        synced_seqs.append(int(row["seq"]))
+    if copy_place is not None:
+        sync_to_copy_place(host_path, copy_place, best_effort=False)
+    return synced_seqs
+
+
 def sync_state_path(host_path: Path | str) -> Path:
     p = Path(host_path)
     return p.parent / f".{p.name}.sync.json"

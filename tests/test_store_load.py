@@ -29,7 +29,7 @@ from studio import db
 from studio.fake.service import Service as FakeService
 from studio.rules import WEEKDAYS, parse_ts
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -468,7 +468,7 @@ class StoreLoadTests(unittest.TestCase):
         sample_child = wd_children[0]
 
         self.cluster.set_clock(f"{target_day}T16:00:00+09:00")
-        svc = StoreService(self.svc_dsn)
+        svc = StoreService(self.svc_dsn, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             st, day0 = svc.request("phone", "GET", f"/api/day/{target_day}")
             self.assertEqual(st, 200)
@@ -552,7 +552,7 @@ class StoreLoadTests(unittest.TestCase):
             d for d in reversed(self.days[:-1]) if WEEKDAYS[date.fromisoformat(d).weekday()] == target_wd
         )
         self.cluster.set_clock(f"{day_1y}T16:00:00+09:00")
-        svc = StoreService(self.svc_dsn)
+        svc = StoreService(self.svc_dsn, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             # Warm + measure 1-year GET /api/day
             for _ in range(10):
@@ -639,7 +639,7 @@ class StoreLoadTests(unittest.TestCase):
             )
             fake = FakeService(fake_academy, f"{corr_day}T15:00:00+09:00")
             c.set_clock(f"{corr_day}T15:00:00+09:00")
-            svc = StoreService(svc_dsn)
+            svc = StoreService(svc_dsn, device_cookies=test_device_cookies(admin_dsn))
             try:
                 corr_press = {
                     "press": "old_corr_40d",
