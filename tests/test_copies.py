@@ -2460,6 +2460,238 @@ sys.exit(0)
         self.assertIn(kept, st_after.get("proved_at", {}))
         self.assertIn(kept, st_after.get("archive_meta", {}))
 
+    def test_34_opus5a_files_archive_on_new_raw_file_within_24h(self) -> None:
+        from studio import db
+
+        with db.connect(self.src_dsn) as conn:
+            conn.exec_script((REPO_ROOT / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8"))
+
+        copies = self._copies_mod()
+        settings = copies.load_settings(self.settings_path)
+        t0 = datetime(2027, 1, 14, 1, 0, tzinfo=timezone.utc)
+        r0 = copies.run_due(settings, now=t0, runner=self.runner)
+        self.assertTrue(r0["ok"], r0)
+        self.assertEqual(len([p for p in self._list_archives() if "-files." in p.name]), 1)
+
+        # Add a new blob referenced by raw.file well within 24h.
+        blob_bytes = b"new-intake-blob-opus5a"
+        blob_sha = hashlib.sha256(blob_bytes).hexdigest()
+        blob_path = self.data_dir / "files" / blob_sha[:2] / blob_sha
+        blob_path.parent.mkdir(parents=True, exist_ok=True)
+        blob_path.write_bytes(blob_bytes)
+        with db.connect(self.src_dsn) as conn:
+            imp_row = conn.one(
+                "INSERT INTO raw.import (source, actor, purpose, state, committed_at) "
+                "VALUES ('test', 'test', 'opus5a', 'committed', now()) RETURNING id::text;"
+            )
+            assert imp_row is not None
+            conn.query(
+                "INSERT INTO raw.file (import_id, rel_path, sha256, size_bytes, kind, read_status, place_status) "
+                "VALUES ($1::uuid, 'intake.bin', $2, $3::bigint, 'other', 'unread', 'present');",
+                [imp_row[0], blob_sha, len(blob_bytes)],
+            )
+
+        r1 = copies.run_due(settings, now=t0 + timedelta(hours=1), runner=self.runner)
+        self.assertTrue(r1["ok"], r1)
+        self.assertIn("archive", r1)
+        self.assertIn("files_archive", r1)
+        self.assertEqual(len([p for p in self._list_archives() if "-files." in p.name]), 2)
+
+        self._start_dst()
+        restore_into = self.tmp / "restore-opus5a"
+        restore_into.mkdir(exist_ok=True)
+        rr = copies.restore_copy(
+            settings,
+            str(self.copy_place / r1["archive"]),
+            files_archive=str(self.copy_place / r1["files_archive"]),
+            into=restore_into,
+            container="dst-pg",
+            gnupghome=self.gpg_home,
+            runner=self.runner,
+        )
+        self.assertTrue(rr["ok"], rr)
+        self.assertEqual((restore_into / "files" / blob_sha[:2] / blob_sha).read_bytes(), blob_bytes)
+
+    def test_34_opus5b_symlink_root_and_unreadable_dir(self) -> None:
+        import errno
+
+        copies = self._copies_mod()
+        settings = copies.load_settings(self.settings_path)
+        t0 = datetime(2027, 1, 14, 2, 0, tzinfo=timezone.utc)
+
+        # 1. Symlinked files or inbox root (including dangling) raises hard CopyError even with skip_bad.
+        real_inbox = self.data_dir / "inbox"
+        moved_inbox = self.tmp / "moved-inbox"
+        real_inbox.rename(moved_inbox)
+        real_inbox.symlink_to(moved_inbox)
+        try:
+            with self.assertRaisesRegex(copies.CopyError, "must not be a symlink"):
+                copies._walk_data_subdir(real_inbox, validate_prefix="inbox", skip_bad={})
+            with self.assertRaisesRegex(copies.CopyError, "must not be a symlink"):
+                copies.run_due(settings, now=t0, runner=self.runner)
+            # DB copy MUST still have been created before the files check failed.
+            self.assertGreaterEqual(sum(1 for p in self._list_archives() if "-db." in p.name), 1)
+            real_inbox.unlink()
+            real_inbox.symlink_to(self.tmp / "does-not-exist-dangling")
+            with self.assertRaisesRegex(copies.CopyError, "must not be a symlink"):
+                copies._walk_data_subdir(real_inbox, validate_prefix="inbox", skip_bad={})
+        finally:
+            real_inbox.unlink(missing_ok=True)
+            moved_inbox.rename(real_inbox)
+
+        # 2. Unreadable dir (EACCES / EIO) while walking returns ok: False without leaking dir name,
+        #    keeps DB copy, does not advance files_fingerprint, and exits non-zero from CLI.
+        secret_dir = real_inbox / "secret-child-dir-opus5b"
+        secret_dir.mkdir(exist_ok=True)
+        real_walk = os.walk
+
+        def fake_walk(top, *args, **kwargs):
+            onerror = kwargs.get("onerror")
+            if onerror is not None and str(top) == str(real_inbox.resolve()):
+                onerror(PermissionError(errno.EACCES, "Permission denied", str(secret_dir)))
+            return real_walk(top, *args, **kwargs)
+
+        db_before = sum(1 for p in self._list_archives() if "-db." in p.name)
+        files_before = sum(1 for p in self._list_archives() if "-files." in p.name)
+        with mock.patch.object(os, "walk", side_effect=fake_walk):
+            res = copies.run_due(settings, now=t0 + timedelta(hours=1), runner=self.runner)
+        self.assertFalse(res["ok"], res)
+        self.assertIn("error", res)
+        self.assertIn(str(errno.EACCES), str(res["error"]))
+        self.assertNotIn("secret-child-dir-opus5b", json.dumps(res))
+        self.assertGreater(sum(1 for p in self._list_archives() if "-db." in p.name), db_before)
+        self.assertEqual(sum(1 for p in self._list_archives() if "-files." in p.name), files_before)
+        st = copies._read_state(copies.make_store(settings), repair=False)
+        self.assertNotIn("files_fingerprint", st)
+
+        stdout_buf = io.StringIO()
+        with (
+            mock.patch.object(copies, "DockerContainer", return_value=self.runner),
+            mock.patch.object(os, "walk", side_effect=fake_walk),
+            mock.patch("sys.stdout", stdout_buf),
+        ):
+            rc = copies.main(["due", "--settings", str(self.settings_path), "--now", "2027-01-14T04:00:00Z"])
+        self.assertEqual(rc, 1)
+        cli_out = json.loads(stdout_buf.getvalue().strip())
+        self.assertFalse(cli_out["ok"])
+        self.assertNotIn("secret-child-dir-opus5b", json.dumps(cli_out))
+
+    def test_34_opus5c_rclone_delete_archive_checks_rc_and_tidy_order(self) -> None:
+        copies = self._copies_mod()
+        rc_conf = self.tmp / "rclone-opus5c.conf"
+        rc_conf.write_text("[rem]\n", encoding="utf-8")
+        rstore = copies.RcloneCopyStore("rem:studio-enc", str(rc_conf))
+        arc_name = "20270101T000000Z-000001-db.tar.zst.gpg"
+
+        # 1. Failing rc on archive deletefile raises CopyError.
+        with mock.patch.object(rstore, "_run", return_value=subprocess.CompletedProcess([], 1, b"", b"")):
+            with self.assertRaisesRegex(copies.CopyError, "failed to delete archive from copy place"):
+                rstore.delete_archive(arc_name)
+
+        # 2. Succeeding rc on archive, failing rc on sidecar raises CopyError.
+        with mock.patch.object(
+            rstore,
+            "_run",
+            side_effect=[
+                subprocess.CompletedProcess([], 0, b"", b""),
+                subprocess.CompletedProcess([], 1, b"", b""),
+            ],
+        ):
+            with self.assertRaisesRegex(copies.CopyError, "failed to delete archive from copy place"):
+                rstore.delete_archive(arc_name)
+
+        # 3. rc 3 / 4 (not found) are accepted on both calls.
+        with mock.patch.object(
+            rstore,
+            "_run",
+            side_effect=[
+                subprocess.CompletedProcess([], 3, b"", b""),
+                subprocess.CompletedProcess([], 4, b"", b""),
+            ],
+        ):
+            rstore.delete_archive(arc_name)
+
+        # 4. _tidy_copies_unlocked leaves archive unremoved in state when delete_archive raises.
+        settings = copies.load_settings(self.settings_path)
+        lstore = copies.make_store(settings)
+        base = datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc)
+        items = [
+            {
+                "name": f"202701{i + 1:02d}T000000Z-{i + 1:06d}-db.tar.zst.gpg",
+                "kind": "db",
+                "at": base + timedelta(days=i * 10),
+                "size": 10,
+                "whole": True,
+                "seq": i + 1,
+            }
+            for i in range(9)
+        ]
+        stale = items[0]["name"]
+        items.reverse()
+        proved_map = {x["name"]: copies._format_utc(x["at"]) for x in items}
+        copies._write_state(lstore, {"proved_at": proved_map, "archive_meta": {x["name"]: {"at": copies._format_utc(x["at"])} for x in items}})
+        with (
+            mock.patch.object(copies, "_inspect_archives", return_value=(items, [], proved_map)),
+            mock.patch.object(lstore, "delete_archive", side_effect=copies.CopyError("failed to delete archive from copy place")),
+        ):
+            with self.assertRaisesRegex(copies.CopyError, "failed to delete archive from copy place"):
+                copies.tidy_copies(settings, now=base + timedelta(days=200), store=lstore)
+        st_after = copies._read_state(lstore, repair=False)
+        self.assertIn(stale, st_after.get("proved_at", {}))
+        self.assertIn(stale, st_after.get("archive_meta", {}))
+
+    def test_34_opus5d_tidy_exit_code_and_due_last_tidy_at(self) -> None:
+        copies = self._copies_mod()
+        settings = copies.load_settings(self.settings_path)
+        store = copies.make_store(settings)
+
+        # 1. CLI tidy exits 1 when ok=False and 0 when ok=True.
+        bad_tidy = {
+            "ok": False,
+            "removed": 0,
+            "kept": 1,
+            "protected_readable": 1,
+            "reason": "read_error",
+            "read_errors": 1,
+            "message": "cannot read archive(s) now; nothing removed",
+        }
+        buf_bad = io.StringIO()
+        with (
+            mock.patch.object(copies, "tidy_copies", return_value=bad_tidy),
+            mock.patch("sys.stdout", buf_bad),
+        ):
+            rc_bad = copies.main(["tidy", "--settings", str(self.settings_path)])
+        self.assertEqual(rc_bad, 1)
+        self.assertFalse(json.loads(buf_bad.getvalue().strip())["ok"])
+
+        buf_ok = io.StringIO()
+        good_tidy = {"ok": True, "removed": 0, "kept": 1, "protected_readable": 1}
+        with (
+            mock.patch.object(copies, "tidy_copies", return_value=good_tidy),
+            mock.patch("sys.stdout", buf_ok),
+        ):
+            rc_ok = copies.main(["tidy", "--settings", str(self.settings_path)])
+        self.assertEqual(rc_ok, 0)
+        self.assertTrue(json.loads(buf_ok.getvalue().strip())["ok"])
+
+        # 2. run_due does NOT advance last_tidy_at when tidy returns ok=False, and surfaces ok=False + error.
+        t0 = datetime(2027, 1, 14, 10, 0, tzinfo=timezone.utc)
+        with mock.patch.object(copies, "tidy_copies", return_value=bad_tidy):
+            res_fail = copies.run_due(settings, now=t0, runner=self.runner, store=store)
+        self.assertFalse(res_fail["ok"], res_fail)
+        self.assertIn("cannot read archive(s)", str(res_fail.get("error", "")))
+        st_fail = copies._read_state(store, repair=False)
+        self.assertNotIn("last_tidy_at", st_fail)
+
+        # 10 min later, tidy MUST retry; when it succeeds, last_tidy_at IS set.
+        t1 = t0 + timedelta(minutes=10)
+        with mock.patch.object(copies, "tidy_copies", return_value=good_tidy) as m_tidy:
+            res_ok = copies.run_due(settings, now=t1, runner=self.runner, store=store)
+        m_tidy.assert_called_once()
+        self.assertTrue(res_ok["ok"], res_ok)
+        st_ok = copies._read_state(store, repair=False)
+        self.assertEqual(st_ok.get("last_tidy_at"), copies._format_utc(t1))
+
 
 class TestH58Copies(unittest.TestCase):
     def _make_store_and_settings(self, tmp: Path) -> tuple[dict[str, Any], Any]:
