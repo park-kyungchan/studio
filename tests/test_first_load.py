@@ -530,7 +530,7 @@ def _make_old_helper_snapshot(dsn: str, svc_dsn: str, schema: dict[str, Any], ac
                      rk, rp, rec.get("source", "table"), ur.get("source", "table"), ur.get("at"),
                      bool(ur.get("please_look", False)), ur["from"], ur.get("to")],
                 )
-    cookies = seed_test_device_sessions(admin_dsn)
+    cookies = seed_test_device_sessions(dsn)
     svc = StoreService(svc_dsn, schema=schema, device_cookies=cookies)
     try:
         st1, p1 = svc.request("phone", "GET", "/api/day/2027-01-11", role="head")
