@@ -1,6 +1,6 @@
 // The van lists of one day. Pure: no screen, no clock of its own. README.md beside this file says how to extend it.
-// day = { v: 1, date, from, next, kids: { id: { text, state, of? } }, runs: [{ id, head, off, kids: [id] }], base, sent, copied, before, past }
-//   kids    one line as she wrote it. state: 'on' | 'off' (does not ride today) | 'lost' (fell out of a list, she has not decided). Every kid stands in exactly one run, whatever its state
+// day = { v: 1, date, from, next, kids: { id: { text, state, of?, then? } }, runs: [{ id, head, off, kids: [id] }], base, sent, copied, before, past }
+//   kids    one line as she wrote it. state: 'on' | 'off' (does not ride today; then: rode only on the day this one started from) | 'lost' (fell out of a list, she has not decided). Every kid stands in exactly one run, whatever its state
 //   base    the lists before the changes of today: [{ id, head, kids: [[id, text]] }]. The next same weekday starts from these; who only stays away stands in them too
 //   sent    { run id: snap() } what the chat says, because she said that she sent it; copied: the text on the clipboard of which she has not said it yet
 export const KEY = 'studio-list/', DRAFT = 'studio-list-draft', BROKEN = 'studio-list-broken/';
@@ -8,22 +8,22 @@ export const KEY = 'studio-list/', DRAFT = 'studio-list-draft', BROKEN = 'studio
 // ---- her text: a line with a time and a van is a heading, every other line is one kid, nothing is dropped without being named
 const clean = s => String(s ?? '').normalize('NFC').replace(/[\u200b\u200e\u200f\u2060\ufeff]/g, '').trim();
 const FROM_PC = /^\[[^\]]+\] \[(?:오전|오후) \d{1,2}:\d\d\] ?/;               // what KakaoTalk on a PC puts before each message
-const NOBODY = '(타는 아이 없어요)', OURS = /^(?:\[바뀜\]|❌|⭕|✏️|⏰|⛔|↕️|\(타는 아이 없어요\)|-{5,})/u;     // what textOf() wrote on top of an earlier text
-const TIME = /(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?/;
+const NOBODY = '(타는 아이 없어요)', OURS = /^(?:\[(?:늦게 )?바뀜\]|❌|⭕|✏️|⏰|⛔|↕️|\(타는 아이 없어요\)|-{5,})/u;     // what textOf() wrote on top of an earlier text
+const TIME = /(\d{1,2})(?:\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?|:(\d\d))/, HALF_HEAD = line => /\d\s*호차/.test(line) && !/[(（]/.test(line);
 export const isHead = line => line.length <= 20 && !/[(（]/.test(line) && TIME.test(line) && (/\d\s*호/.test(line) || !clean(line.replace(TIME, '')));
-// -> { runs: [{ head, lines }], stray: [line] }; stray: lines above the first heading, nobody knows their van
+// -> { runs: [{ head, lines }], stray: [line] }; stray: lines above the first heading, or under one whose time cannot be read: nobody knows their van
 export function parse(text) {
   const runs = [], stray = []; let run = null;
   for (const raw of String(text ?? '').split(/\r\n|[\n\r\u2028\u2029]/)) {
     let line = clean(raw); if (FROM_PC.test(line)) { run = null; line = clean(line.replace(FROM_PC, '')); }
     if (!line || OURS.test(line)) continue;
-    if (isHead(line)) runs.push(run = { head: line, lines: [] }); else (run ? run.lines : stray).push(line);
+    if (isHead(line)) runs.push(run = { head: line, lines: [] }); else { if (HALF_HEAD(line)) run = null; (run ? run.lines : stray).push(line); }
   }
   return { runs, stray };
 }
 // minutes after midnight; the vans go from noon to the evening, so 1 to 7 is the afternoon. null: no time in it
-export function minutes(head) { const m = TIME.exec(head); return m && (m[1] % 12 + (m[1] % 12 < 8 ? 12 : 0)) * 60 + (m[3] ? 30 : +(m[2] ?? 0)); }
-export const retimed = (head, at) => head.replace(TIME, (Math.floor(at / 60) % 12 || 12) + '시' + (at % 60 ? at % 60 + '분' : ''));
+export function minutes(head) { const m = TIME.exec(head); return m && (m[1] % 12 + (m[1] % 12 < 8 ? 12 : 0)) * 60 + (m[3] ? 30 : +(m[2] ?? m[4] ?? 0)); }
+export const retimed = (head, at) => head.replace(TIME, (...m) => (Math.floor(at / 60) % 12 || 12) + (m[4] ? ':' + String(at % 60).padStart(2, '0') : '시' + (at % 60 ? at % 60 + '분' : '')));
 const van = head => /(\d+)\s*호/.exec(head)?.[1] ?? '';
 const sameRun = (a, b) => a === b || (minutes(a) != null && minutes(a) === minutes(b) && van(a) === van(b));
 export { van };
@@ -57,16 +57,21 @@ const apart = (d, id, some) => {
   const run = holder(d, id), one = born(d, without(kid.text, rest), run.id, run.kids[run.kids.indexOf(id) + 1]), was = kid.text;
   kid.text = without(was, some); d.kids[one].of = { id, was, rest: kid.text }; return one;
 };
+const ride = (d, id) => { d.kids[id].state = 'on'; delete d.kids[id].then; };
 const called = (day, id, some) => some?.length ? some.join(' ') : front(day.kids[id].text);
 export const off = (day, id, some) => change(day, called(day, id, some) + ' 안 타요', d => { d.kids[apart(d, id, some)].state = 'off'; });
 export const on = (day, id) => change(day, called(day, id) + ' 다시 타요', d => {
   const { of } = d.kids[id], first = d.kids[of?.id];
-  if (first?.state === 'on' && first.text === of.rest && holder(d, id) === holder(d, of.id)) { first.text = of.was; const r = holder(d, id); r.kids = r.kids.filter(k => k !== id); delete d.kids[id]; } else d.kids[id].state = 'on';
+  if (first?.state === 'on' && first.text === of.rest && holder(d, id) === holder(d, of.id)) { first.text = of.was; const r = holder(d, id); r.kids = r.kids.filter(k => k !== id); delete d.kids[id]; } else ride(d, id);
 });
-export const move = (day, id, run, before, some) => change(day, called(day, id, some) + ' 옮기기', d => { const one = apart(d, id, some); if (before === one) return false; d.kids[one].state = 'on'; put(d, one, run, before); });
+export const move = (day, id, run, before, some) => change(day, called(day, id, some) + ' 옮기기', d => { const one = apart(d, id, some); if (before === one) return false; ride(d, one); put(d, one, run, before); });
+// all who lost their van go the same way: into one van, or nowhere (run: null)
+export const together = (day, ids, run) => change(day, run ? '모두 옮기기' : '모두 안 타요', d => { for (const id of ids) if (run) { ride(d, id); put(d, id, run); } else d.kids[id].state = 'off'; });
+// the same words before the bracket on another van of today: the same child fetched and brought home, or another one. She is asked
+export const others = (day, text, id) => day.runs.filter(r => !r.off).flatMap(r => r.kids).filter(k => k !== id && day.kids[k].state === 'on' && front(day.kids[k].text) === front(text));
 export const add = (day, run, text, before) => clean(text) ? change(day, front(clean(text)) + ' 넣기', d => {
   const again = Object.keys(d.kids).map(Number).find(id => d.kids[id].text === clean(text) && (d.kids[id].state !== 'on' || holder(d, id).off));      // she does not ride, or fell out: the same child comes back
-  if (again) { d.kids[again].state = 'on'; put(d, again, run, before); } else born(d, clean(text), run, before);
+  if (again) { ride(d, again); put(d, again, run, before); } else born(d, clean(text), run, before);
 }) : null;
 // away: the words that left the line are another child and wait for her decision
 export const edit = (day, id, text, away) => clean(text) && clean(text) !== day.kids[id].text ? change(day, called(day, id) + ' 고치기', d => {
@@ -85,7 +90,7 @@ export const paste = (day, runs) => runs.length ? change(day, '글 붙여 넣기
     old.filter(id => d.kids[id].state === 'on').forEach(id => { d.kids[id].state = 'lost'; }); Object.assign(run, { head, off: false, kids: old });
     for (const [text, id] of now) {
       const again = id ?? Object.keys(d.kids).map(Number).find(k => d.kids[k].text === text && d.kids[k].state !== 'on');
-      if (again) { Object.assign(d.kids[again], { text, state: 'on' }); put(d, again, run.id); } else born(d, text, run.id);
+      if (again) { d.kids[again].text = text; ride(d, again); put(d, again, run.id); } else born(d, text, run.id);
     }
     if (fresh && !d.from) d.base.push(whole(d, run));
   }
@@ -97,16 +102,17 @@ export const sorted = day => [...day.runs].sort((a, b) => (minutes(a.head) ?? 0)
 
 // ---- the chat: what it says, how today differs from it, the text
 const riders = (day, run) => run.off ? [] : run.kids.filter(id => day.kids[id].state === 'on');
-const whole = (day, run) => ({ id: run.id, head: run.head, kids: run.kids.map(id => [id, day.kids[id].text]) });
+const whole = (day, run) => ({ id: run.id, head: run.head, kids: run.kids.filter(id => !day.kids[id].then).map(id => [id, day.kids[id].text]) });
 const snap = (day, run) => ({ head: run.head, off: run.off, kids: riders(day, run).map(id => [id, day.kids[id].text]) });
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // 'new' (the chat has no text of it), 'same', 'changed', 'none' (does not go, and nobody was told of it)
 export const status = (day, run) => { const s = day.sent[run.id]; return !s ? run.off ? 'none' : 'new' : same(s, snap(day, run)) ? 'same' : 'changed'; };
 export const toSend = day => { const of = s => sorted(day).filter(r => status(day, r) === s).map(r => r.id), changed = of('changed'); return changed.length ? { changed: true, ids: changed } : { changed: false, ids: of('new') }; };
 // what stands on top: whoever was taken out, was added or reads otherwise since the text she last sent
-export function top(day, run) {
+export const LATE = 20;                                                        // minutes before the departure
+export function top(day, run, now) {
   const s = day.sent[run.id], n = snap(day, run); if (!s || same(s, n)) return [];
-  if (n.off) return ['[바뀜] ' + s.head, '⛔ 오늘 안 가요'];
+  const left = now ? minutesTo(run, now) : null, mark = left != null && left < LATE ? '[늦게 바뀜] ' : '[바뀜] '; if (n.off) return [mark + s.head, '⛔ 오늘 안 가요'];
   const was = new Map(s.kids), is = new Map(n.kids), out = [], more = [], other = [];
   for (const [id, text] of was) {
     const to = day.kids[id]?.state === 'on' && holder(day, id);
@@ -116,20 +122,30 @@ export function top(day, run) {
   }
   for (const [id, text] of is) if (!was.has(id)) more.push('⭕ 추가: ' + text);
   const both = m => [...m.keys()].filter(id => was.has(id) && is.has(id));
-  return ['[바뀜] ' + n.head, ...(s.off ? ['⭕ 다시 가요'] : []), ...(s.head !== n.head ? ['⏰ 시각: ' + s.head + ' → ' + n.head] : []), ...out, ...more, ...other, ...(same(both(was), both(is)) ? [] : ['↕️ 순서가 바뀌었어요'])];
+  return [mark + n.head, ...(s.off ? ['⭕ 다시 가요'] : []), ...(s.head !== n.head ? ['⏰ 시각: ' + s.head + ' → ' + n.head] : []), ...out, ...more, ...other, ...(same(both(was), both(is)) ? [] : ['↕️ 순서가 바뀌었어요'])];
 }
-export function textOf(day, ids) {
-  const runs = sorted(day).filter(r => ids.includes(r.id)), tops = runs.map(r => top(day, r)).filter(t => t.length);
+export function textOf(day, ids, now) {
+  const runs = sorted(day).filter(r => ids.includes(r.id)), tops = runs.map(r => top(day, r, now)).filter(t => t.length);
   return [...tops, ...runs.filter(r => !r.off).map(r => { const kids = snap(day, r).kids.map(k => k[1]); return [r.head, ...(kids.length ? kids : [NOBODY])]; })].map(b => b.join('\n')).join('\n\n');
 }
-export const copied = (day, ids, now) => ({ ...day, before: null, copied: { at: now.toISOString(), text: textOf(day, ids), runs: Object.fromEntries(day.runs.filter(r => ids.includes(r.id)).map(r => [r.id, snap(day, r)])) } });
+export const copied = (day, ids, now) => ({ ...day, before: null, copied: { at: now.toISOString(), text: textOf(day, ids, now), runs: Object.fromEntries(day.runs.filter(r => ids.includes(r.id)).map(r => [r.id, snap(day, r)])) } });
 export const told = (day, yes) => day.copied && { ...day, sent: yes ? { ...day.sent, ...day.copied.runs } : day.sent, copied: null, before: yes ? { sent: day.sent, copied: day.copied } : null };
+// she pasted what stands in the chat already
+export const heard = (day, ids) => ({ ...day, sent: { ...day.sent, ...Object.fromEntries(day.runs.filter(r => ids.includes(r.id)).map(r => [r.id, snap(day, r)])) } });
 export const untold = day => day.before && { ...day, ...day.before, before: null };
 export const minutesTo = (run, now) => { const at = minutes(run.head); return at == null ? null : at - now.getHours() * 60 - now.getMinutes(); };
 
 // ---- the next same weekday: from the lists before the changes of that day; what was changed only then is named, and she says what holds again
 const inBase = (day, id) => day.base.find(r => r.kids.some(k => k[0] === id)), root = (day, id) => { const of = day.kids[id].of; return of && day.kids[of.id] ? root(day, of.id) : id; };
-export const leaves = (day, id) => day.kids[id].state === 'off' && inBase(day, id) ? change(day, called(day, id) + ' 앞으로도 안 타요', d => { for (const r of d.base) r.kids = r.kids.filter(k => k[0] !== id); }) : null;
+// What is so today is so from now on: the usual list takes the child as it is. Not for half a line, and only onto a van that goes every week
+export function keep(day, id) {
+  const kid = day.kids[id], run = holder(day, id), from = inBase(day, id); if (kid.state === 'lost' || kid.of || Object.values(day.kids).some(k => k.of?.id === id) || !day.base.some(r => r.id === run.id)) return null;
+  if (kid.state === 'off' ? !from : from?.id === run.id && from.kids.some(k => k[0] === id && k[1] === kid.text)) return null;
+  return change(day, called(day, id) + ' 앞으로도', d => {
+    for (const r of d.base) r.kids = r.kids.filter(k => k[0] !== id); if (kid.state === 'off') return;
+    const to = d.base.find(r => r.id === run.id), next = run.kids.slice(run.kids.indexOf(id) + 1).map(n => to.kids.findIndex(k => k[0] === n)).find(i => i >= 0); to.kids.splice(next ?? to.kids.length, 0, [id, kid.text]);
+  });
+}
 // -> [{ key, head, name?, say }]; one line that became two is one item: half of it chosen would lose a child or double it
 export function onlyThen(day) {
   const items = new Map(), put = (key, head, name, say) => { const i = items.get(key) ?? { key, head, name, say: [] }; i.say.push(...say); if (i.say.length) items.set(key, i); };
@@ -138,7 +154,7 @@ export function onlyThen(day) {
     for (const id of run.kids) {
       const kid = day.kids[id], from = inBase(day, id), first = root(day, id), source = inBase(day, first), old = from?.kids.find(k => k[0] === id)[1];
       if (kid.state === 'lost') continue;
-      if (from) put('k' + id, from.head, old, [...(kid.state === 'off' ? ['안 탔어요'] : from.id !== run.id ? [run.head + '에 탔어요'] : []), ...(old !== kid.text ? ['고침: ' + kid.text] : [])]);
+      if (from) put('k' + id, from.head, old, [...(kid.state === 'off' ? ['안 탔어요'] : from.id !== run.id ? [run.head + '에 탔어요'] : []), ...(old !== kid.text && !Object.values(day.kids).some(k => k.of?.id === id) ? ['고침: ' + kid.text] : [])]);
       else if (source && first !== id) put('k' + first, source.head, source.kids.find(k => k[0] === first)[1], [front(kid.text) + (kid.state === 'off' ? ' 안 탔어요' : ' ' + run.head + '에 탔어요')]);
       else if (was && kid.state === 'on') put('k' + id, run.head, kid.text, ['추가']);
     }
@@ -153,8 +169,10 @@ export const start = (day, old, chosen = []) => change(day, '명단으로 시작
   for (const run of old.runs) {
     const all = chosen.includes('r' + run.id) && !old.base.some(r => r.id === run.id); if (chosen.includes('r' + run.id)) Object.assign(at(run), { head: run.head, off: run.off });
     run.kids.forEach((id, i) => {
-      const { text, state } = old.kids[id]; if (state === 'lost' || !(chosen.includes('k' + root(old, id)) || (all && state === 'on' && !d.kids[id]))) return;
-      const to = at(run); d.kids[id] = { text, state }; put(d, id, run.id, run.kids.slice(i + 1).find(k => to.kids.includes(k)));
+      const { text, state } = old.kids[id], fresh = state === 'on' && !d.kids[id], picked = chosen.includes('k' + root(old, id)) || (all && fresh);
+      if (state === 'lost' || !(picked || (fresh && !inBase(old, root(old, id)) && old.base.some(r => r.id === run.id)))) return;
+      const to = at(run); d.kids[id] = picked ? { text, state } : { text, state: 'off', then: true };        // who was added only then hangs there as a hook, in sight
+      put(d, id, run.id, run.kids.slice(i + 1).find(k => to.kids.includes(k)));
     });
   }
   d.base = d.runs.map(r => whole(d, r));

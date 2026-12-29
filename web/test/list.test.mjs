@@ -71,11 +71,27 @@ test('the next week starts from the lists before the changes of that day; what s
   const some = L.start(L.empty(NEXT), old, L.onlyThen(old).filter(o => !/하람/.test(o.name)).map(o => o.key));
   assert.equal(text(some), '4시30분 1호차\n별하(정문)\n다솔(태권도)\n가온 소담(203동할머니)\n\n4시30분 2호차\n하람(정문)\n새론(105동)\n\n5시10분 1호차\n이든(공부방)');
   const third = L.start(L.empty('2027-01-19'), some); assert.equal(text(third), text(some).replace('4시30분 1호차\n', '4시30분 1호차\n누리(101동엄마)\n'), 'what held again holds from then on, but a child that only stayed away twice is back');
-  assert.doesNotMatch(text(L.start(L.empty('2027-01-19'), L.leaves(some, kid(some, '누리')))), /누리/, 'until she says that it stays away for good');
-  const half = L.move(open(), kid(open(), '가온 소담'), run(open(), '5시 1호차').id, null, ['소담']), items = L.onlyThen(half); assert.deepEqual(items.map(o => [o.name, o.say]), [['가온 소담(203동할머니)', '고침: 가온(203동할머니), 소담 5시 1호차에 탔어요']]);
+  assert.doesNotMatch(text(L.start(L.empty('2027-01-19'), L.keep(some, kid(some, '누리')))), /누리/, 'until she says that it stays away for good');
+  const half = L.move(open(), kid(open(), '가온 소담'), run(open(), '5시 1호차').id, null, ['소담']), items = L.onlyThen(half); assert.deepEqual(items.map(o => [o.name, o.say]), [['가온 소담(203동할머니)', '소담 5시 1호차에 탔어요']]);
   assert.equal(text(L.start(L.empty(NEXT), half)), TEXT); assert.equal(text(L.start(L.empty(NEXT), half, [items[0].key])), text(half));
   const extra = L.paste(plain, L.parse('6시 1호차\n아라').runs); assert.deepEqual(L.onlyThen(extra).map(o => o.say), ['이날만 간 차']); assert.match(text(L.start(L.empty('2027-01-19'), extra, L.onlyThen(extra).map(o => o.key))), /6시 1호차\n아라$/);
   assert.equal(L.undo(plain).runs.length, 0); assert.equal(L.start(plain, old), null, 'a day that has begun is not begun again');
+});
+test('who was only added then hangs there as a hook; what is kept from the day itself holds without a question', () => {
+  const old = L.add(open(), 1, '별하(정문)', null), week = L.start(L.empty(NEXT), old), extra = kid(week, '별하'); assert.deepEqual([week.kids[extra].state, week.kids[extra].then], ['off', true]); assert.equal(text(week), TEXT);
+  assert.match(text(L.on(week, extra)), /별하/); assert.equal(Object.keys(L.start(L.empty('2027-01-19'), week).kids).length, 6, 'the hook is gone a week later'); assert.deepEqual(L.onlyThen(L.on(week, extra)).map(o => o.say), ['추가']);
+  const kept = L.keep(old, kid(old, '별하')); assert.deepEqual(L.onlyThen(kept), []); assert.match(text(L.start(L.empty(NEXT), kept)), /가온 소담\(203동할머니\)\n별하/); assert.equal(L.keep(kept, kid(kept, '별하')), null);
+  const moved = L.keep(L.move(open(), kid(open(), '하람'), 1, kid(open(), '다솔')), kid(open(), '하람')); assert.match(text(L.start(L.empty(NEXT), moved)), /누리\(101동엄마\)\n하람\(정문\)\n다솔/);
+});
+test('the whole of a van goes together; a child on two vans is asked about; a pasted text may be in the chat already', () => {
+  let day = open(); const van = run(day, '4시30분 2호차').id; day = L.stop(day, van, true); const all = L.lost(day), other = run(day, '5시 1호차').id;
+  assert.equal(L.lost(L.together(day, all, other)).length, 0); assert.match(text(L.together(day, all, other)), /이든\(공부방\)\n하람\(정문\)\n새론/); assert.deepEqual(L.together(day, all, null).kids[all[0]].state, 'off');
+  const two = L.add(open(), other, '누리(학교)'); assert.deepEqual(L.others(two, '누리', kid(two, '누리')).map(id => two.kids[id].text), ['누리(학교)']);
+  const heard = L.heard(open(), [1]); assert.equal(L.status(heard, heard.runs[0]), 'same'); assert.match(text(L.off(heard, kid(heard, '누리'))), /^\[바뀜\]/);
+});
+test('a late change says so; a heading that cannot be read never gives its children to the van above', () => {
+  const day = send(open()), late = L.copied(L.off(day, kid(day, '누리')), [1], new Date('2027-01-05T16:20:00')).copied.text; assert.match(late, /^\[늦게 바뀜\] 4시30분 1호차\n/); assert.deepEqual(L.parse(late).stray, []); assert.equal(L.parse(late).runs[0].lines.length, 2);
+  assert.deepEqual(L.parse('4시 1호차\n누리\n네시반 1호차\n다솔'), { runs: [{ head: '4시 1호차', lines: ['누리'] }], stray: ['네시반 1호차', '다솔'] }); assert.equal(L.minutes('4:30 1호차'), 990); assert.equal(L.retimed('4:30 1호차', 1025), '5:05 1호차');
 });
 test('a record that cannot be read is said to be there; a save counts only when the store gives it back', () => {
   const day = open(), store = memory(); assert.deepEqual(L.load(store, TUESDAY), { day: null }); assert.ok(L.save(store, day)); assert.deepEqual(L.load(store, TUESDAY).day, day); assert.deepEqual(L.earlier(store, NEXT), [TUESDAY]); assert.deepEqual(L.earlier(store, TUESDAY), []);
