@@ -1032,6 +1032,8 @@ BEGIN
        OR (p.action IN ('person_new', 'person_set') AND (p.input_ids->>'person') = ANY(v_excl_guardians))
        OR (p.action = 'place_new' AND (p.input_ids->>'place') = ANY(v_excl_places))
        OR (p.action = 'list_handed' AND (p.input_ids->>'issue') = ANY(v_aff_issues))
+       OR (pp.payload->'was_private'->>'child') = ANY(v_cids)
+       OR (p.action = 'short_name_set' AND jsonb_typeof(pp.payload->'was_private') = 'string' AND (pp.payload->>'was_private') = ANY(v_cids))
        OR EXISTS (
          SELECT 1
            FROM jsonb_array_elements(
@@ -1271,7 +1273,7 @@ END $$;
 CREATE OR REPLACE FUNCTION app._has_personal_was(p_action text, p_input jsonb DEFAULT NULL)
 RETURNS boolean
 LANGUAGE sql STABLE AS $$
-  SELECT p_action IN ('child_tell', 'person_set')
+  SELECT p_action IN ('child_tell', 'person_set', 'short_name_set')
      OR (
        p_action = 'choice_set'
        AND p_input IS NOT NULL

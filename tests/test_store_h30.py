@@ -1497,6 +1497,116 @@ class StoreH30Tests(unittest.TestCase):
         finally:
             fake.close()
 
+    def test_18_short_name_set_was_private_and_delete_child(self) -> None:
+        self._set_clock("2027-02-08T12:15:00+09:00")
+        word_a = "별명단어A_지움"
+        word_obj_a = "객체옛단어A_지움"
+        set_body = _make_press(
+            "sn_h30_set",
+            "short_name_set",
+            {"short_name": "sn_h30_del", "word": word_a, "child": "c01"},
+            was=None,
+            pressed_at="2027-02-08T12:10:00+09:00",
+        )
+        move_body = _make_press(
+            "sn_h30_move",
+            "short_name_set",
+            {"short_name": "sn_h30_del", "word": word_a, "child": "c02"},
+            was="c01",
+            pressed_at="2027-02-08T12:11:00+09:00",
+        )
+        _, a_set = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(set_body))
+        self.assertEqual(a_set["result"], "done", a_set)
+        _, a_move = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(move_body))
+        self.assertEqual(a_move["result"], "done", a_move)
+
+        with db.connect(self.admin_dsn) as conn:
+            self.assertTrue(conn.one("SELECT app._has_personal_was('short_name_set')")[0])
+            set_was_val = conn.one("SELECT was_val FROM app.press WHERE id = 'sn_h30_set'")[0]
+            move_was_val = conn.one("SELECT was_val FROM app.press WHERE id = 'sn_h30_move'")[0]
+            self.assertIsNone(set_was_val, f"short_name_set initial was_val not NULL: {set_was_val!r}")
+            self.assertIsNone(move_was_val, f"short_name_set change was_val not NULL: {move_was_val!r}")
+            move_was_priv = conn.one(
+                "SELECT payload->'was_private' FROM app.press_private WHERE press_id = 'sn_h30_move'"
+            )[0]
+            self.assertEqual(move_was_priv, "c01")
+
+        # Identical replay of short_name_set change returns already.
+        _, a_move_rep = self.svc.request("phone", "POST", "/api/press", copy.deepcopy(move_body))
+        self.assertEqual(a_move_rep["result"], "already", a_move_rep)
+
+        # Also cover object-shaped was_private ({"child": "c01", "word": ...}) stored by direct callers.
+        with db.connect(self.admin_dsn) as conn:
+            stripped = conn.one(
+                "SELECT app._strip_personal_was('short_name_set', $1::jsonb)",
+                [json.dumps({"child": "c01", "word": word_obj_a}, ensure_ascii=False)],
+            )[0]
+            self.assertIsNone(stripped)
+            extracted = conn.one(
+                "SELECT app._extract_personal_was('short_name_set', $1::jsonb)",
+                [json.dumps({"child": "c01", "word": word_obj_a}, ensure_ascii=False)],
+            )[0]
+            self.assertEqual(extracted, {"was_private": {"child": "c01", "word": word_obj_a}})
+            with conn.tx():
+                conn.execute(
+                    "INSERT INTO app.press(id, action, input_ids, was_val, pressed_at, effective_at, received_at, result, answer, meta) "
+                    "VALUES ('sn_h30_move_obj', 'short_name_set', $1::jsonb, NULL, now(), now(), now(), 'done', $2::jsonb, $3::jsonb)",
+                    [
+                        json.dumps({"short_name": "sn_h30_del", "child": "c02"}),
+                        json.dumps({"press": "sn_h30_move_obj", "result": "done", "scope": "from_date", "day": 1, "runs": [], "undo": False}),
+                        json.dumps({"child": "c02", "short_name": "sn_h30_del"}),
+                    ],
+                )
+                conn.execute(
+                    "INSERT INTO app.press_private(press_id, payload, salt, content_hash) "
+                    "VALUES ('sn_h30_move_obj', $1::jsonb, decode('00', 'hex'), decode('00', 'hex'))",
+                    [json.dumps({"word": word_obj_a, "was_private": {"child": "c01", "word": word_obj_a}}, ensure_ascii=False)],
+                )
+                conn.execute("SELECT app._delete_child_data('c01', now())")
+
+            left_priv = conn.one(
+                "SELECT count(*) FROM app.press_private WHERE press_id IN ('sn_h30_set', 'sn_h30_move', 'sn_h30_move_obj')"
+            )[0]
+            self.assertEqual(left_priv, 0, f"expected 0 press_private rows left after deleting c01, got {left_priv}")
+
+            press_blob = "\n".join(r[0] for r in conn.query("SELECT row_to_json(t)::text FROM app.press t"))
+            priv_blob = "\n".join(r[0] for r in conn.query("SELECT row_to_json(t)::text FROM app.press_private t"))
+            for needle in (word_a, word_obj_a):
+                self.assertNotIn(needle, press_blob, f"leaked {needle!r} in app.press")
+                self.assertNotIn(needle, priv_blob, f"leaked {needle!r} in app.press_private")
+
+    def test_19_first_load_refuses_non_empty_and_no_clear(self) -> None:
+        import inspect
+        from studio import first_load
+
+        self.assertNotIn("clear", inspect.signature(first_load.load_data).parameters)
+        self.assertFalse(hasattr(first_load, "_truncate_all"))
+        self.assertFalse(hasattr(first_load, "ALL_TRUNCATE_TABLES"))
+
+        with db.connect(self.admin_dsn) as conn:
+            before_children = [r[0] for r in conn.query("SELECT id FROM app.child ORDER BY id")]
+            before_guardians = conn.one("SELECT count(*) FROM app.guardian")[0]
+            before_places = conn.one("SELECT count(*) FROM app.place")[0]
+        self.assertGreater(len(before_children), 0)
+
+        with self.assertRaises(first_load.FirstLoadError) as ctx:
+            first_load.load_data(
+                self.admin_dsn,
+                self.academy,
+                force_draft=False,
+                record_manifest=False,
+                skip_check=True,
+            )
+        self.assertEqual(ctx.exception.code, "database_not_empty")
+
+        with db.connect(self.admin_dsn) as conn:
+            after_children = [r[0] for r in conn.query("SELECT id FROM app.child ORDER BY id")]
+            after_guardians = conn.one("SELECT count(*) FROM app.guardian")[0]
+            after_places = conn.one("SELECT count(*) FROM app.place")[0]
+        self.assertEqual(after_children, before_children)
+        self.assertEqual(after_guardians, before_guardians)
+        self.assertEqual(after_places, before_places)
+
 
 if __name__ == "__main__":
     unittest.main()
