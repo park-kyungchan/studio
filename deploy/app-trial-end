@@ -62,7 +62,7 @@ def _psql_run(
     timeout: int = 120,
 ) -> subprocess.CompletedProcess[str]:
     argv = [
-        "docker", "exec", "-i", container,
+        "docker", "exec", "-i", "-u", "postgres", container,
         "psql", "-X", "-q", "-w",
         "-v", "ON_ERROR_STOP=1",
         "-h", db_socket,
@@ -235,6 +235,14 @@ def _verify_clean_readback(container: str, db_user: str, db_name: str, db_socket
             )
             if cr.returncode != 0 or int((cr.stdout or "0").strip() or "0") != 0:
                 raise TrialEndError(f"frozen migration remains in {full_tbl}")
+        elif full_tbl == "app.action_gate":
+            cr = _psql_run(
+                container, db_user, db_name, db_socket,
+                "SELECT count(*) FROM app.action_gate WHERE is_open = true;",
+                timeout=15,
+            )
+            if cr.returncode != 0 or int((cr.stdout or "0").strip() or "0") != 0:
+                raise TrialEndError(f"open action gate remains in {full_tbl}")
         elif cnt != 0:
             raise TrialEndError(f"rows remain in {full_tbl} ({cnt})")
 
@@ -418,7 +426,10 @@ def main(argv: list[str] | None = None) -> int:
         if not mig_files:
             raise TrialEndError("no app migrations found (>= 002_*.sql)")
         for mf in mig_files:
-            sql = _wrap_single_tx(mf.read_text(encoding="utf-8"))
+            raw_sql = mf.read_text(encoding="utf-8")
+            if re.search(r"test_clock", raw_sql, re.IGNORECASE):
+                raise TrialEndError(f"test_clock_forbidden_in_migration: {mf.name}")
+            sql = _wrap_single_tx(raw_sql)
             res_m = _psql_run(a.container, a.db_user, a.db_name, a.db_socket, sql, tuples_only=False, timeout=180)
             if res_m.returncode != 0:
                 raise TrialEndError(f"migration failed ({mf.name}): {_one_line(res_m.stderr or res_m.stdout)}")

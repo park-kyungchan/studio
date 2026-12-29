@@ -30,7 +30,7 @@ from unittest import mock
 
 from studio import db
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy
+from tests.load_academy import apply_migration, load_academy, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -367,7 +367,7 @@ class TestCopies(unittest.TestCase):
     def test_01_make_and_restore_invented_academy_byte_for_byte(self) -> None:
         copies = self._copies_mod()
         # Read one day from source before backup
-        svc_src = StoreService(self.service_dsn)
+        svc_src = StoreService(self.service_dsn, device_cookies=test_device_cookies(self.src_dsn))
         try:
             st_src, day_src = svc_src.request("phone", "GET", "/api/day/2027-01-11", role="head")
         finally:
@@ -420,7 +420,7 @@ class TestCopies(unittest.TestCase):
 
         ast, _ = host_device_approve(dst_dsn, "phone")
         self.assertEqual(ast, 200)
-        svc_dst = StoreService(service_dsn_from_admin(dst_dsn))
+        svc_dst = StoreService(service_dsn_from_admin(dst_dsn), device_cookies=test_device_cookies(dst_dsn))
         try:
             st_dst, day_dst = svc_dst.request("phone", "GET", "/api/day/2027-01-11", role="head")
         finally:
@@ -1024,7 +1024,7 @@ class TestCopies(unittest.TestCase):
             dev_state = conn.one("SELECT state FROM app.device WHERE id = 'phone'")[0]
             self.assertEqual(dev_state, "waiting")
 
-        svc_dst = StoreService(service_dsn_from_admin(dst_dsn))
+        svc_dst = StoreService(service_dsn_from_admin(dst_dsn), device_cookies=test_device_cookies(dst_dsn))
         try:
             old_press = {
                 "press": "old-after-restore-c01",
@@ -1269,7 +1269,7 @@ class TestCopies(unittest.TestCase):
             def spawn_pg_dump(self, *args, **kwargs):
                 if not injected["done"]:
                     injected["done"] = True
-                    svc = StoreService(src_dsn)
+                    svc = StoreService(src_dsn, device_cookies=test_device_cookies(self.src_dsn))
                     try:
                         st, ans = svc.request(
                             "phone",
@@ -1294,7 +1294,7 @@ class TestCopies(unittest.TestCase):
                 return super().spawn_pg_dump(*args, **kwargs)
 
         # Make a change before t1 so t1 actually triggers a dump
-        svc0 = StoreService(src_dsn)
+        svc0 = StoreService(src_dsn, device_cookies=test_device_cookies(self.src_dsn))
         try:
             svc0.request(
                 "phone", "POST", "/api/press",

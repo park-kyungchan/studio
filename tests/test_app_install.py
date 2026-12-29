@@ -27,7 +27,7 @@ from pathlib import Path
 from unittest import mock
 
 from studio import db
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -256,8 +256,10 @@ if '--user' in argv and 'nobody' in argv and 'psql' in argv:
 if 'pg_hba_file_rules' in stdin_data:
     if st.get('pg_rules_ok', True):
         print(json.dumps([
-            {'type': 'local', 'database': ['all'], 'user_name': ['studio'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_root'], 'error': None},
-            {'type': 'local', 'database': ['studio'], 'user_name': ['studio_app'], 'address': None, 'netmask': None, 'auth_method': 'scram-sha-256', 'options': None, 'error': None},
+            {'type': 'local', 'database': ['all'], 'user_name': ['studio'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_admin'], 'error': None},
+            {'type': 'local', 'database': ['studio'], 'user_name': ['studio_app_host'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_host'], 'error': None},
+            {'type': 'local', 'database': ['studio'], 'user_name': ['studio_app'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_app'], 'error': None},
+            {'type': 'local', 'database': ['studio'], 'user_name': ['all'], 'address': None, 'netmask': None, 'auth_method': 'reject', 'options': None, 'error': None},
         ]))
     else:
         print(json.dumps([
@@ -267,7 +269,10 @@ if 'pg_hba_file_rules' in stdin_data:
 if 'pg_ident_file_mappings' in stdin_data:
     if st.get('pg_rules_ok', True):
         print(json.dumps([
-            {'map_name': 'studio_root', 'sys_name': 'root', 'pg_username': 'studio', 'error': None},
+            {'map_name': 'studio_admin', 'sys_name': 'postgres', 'pg_username': 'studio', 'error': None},
+            {'map_name': 'studio_host', 'sys_name': 'root', 'pg_username': 'studio_app_host', 'error': None},
+            {'map_name': 'studio_app', 'sys_name': 'studio-app', 'pg_username': 'studio_app', 'error': None},
+            {'map_name': 'studio_app', 'sys_name': 'root', 'pg_username': 'studio_app', 'error': None},
         ]))
     else:
         print('[]')
@@ -485,13 +490,18 @@ if len(argv) >= 4 and argv[0] == 'exec' and 'psql' in argv:
         except Exception: stdin_data = ''
     if 'pg_hba_file_rules' in stdin_data:
         print(json.dumps([
-            {{'type': 'local', 'database': ['all'], 'user_name': ['studio'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_root'], 'error': None}},
-            {{'type': 'local', 'database': ['studio'], 'user_name': ['studio_app'], 'address': None, 'netmask': None, 'auth_method': 'scram-sha-256', 'options': None, 'error': None}},
+            {{'type': 'local', 'database': ['all'], 'user_name': ['studio'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_admin'], 'error': None}},
+            {{'type': 'local', 'database': ['studio'], 'user_name': ['studio_app_host'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_host'], 'error': None}},
+            {{'type': 'local', 'database': ['studio'], 'user_name': ['studio_app'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_app'], 'error': None}},
+            {{'type': 'local', 'database': ['studio'], 'user_name': ['all'], 'address': None, 'netmask': None, 'auth_method': 'reject', 'options': None, 'error': None}},
         ]))
         sys.exit(0)
     if 'pg_ident_file_mappings' in stdin_data:
         print(json.dumps([
-            {{'map_name': 'studio_root', 'sys_name': 'root', 'pg_username': 'studio', 'error': None}},
+            {{'map_name': 'studio_admin', 'sys_name': 'postgres', 'pg_username': 'studio', 'error': None}},
+            {{'map_name': 'studio_host', 'sys_name': 'root', 'pg_username': 'studio_app_host', 'error': None}},
+            {{'map_name': 'studio_app', 'sys_name': 'studio-app', 'pg_username': 'studio_app', 'error': None}},
+            {{'map_name': 'studio_app', 'sys_name': 'root', 'pg_username': 'studio_app', 'error': None}},
         ]))
         sys.exit(0)
     if 'pg_settings' in stdin_data:
@@ -994,7 +1004,7 @@ sys.exit(0)
             apply_migration(admin_dsn)
             svc_dsn = load_academy(admin_dsn)
             from studio.service import StoreService
-            svc = StoreService(svc_dsn)
+            svc = StoreService(svc_dsn, device_cookies=test_device_cookies(admin_dsn))
             try:
                 p1 = {
                     "press": "h37-before-pg-restart",
@@ -1153,7 +1163,7 @@ exit 0
             from studio.service import StoreService
 
             # Simulate v1 press before update
-            svc1 = StoreService(svc_dsn)
+            svc1 = StoreService(svc_dsn, device_cookies=test_device_cookies(admin_dsn))
             try:
                 p1 = {
                     "press": "h35-before",
@@ -1177,7 +1187,7 @@ exit 0
                 conn.execute("CREATE TABLE IF NOT EXISTS app._h35_future (id int)")
 
             # Simulate rollback to old program (v1) making a second press
-            svc2 = StoreService(svc_dsn)
+            svc2 = StoreService(svc_dsn, device_cookies=test_device_cookies(admin_dsn))
             try:
                 p2 = {
                     "press": "h35-after",
@@ -1543,13 +1553,18 @@ if len(argv) >= 4 and argv[0] == 'exec' and 'psql' in argv:
         except Exception: stdin_data = ''
     if 'pg_hba_file_rules' in stdin_data:
         print(json.dumps([
-            {{'type': 'local', 'database': ['all'], 'user_name': ['studio'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_root'], 'error': None}},
-            {{'type': 'local', 'database': ['studio'], 'user_name': ['studio_app'], 'address': None, 'netmask': None, 'auth_method': 'scram-sha-256', 'options': None, 'error': None}},
+            {{'type': 'local', 'database': ['all'], 'user_name': ['studio'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_admin'], 'error': None}},
+            {{'type': 'local', 'database': ['studio'], 'user_name': ['studio_app_host'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_host'], 'error': None}},
+            {{'type': 'local', 'database': ['studio'], 'user_name': ['studio_app'], 'address': None, 'netmask': None, 'auth_method': 'peer', 'options': ['map=studio_app'], 'error': None}},
+            {{'type': 'local', 'database': ['studio'], 'user_name': ['all'], 'address': None, 'netmask': None, 'auth_method': 'reject', 'options': None, 'error': None}},
         ]))
         sys.exit(0)
     if 'pg_ident_file_mappings' in stdin_data:
         print(json.dumps([
-            {{'map_name': 'studio_root', 'sys_name': 'root', 'pg_username': 'studio', 'error': None}},
+            {{'map_name': 'studio_admin', 'sys_name': 'postgres', 'pg_username': 'studio', 'error': None}},
+            {{'map_name': 'studio_host', 'sys_name': 'root', 'pg_username': 'studio_app_host', 'error': None}},
+            {{'map_name': 'studio_app', 'sys_name': 'studio-app', 'pg_username': 'studio_app', 'error': None}},
+            {{'map_name': 'studio_app', 'sys_name': 'root', 'pg_username': 'studio_app', 'error': None}},
         ]))
         sys.exit(0)
     if 'pg_settings' in stdin_data:

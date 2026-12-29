@@ -565,7 +565,7 @@ def _psql_run(
     timeout: int = 120,
 ) -> subprocess.CompletedProcess[str]:
     argv = [
-        "docker", "exec", "-i", container,
+        "docker", "exec", "-i", "-u", "postgres", container,
         "psql", "-X", "-q", "-w",
         "-v", "ON_ERROR_STOP=1",
         "-h", db_socket,
@@ -644,6 +644,8 @@ def _apply_migrations(
     applied_before = _read_applied_migrations(container, db_user, db_name, db_socket)
     for mf in files:
         raw = mf.read_bytes()
+        if re.search(rb"test_clock", raw, re.IGNORECASE):
+            raise InstallError(f"test_clock_forbidden_in_migration: {mf.name}")
         sha = hashlib.sha256(raw).hexdigest()
         frozen_sha = applied_before.get(mf.name, "")
         if frozen_sha and frozen_sha != sha:
@@ -889,6 +891,8 @@ def _check_db_fresh_for_trial(container: str, db_user: str, db_name: str, db_soc
             q = 'SELECT count(*) FROM "app"."generation" WHERE id <> 1;'
         elif sch == "app" and tbl == "applied_migration":
             q = "SELECT count(*) FROM \"app\".\"applied_migration\" WHERE sha256 IS NOT NULL AND sha256 <> '';"
+        elif sch == "app" and tbl == "action_gate":
+            q = 'SELECT count(*) FROM "app"."action_gate" WHERE is_open = true;'
         else:
             q = f'SELECT count(*) FROM "{sch}"."{tbl}";'
         cr = _psql_run(container, db_user, db_name, db_socket, q, timeout=15)
@@ -1303,6 +1307,8 @@ def _check_migrations_preflight(
     applied_before = _read_applied_migrations(container, db_user, db_name, db_socket)
     for mf in files:
         raw = mf.read_bytes()
+        if re.search(rb"test_clock", raw, re.IGNORECASE):
+            raise InstallError(f"test_clock_forbidden_in_migration: {mf.name}")
         sha = hashlib.sha256(raw).hexdigest()
         frozen_sha = applied_before.get(mf.name, "")
         if frozen_sha and frozen_sha != sha:

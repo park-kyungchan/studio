@@ -531,7 +531,7 @@ class DockerContainer:
         if shutil.which(self.docker_bin) is None:
             raise CopyError("docker program not found")
         return subprocess.Popen(
-            [self.docker_bin, "exec", "-i", "-u", "root", container, *argv],
+            [self.docker_bin, "exec", "-i", "-u", "postgres", container, *argv],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

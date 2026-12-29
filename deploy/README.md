@@ -27,7 +27,7 @@ Run as `root` from the repository checkout. Never run Mon-Fri 12:00-20:00 KST.
 6. **Check and load the first real rows**:
    ```bash
    sudo python3 -m studio.first_load check <academy.json>
-   sudo python3 -m studio.first_load load --do <academy.json> --dsn "postgres://studio@/studio?host=/var/lib/studio/run"
+   sudo python3 -m studio.first_load load --do <academy.json> --dsn "postgres://studio_app_host@/studio?host=/var/lib/studio/run"
    ```
    Record `"copy_after"` from `load` JSON output.
 7. **Make and check a fresh copy after `load`**:
@@ -71,7 +71,7 @@ Run as `root` from the repository checkout. Never run Mon-Fri 12:00-20:00 KST.
    sudo systemctl enable --now studio-tailscale.service
    sudo tailscale --socket=/run/studio-tailscale/tailscaled.sock up --hostname=<name>
    HOST=$(sudo tailscale --socket=/run/studio-tailscale/tailscaled.sock status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
-   DB_ENV=(env DATABASE_URL="postgres://studio@/studio?host=/var/lib/studio/run" STUDIO_MUST_NOT_UNDO=/var/lib/studio-app/must-not-undo.jsonl)
+   DB_ENV=(env DATABASE_URL="postgres://studio_app_host@/studio?host=/var/lib/studio/run" STUDIO_MUST_NOT_UNDO=/var/lib/studio-app/must-not-undo.jsonl)
    sudo "${DB_ENV[@]}" python3 -m studio app freeze-schema
    sudo deploy/app-install --do --origin "https://$HOST" --web-dir <web-dir> --copy-settings /etc/studio-copies/copies.json
    sudo "${DB_ENV[@]}" python3 -m studio app address-on
