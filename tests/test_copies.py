@@ -2462,6 +2462,9 @@ sys.exit(0)
     def test_34_opus5a_files_archive_on_new_raw_file_within_24h(self) -> None:
         from studio import db
 
+        with db.connect(self.src_dsn) as conn:
+            conn.exec_script((REPO_ROOT / "db" / "migrations" / "001_intake.sql").read_text(encoding="utf-8"))
+
         copies = self._copies_mod()
         settings = copies.load_settings(self.settings_path)
         t0 = datetime(2027, 1, 14, 1, 0, tzinfo=timezone.utc)
@@ -2476,15 +2479,15 @@ sys.exit(0)
         blob_path.parent.mkdir(parents=True, exist_ok=True)
         blob_path.write_bytes(blob_bytes)
         with db.connect(self.src_dsn) as conn:
-            imp_row = conn.execute(
+            imp_row = conn.one(
                 "INSERT INTO raw.import (source, actor, purpose, state, committed_at) "
-                "VALUES ('test', 'test', 'opus5a', 'committed', now()) RETURNING id;"
-            ).fetchone()
+                "VALUES ('test', 'test', 'opus5a', 'committed', now()) RETURNING id::text;"
+            )
             assert imp_row is not None
-            conn.execute(
+            conn.query(
                 "INSERT INTO raw.file (import_id, rel_path, sha256, size_bytes, kind, read_status, place_status) "
-                "VALUES (%s, 'intake.bin', %s, %s, 'other', 'unread', 'present');",
-                (imp_row[0], blob_sha, len(blob_bytes)),
+                "VALUES ($1::uuid, 'intake.bin', $2, $3::bigint, 'other', 'unread', 'present');",
+                [imp_row[0], blob_sha, len(blob_bytes)],
             )
 
         r1 = copies.run_due(settings, now=t0 + timedelta(hours=1), runner=self.runner)
