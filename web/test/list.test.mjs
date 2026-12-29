@@ -67,6 +67,9 @@ test('the top names each child of a shared line with the van it is on now', () =
   assert.deepEqual(top(split), ['❌ 빠짐: 소담(203동할머니)', '❌ 빠짐: 가온(203동할머니) → 5시 1호차']);
   const third = L.move(split, kid(split, '소담'), run(day, '4시30분 2호차').id); assert.deepEqual(top(third), ['❌ 빠짐: 소담(203동할머니) → 4시30분 2호차', '❌ 빠짐: 가온(203동할머니) → 5시 1호차']);
   const back = L.on(send(apart), kid(apart, '소담')); assert.deepEqual(top(back), ['⭕ 추가: 소담(203동할머니)']);
+  const own = L.move(day, who(day), run(day, '4시30분 1호차').id, null, ['소담']), one = kid(own, '소담'); assert.deepEqual(top(own), ['✏️ 줄만 나누거나 합쳤어요. 타는 아이는 같아요']);
+  assert.deepEqual(top(L.edit(own, one, '소담(정문)')), ['✏️ 고침: 소담(203동할머니) → 소담(정문)']); assert.deepEqual(top(L.edit(own, one, '소담 하늘(203동할머니)')), ['⭕ 추가: 하늘(203동할머니)']);
+  assert.deepEqual(top(L.move(own, one, run(day, '4시30분 1호차').id, kid(day, '누리'))), ['↕️ 순서가 바뀌었어요']); assert.deepEqual(top(L.undo(send(own))), ['✏️ 줄만 나누거나 합쳤어요. 타는 아이는 같아요']);
   const swapped = L.edit(day, who(day), '가온 별하(203동할머니)', true); assert.deepEqual(top(swapped), ['❌ 빠짐: 소담(203동할머니)', '⭕ 추가: 별하(203동할머니)']); assert.deepEqual(top(L.on(swapped, kid(swapped, '소담'))), ['⭕ 추가: 별하(203동할머니)']);
   assert.deepEqual(top(L.edit(day, who(day), '가온 소다미(203동할머니)', false)), ['✏️ 고침: 가온 소담(203동할머니) → 가온 소다미(203동할머니)']); assert.deepEqual(top(L.move(day, who(day), five)), ['❌ 빠짐: 가온 소담(203동할머니) → 5시 1호차']);
 });
@@ -75,7 +78,11 @@ test('whatever is pressed, every child stands in exactly one run and the record 
   for (let i = 0; i < 300; i++) {
     const id = pick(Object.keys(day.kids).map(Number)), r = pick(day.runs).id, before = Object.keys(day.kids).length, act = pick(['off', 'one', 'on', 'move', 'add', 'edit', 'swap', 'stop', 'paste', 'undo', 'send']);
     const next = { off: () => L.off(day, id), one: () => L.off(day, id, [L.words(day.kids[id].text)[0]]), on: () => L.on(day, id), move: () => L.move(day, id, r, pick(day.runs.find(x => x.id === r).kids.concat(null))), add: () => before < 40 ? L.add(day, r, '새' + i + ' 별' + i + '(정문)') : null, edit: () => L.edit(day, id, '고친' + i, true), swap: () => L.edit(day, id, L.words(day.kids[id].text)[0] + ' 바뀐' + i + '(정문)', true), stop: () => L.stop(day, r, i % 3 === 0), paste: () => L.paste(day, L.parse('5시 1호차\n이든(공부방)\n누리(101동엄마)').runs), undo: () => L.undo(day), send: () => send(day) }[act]();
-    if (!next) continue; assert.ok(!L.load(memory({ [L.KEY + TUESDAY]: JSON.stringify(next) }), TUESDAY).broken, act); if (act !== 'undo') assert.deepEqual(names(day).filter(w => !names(next).includes(w)), [], act + ' lost a name'); day = next; assert.equal(L.toSend(send(day)).ids.length, 0);
+    if (!next) continue; assert.ok(!L.load(memory({ [L.KEY + TUESDAY]: JSON.stringify(next) }), TUESDAY).broken, act); if (act !== 'undo') assert.deepEqual(names(day).filter(w => !names(next).includes(w)), [], act + ' lost a name'); day = next;
+    for (const r of day.runs.filter(r => L.status(day, r) === 'changed' && !r.off && !day.sent[r.id].off)) {                  // whoever or whatever place is new or gone stands on top
+      const top = L.top(day, r).slice(1).join('\n'), where = kids => new Map(kids.flatMap(([, t]) => L.words(t).map(w => [w, t.slice(L.front(t).length)]))), was = where(day.sent[r.id].kids), is = where(r.kids.filter(k => day.kids[k].state === 'on').map(k => [k, day.kids[k].text]));
+      assert.ok(top, act + ' says nothing'); for (const w of new Set([...was.keys(), ...is.keys()])) if (was.get(w) !== is.get(w)) assert.ok(top.includes(w) && top.includes(is.get(w) ?? was.get(w)), act + ' hides ' + w + ' in ' + top);
+    } assert.equal(L.toSend(send(day)).ids.length, 0);
     const items = L.onlyThen(day).map(o => o.key), week = L.start(L.empty(NEXT), day, items.filter(() => pick([0, 1]))); assert.ok(!L.load(memory({ [L.KEY + NEXT]: JSON.stringify(week) }), NEXT).broken); assert.ok(day.base.every(r => r.kids.every(k => week.kids[k[0]])), 'nobody of the usual lists is missing next week');
   }
 });

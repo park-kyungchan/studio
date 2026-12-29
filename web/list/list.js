@@ -117,23 +117,26 @@ export const LATE = 20;                                                        /
 export function top(day, run, now) {
   const s = day.sent[run.id], n = snap(day, run); if (!s || same(s, n)) return [];
   const left = now ? minutesTo(run, now) : null, mark = left != null && left < LATE ? '[늦게 바뀜] ' : '[바뀜] '; if (n.off) return [mark + s.head, '⛔ 오늘 안 가요'];
-  const was = new Map(s.kids), is = new Map(n.kids), out = [], more = [], other = [], stays = new Set();
+  const was = new Map(s.kids), is = new Map(n.kids), out = [], more = [], other = [], parted = new Set(), order = [];
   const gone = (text, some, id) => { const to = day.kids[id]?.state === 'on' && holder(day, id); out.push('❌ 빠짐: ' + only(text, some) + (to && !to.off && to !== run ? ' → ' + to.head : '')); };
-  for (const [id, text] of was) {
-    const now = is.get(id); if (now === text) continue;
-    let left = now == null ? words(text) : missing(text, now); const all = left.length;
-    for (const k of cameOff(day, id)) {                                        // whoever left this line goes by the van of its own
-      const some = left.filter(w => words(day.kids[k].text).includes(w)); if (!some.length) continue;
-      left = left.filter(w => !some.includes(w)); if (is.has(k)) stays.add(k); else gone(text, some, k);
+  const reads = (old, now) => {                                                // one line, then and now
+    if (old === now) return; const left = missing(old, now), came = missing(now, old);
+    if (tail(old) !== tail(now) || !left.length === !came.length) other.push('✏️ 고침: ' + old + ' → ' + now); else if (left.length) gone(old, left); else more.push('⭕ 추가: ' + only(now, came));
+  };
+  for (const [id, text] of was) {                                              // whoever left a shared line is compared with that part of it, and goes by the van of its own
+    const now = is.get(id), here = []; let rest = words(text);
+    for (const k of now === text ? [] : cameOff(day, id)) {
+      const some = rest.filter(w => words(day.kids[k].text).includes(w) && !words(now ?? '').includes(w)); if (!some.length) continue;
+      rest = rest.filter(w => !some.includes(w)); if (!is.has(k)) { gone(text, some, k); continue; }
+      parted.add(k); here.push([k, words(text).indexOf(some[0])]); reads(only(text, some), is.get(k));
     }
-    if (now == null) { if (left.length) gone(text, left, id); continue; }
-    const came = missing(now, text);
-    if (tail(now) !== tail(text) || !left.length === !came.length && (left.length || !all)) { other.push('✏️ 고침: ' + text + ' → ' + now); continue; }
-    if (left.length) gone(text, left); if (came.length) more.push('⭕ 추가: ' + only(now, came));
+    if (now == null) { if (rest.length) gone(text, rest, id); } else { here.push([id, words(text).indexOf(rest[0])]); if (rest.length) reads(only(text, rest), now); else more.push('⭕ 추가: ' + now); }
+    order.push(...here.sort((a, b) => a[1] - b[1]).map(h => h[0]));
   }
-  for (const [id, text] of is) if (!was.has(id) && !stays.has(id)) more.push('⭕ 추가: ' + text);
-  const both = m => [...m.keys()].filter(id => was.has(id) && is.has(id));
-  return [mark + n.head, ...(s.off ? ['⭕ 다시 가요'] : []), ...(s.head !== n.head ? ['⏰ 시각: ' + s.head + ' → ' + n.head] : []), ...out, ...more, ...other, ...(same(both(was), both(is)) ? [] : ['↕️ 순서가 바뀌었어요'])];
+  for (const [id, text] of is) if (!was.has(id) && !parted.has(id)) more.push('⭕ 추가: ' + text);
+  for (const line of [...more]) { const i = out.indexOf(line.replace('⭕ 추가', '❌ 빠짐')); if (i >= 0) { out.splice(i, 1); more.splice(more.indexOf(line), 1); } }       // the same words and place, only on another line
+  const says = [...(s.off ? ['⭕ 다시 가요'] : []), ...(s.head !== n.head ? ['⏰ 시각: ' + s.head + ' → ' + n.head] : []), ...out, ...more, ...other, ...(same(order, [...is.keys()].filter(id => was.has(id) || parted.has(id))) ? [] : ['↕️ 순서가 바뀌었어요'])];
+  return [mark + n.head, ...(says.length ? says : ['✏️ 줄만 나누거나 합쳤어요. 타는 아이는 같아요'])];
 }
 export function textOf(day, ids, now) {
   const runs = sorted(day).filter(r => ids.includes(r.id)), tops = runs.map(r => top(day, r, now)).filter(t => t.length);
