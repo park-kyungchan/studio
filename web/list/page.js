@@ -169,8 +169,7 @@ function read() {                                                             //
 function press(make, then) {
   if (!read()) { say(MOVED, 'warn'); draw(); return false; }
   const next = make(day); if (!next) { say(NOT, 'warn'); draw(); return false; }
-  if (broken) try { localStorage.setItem(L.BROKEN + Date.now(), localStorage.getItem(L.KEY + today())); } catch { /* a shut store: save() says so */ }
-  if (!L.save(store, next)) { say(UNSAVED, 'bad'); navigator.vibrate?.([200, 100, 200]); draw(); return false; }
+  if (broken && !L.aside(store, today(), Date.now()) || !L.save(store, next)) { say(UNSAVED, 'bad'); navigator.vibrate?.([200, 100, 200]); draw(); return false; }
   day = next; broken = false; ui.dock = null; say(); then?.(); draw(); return true;
 }
 const hold = dock => { ui.dock = dock; say(); draw(); };

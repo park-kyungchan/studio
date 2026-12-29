@@ -135,7 +135,7 @@ export function top(day, run, now) {
   }
   for (const [id, text] of is) if (!was.has(id) && !parted.has(id)) more.push('⭕ 추가: ' + text);
   for (const line of [...more]) { const i = out.indexOf(line.replace('⭕ 추가', '❌ 빠짐')); if (i >= 0) { out.splice(i, 1); more.splice(more.indexOf(line), 1); } }       // the same words and place, only on another line
-  const names = v => v.kids.flatMap(([, text]) => words(text)), row = (a, b) => { const other = names(b); return names(a).filter(w => other.includes(w)); };      // a line put in anew has a new id: the names tell the order too
+  const names = v => v.kids.flatMap(([, text]) => words(text)), once = (w, v) => names(v).filter(x => x === w).length === 1, row = (a, b) => names(a).filter(w => once(w, a) && once(w, b));      // a line put in anew has a new id: the names tell the order too
   const says = [...(s.off ? ['⭕ 다시 가요'] : []), ...(s.head !== n.head ? ['⏰ 시각: ' + s.head + ' → ' + n.head] : []), ...out, ...more, ...other, ...(same(order, [...is.keys()].filter(id => was.has(id) || parted.has(id))) && same(row(s, n), row(n, s)) ? [] : ['↕️ 순서가 바뀌었어요'])];
   return [mark + n.head, ...(says.length ? says : ['✏️ 줄만 나누거나 합쳤어요. 타는 아이는 같아요'])];
 }
@@ -166,6 +166,7 @@ export function onlyThen(day) {
   const items = new Map(), put = (key, head, name, say) => { const i = items.get(key) ?? { key, head, name, say: [] }; i.say.push(...say); if (i.say.length) items.set(key, i); };
   for (const run of sorted(day)) {
     const was = day.base.find(r => r.id === run.id); put('r' + run.id, (was ?? run).head, undefined, [...(was ? [] : ['이날만 간 차']), ...(run.off ? ['안 갔어요'] : []), ...(was && was.head !== run.head ? [was.head + ' → ' + run.head] : [])]);
+    const usual = (was?.kids ?? []).map(k => k[0]).filter(id => run.kids.includes(id)); if (!same(usual, run.kids.filter(id => usual.includes(id)))) put('o' + run.id, was.head, undefined, ['다른 순서로 탔어요']);
     for (const id of run.kids) {
       const kid = day.kids[id], from = inBase(day, id), first = root(day, id), source = inBase(day, first), old = from?.kids.find(k => k[0] === id)[1];
       if (kid.state === 'lost') continue;
@@ -190,6 +191,7 @@ export const start = (day, old, chosen = []) => change(day, '명단으로 시작
       put(d, id, run.id, run.kids.slice(i + 1).find(k => to.kids.includes(k)));
     });
   }
+  for (const run of old.runs.filter(r => chosen.includes('o' + r.id))) { const to = at(run), row = run.kids.filter(id => to.kids.includes(id)); let i = 0; to.kids = to.kids.map(id => row.includes(id) ? row[i++] : id); }
   d.base = d.runs.map(r => whole(d, r));
 });
 
@@ -202,6 +204,8 @@ const sound = (d, date) => d?.v === 1 && d.date === date && [d.runs, d.base, d.p
 export function load(store, date) { try { const s = store.getItem(KEY + date); if (s == null) return { day: null }; const day = JSON.parse(s); return sound(day, date) ? { day } : { broken: true }; } catch { return { broken: true }; } }
 // true only when the store gives back what was written
 export function save(store, day) { try { const s = JSON.stringify(day); store.setItem(KEY + day.date, s); return store.getItem(KEY + day.date) === s; } catch { return false; } }
+// a record nobody can read gets a copy of its own before anything is written in its place; false: it has none, so it stays
+export function aside(store, date, name) { try { const s = store.getItem(KEY + date); store.setItem(BROKEN + name, s); return s != null && store.getItem(BROKEN + name) === s; } catch { return false; } }
 // the earlier days, the newest first
 export const earlier = (store, date) => { try { return store.keys().filter(k => k.startsWith(KEY)).map(k => k.slice(KEY.length)).filter(k => k < date).sort().reverse(); } catch { return []; } };
 export const weekday = date => new Date(date + 'T12:00').getDay();

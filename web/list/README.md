@@ -36,9 +36,9 @@ A new change of a list: one function in `list.js` through `change()`, a line in 
 - The same words before the bracket on two vans are never settled by the page: it says where they stand too, and asks (`others()`).
 - A change less than 20 minutes before the departure is marked as late in the text (`[늦게 바뀜]`), and she is reminded to call.
 - An undo changes the lists and never what the chat says; a run that the chat knows cannot be undone away.
-- A change holds for today. The next same weekday starts from the lists before the changes (`base`); what was changed only then is named, and she picks what holds again; who was added only then and is not picked hangs there as a hook. A child that only stays away remains in `base`. "앞으로도" (from now on, `keep()`) changes `base` on the day itself.
+- A change holds for today. The next same weekday starts from the lists before the changes (`base`); what was changed only then (also another order of a van) is named, and she picks what holds again; who was added only then and is not picked hangs there as a hook. A child that only stays away remains in `base`. "앞으로도" (from now on, `keep()`) changes `base` on the day itself.
 - A day never goes on into the next: every press asks for the date first, and the day to start from always stands there with its date.
-- A press counts only when the store gives it back. A window that shows something older than the store writes nothing. A record that cannot be read is said to be there and put aside, never overwritten.
+- A press counts only when the store gives it back. A window that shows something older than the store writes nothing. A record that cannot be read is said to be there and put aside, never overwritten; when the phone has no room for the copy, no new list is written.
 
 ## Left out for the first week
 Lists for tomorrow (she starts a day on that day), a search by name, a share button, two phones with the same lists, a copy of the record outside the phone, blank lines inside a run (1% of the runs), "from now on" for one half of a line with two children.

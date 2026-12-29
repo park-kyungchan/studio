@@ -49,5 +49,8 @@ await context.clock.setSystemTime(new Date('2027-01-12T15:48:00+09:00')); await 
 await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error('shut')); }); await tap('아직이요'); await tap('안 보낸 글 복사'); await page.locator('dialog').waitFor(); if (pictures) await shot('by-hand'); await page.getByRole('button', { name: '닫기' }).last().tap();
 
 // a record that cannot be read
-await page.evaluate(() => { localStorage['studio-list/2027-01-12'] = '{'; }); await page.reload(); assert.match(await page.locator('main').innerText(), /읽을 수 없어요/); await shot('broken'); await tap(/명단으로 시작/); assert.equal(await page.evaluate(() => Object.entries(localStorage).filter(([k, v]) => k.startsWith('studio-list-broken/') && v === '{').length), 1);
+await page.evaluate(() => { localStorage['studio-list/2027-01-12'] = '{'; }); await page.reload(); assert.match(await page.locator('main').innerText(), /읽을 수 없어요/); await shot('broken');
+await page.evaluate(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (window.full && k.startsWith('studio-list-broken/')) throw new Error('full'); return set.call(this, k, v); }; window.full = true; });
+await tap(/명단으로 시작/); assert.match(await page.locator('footer').innerText(), /저장이 안 됐어요/); assert.equal(await page.evaluate(() => { window.full = false; return localStorage['studio-list/2027-01-12']; }), '{', 'no copy, no new list');
+await tap(/명단으로 시작/); assert.equal(await page.evaluate(() => Object.entries(localStorage).filter(([k, v]) => k.startsWith('studio-list-broken/') && v === '{').length), 1);
 await browser.close(); assert.deepEqual(faults, []); console.log('walked: ok, ' + shots + ' pictures');

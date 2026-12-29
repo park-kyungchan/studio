@@ -70,6 +70,7 @@ test('the top names each child of a shared line with the van it is on now', () =
   const own = L.move(day, who(day), run(day, '4시30분 1호차').id, null, ['소담']), one = kid(own, '소담'); assert.deepEqual(top(own), ['✏️ 줄만 나누거나 합쳤어요. 타는 아이는 같아요']);
   assert.deepEqual(top(L.edit(own, one, '소담(정문)')), ['✏️ 고침: 소담(203동할머니) → 소담(정문)']); assert.deepEqual(top(L.edit(own, one, '소담 하늘(203동할머니)')), ['⭕ 추가: 하늘(203동할머니)']);
   assert.deepEqual(top(L.move(own, one, run(day, '4시30분 1호차').id, kid(day, '누리'))), ['↕️ 순서가 바뀌었어요']); assert.deepEqual(top(L.undo(send(own))), ['✏️ 줄만 나누거나 합쳤어요. 타는 아이는 같아요']);
+  assert.deepEqual(top(L.add(day, run(day, '4시30분 1호차').id, '누리(학교)', null)), ['⭕ 추가: 누리(학교)'], 'a second child of that name moves nobody');
   const early = send(L.add(day, run(day, '4시30분 1호차').id, '별하(정문)', kid(day, '누리'))); assert.deepEqual(top(L.add(L.undo(early), run(day, '4시30분 1호차').id, '별하(정문)', null)), ['↕️ 순서가 바뀌었어요']);
   const swapped = L.edit(day, who(day), '가온 별하(203동할머니)', true); assert.deepEqual(top(swapped), ['❌ 빠짐: 소담(203동할머니)', '⭕ 추가: 별하(203동할머니)']); assert.deepEqual(top(L.on(swapped, kid(swapped, '소담'))), ['⭕ 추가: 별하(203동할머니)']);
   assert.deepEqual(top(L.edit(day, who(day), '가온 소다미(203동할머니)', false)), ['✏️ 고침: 가온 소담(203동할머니) → 가온 소다미(203동할머니)']); assert.deepEqual(top(L.move(day, who(day), five)), ['❌ 빠짐: 가온 소담(203동할머니) → 5시 1호차']);
@@ -81,9 +82,9 @@ test('whatever is pressed, every child stands in exactly one run and the record 
     const next = { off: () => L.off(day, id), one: () => L.off(day, id, [L.words(day.kids[id].text)[0]]), on: () => L.on(day, id), move: () => L.move(day, id, r, pick(day.runs.find(x => x.id === r).kids.concat(null))), add: () => before < 40 ? L.add(day, r, '새' + i + ' 별' + i + '(정문)') : null, edit: () => L.edit(day, id, '고친' + i, true), swap: () => L.edit(day, id, L.words(day.kids[id].text)[0] + ' 바뀐' + i + '(정문)', true), stop: () => L.stop(day, r, i % 3 === 0), paste: () => L.paste(day, L.parse('5시 1호차\n이든(공부방)\n누리(101동엄마)').runs), undo: () => L.undo(day), send: () => send(day) }[act]();
     if (!next) continue; assert.ok(!L.load(memory({ [L.KEY + TUESDAY]: JSON.stringify(next) }), TUESDAY).broken, act); if (act !== 'undo') assert.deepEqual(names(day).filter(w => !names(next).includes(w)), [], act + ' lost a name'); day = next;
     for (const r of day.runs.filter(r => L.status(day, r) === 'changed' && !r.off && !day.sent[r.id].off)) {                  // whoever or whatever place is new or gone stands on top
-      const top = L.top(day, r).slice(1).join('\n'), where = kids => new Map(kids.flatMap(([, t]) => L.words(t).map(w => [w, t.slice(L.front(t).length)]))), was = where(day.sent[r.id].kids), is = where(r.kids.filter(k => day.kids[k].state === 'on').map(k => [k, day.kids[k].text]));
-      assert.ok(top, act + ' says nothing'); for (const w of new Set([...was.keys(), ...is.keys()])) if (was.get(w) !== is.get(w)) assert.ok(top.includes(w) && top.includes(is.get(w) ?? was.get(w)), act + ' hides ' + w + ' in ' + top);
-      const [a, b] = [day.sent[r.id].kids, r.kids.filter(k => day.kids[k].state === 'on').map(k => [k, day.kids[k].text])].map(kids => kids.flatMap(([, t]) => L.words(t))); if (a.filter(w => b.includes(w)).join() !== b.filter(w => a.includes(w)).join()) assert.match(top, /순서가 바뀌었어요/, act + ' hides the order');
+      const top = L.top(day, r).slice(1).join('\n'), where = kids => kids.flatMap(([, t]) => L.words(t).map(w => w + '|' + t.slice(L.front(t).length))), was = where(day.sent[r.id].kids), is = where(r.kids.filter(k => day.kids[k].state === 'on').map(k => [k, day.kids[k].text]));
+      assert.ok(top, act + ' says nothing'); for (const w of [...was.filter(w => !is.includes(w)), ...is.filter(w => !was.includes(w))]) assert.ok(w.split('|').every(part => top.includes(part)), act + ' hides ' + w + ' in ' + top);
+      const [a, b] = [day.sent[r.id].kids, r.kids.filter(k => day.kids[k].state === 'on').map(k => [k, day.kids[k].text])].map(kids => kids.flatMap(([, t]) => L.words(t))); const once = w => [a, b].every(v => v.filter(x => x === w).length === 1); if (a.filter(once).join() !== b.filter(once).join()) assert.match(top, /순서가 바뀌었어요/, act + ' hides the order');
     } assert.equal(L.toSend(send(day)).ids.length, 0);
     const items = L.onlyThen(day).map(o => o.key), week = L.start(L.empty(NEXT), day, items.filter(() => pick([0, 1]))); assert.ok(!L.load(memory({ [L.KEY + NEXT]: JSON.stringify(week) }), NEXT).broken); assert.ok(day.base.every(r => r.kids.every(k => week.kids[k[0]])), 'nobody of the usual lists is missing next week');
   }
@@ -96,6 +97,8 @@ test('the next week starts from the lists before the changes of that day; what s
   assert.equal(text(some), '4시30분 1호차\n별하(정문)\n다솔(태권도)\n가온 소담(203동할머니)\n\n4시30분 2호차\n하람(정문)\n새론(105동)\n\n5시10분 1호차\n이든(공부방)');
   const third = L.start(L.empty('2027-01-19'), some); assert.equal(text(third), text(some).replace('4시30분 1호차\n', '4시30분 1호차\n누리(101동엄마)\n'), 'what held again holds from then on, but a child that only stayed away twice is back');
   assert.doesNotMatch(text(L.start(L.empty('2027-01-19'), L.keep(some, kid(some, '누리')))), /누리/, 'until she says that it stays away for good');
+  const turned = L.move(open(), kid(open(), '가온 소담'), run(open(), '4시30분 1호차').id, kid(open(), '누리')), order = L.onlyThen(turned); assert.deepEqual(order.map(o => [o.name ?? o.head, o.say]), [['4시30분 1호차', '다른 순서로 탔어요']]);
+  assert.equal(text(L.start(L.empty(NEXT), turned)), TEXT); assert.equal(text(L.start(L.empty(NEXT), turned, order.map(o => o.key))), text(turned));
   const half = L.move(open(), kid(open(), '가온 소담'), run(open(), '5시 1호차').id, null, ['소담']), items = L.onlyThen(half); assert.deepEqual(items.map(o => [o.name, o.say]), [['가온 소담(203동할머니)', '소담 5시 1호차에 탔어요']]);
   assert.equal(text(L.start(L.empty(NEXT), half)), TEXT); assert.equal(text(L.start(L.empty(NEXT), half, [items[0].key])), text(half));
   const extra = L.paste(plain, L.parse('6시 1호차\n아라').runs); assert.deepEqual(L.onlyThen(extra).map(o => o.say), ['이날만 간 차']); assert.match(text(L.start(L.empty('2027-01-19'), extra, L.onlyThen(extra).map(o => o.key))), /6시 1호차\n아라$/);
@@ -120,6 +123,7 @@ test('a late change says so; a heading that cannot be read never gives its child
 test('a record that cannot be read is said to be there; a save counts only when the store gives it back', () => {
   const day = open(), store = memory(); assert.deepEqual(L.load(store, TUESDAY), { day: null }); assert.ok(L.save(store, day)); assert.deepEqual(L.load(store, TUESDAY).day, day); assert.deepEqual(L.earlier(store, NEXT), [TUESDAY]); assert.deepEqual(L.earlier(store, TUESDAY), []);
   for (const bad of ['{', 'null', '{"v":2}', JSON.stringify({ ...day, date: NEXT }), JSON.stringify({ ...day, runs: [] })]) assert.ok(L.load(memory({ [L.KEY + TUESDAY]: bad }), TUESDAY).broken, bad);
+  const kept = memory({ [L.KEY + TUESDAY]: '{' }); assert.ok(L.aside(kept, TUESDAY, 7)); assert.equal(kept.getItem(L.BROKEN + 7), '{'); assert.equal(L.aside({ ...kept, setItem() { throw new Error('full'); } }, TUESDAY, 8), false, 'without a copy it stays where it is');
   assert.equal(L.save({ setItem() {}, getItem: () => null }, day), false); assert.ok(L.load({ getItem() { throw new Error('shut'); } }, TUESDAY).broken);
 });
 test('the phone keeps the files as they are now', () => assert.equal(fs.readFileSync(path.join(LIST, 'kept.js'), 'utf8'), kept(), 'run: node web/make/list-kept.mjs'));
