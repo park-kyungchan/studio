@@ -2050,21 +2050,21 @@ BEGIN
       SELECT p.id, p.action, p.input_ids, p.effective_at, p.answer
         FROM app.press p
        WHERE p.result = 'done'
-         AND p.action <> 'undo'
+         AND p.action NOT IN ('undo', 'day_freeze', 'host_device_approve', 'host_stop', 'host_go_on')
          AND NOT (p.meta ? 'dates')
          AND p.meta->>'date' = p_day::text
       UNION ALL
       SELECT p.id, p.action, p.input_ids, p.effective_at, p.answer
         FROM app.press p
        WHERE p.result = 'done'
-         AND p.action <> 'undo'
+         AND p.action NOT IN ('undo', 'day_freeze', 'host_device_approve', 'host_stop', 'host_go_on')
          AND p.meta ? 'dates'
          AND (p.meta->'dates') @> jsonb_build_array(p_day::text)
       UNION ALL
       SELECT p.id, p.action, p.input_ids, p.effective_at, p.answer
         FROM app.press p
        WHERE p.result = 'done'
-         AND p.action <> 'undo'
+         AND p.action NOT IN ('undo', 'day_freeze', 'host_device_approve', 'host_stop', 'host_go_on')
          AND NOT (p.meta ? 'dates')
          AND (p.meta->>'date') IS NULL
          AND p.input_ids->>'date' = p_day::text
@@ -2072,7 +2072,7 @@ BEGIN
       SELECT p.id, p.action, p.input_ids, p.effective_at, p.answer
         FROM app.press p
        WHERE p.result = 'done'
-         AND p.action <> 'undo'
+         AND p.action NOT IN ('undo', 'day_freeze', 'host_device_approve', 'host_stop', 'host_go_on')
          AND NOT (p.meta ? 'dates')
          AND (p.meta->>'date') IS NULL
          AND (p.input_ids->>'date') IS NULL
