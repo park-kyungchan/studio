@@ -111,6 +111,7 @@ class StoreService:
         deletion_open: bool = False,
         open_all_actions: bool = False,
         device_cookies: dict[str, str] | None = None,
+        startup_sync: bool = True,
     ) -> None:
         if open_all_actions and _is_production_runtime():
             raise PermissionError("open_all_actions_forbidden_in_production")
@@ -134,7 +135,8 @@ class StoreService:
         self._closed = False
         # Replay any post-COMMIT / pre-fsync unsynced must-not-undo rows on startup (R23).
         if (
-            conn_factory is None
+            startup_sync
+            and conn_factory is None
             and self._must_not_undo_path is not None
             and self._must_not_undo_path.is_file()
         ):
