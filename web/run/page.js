@@ -210,7 +210,7 @@ page.addEventListener('click', e => {
   if (sameTap(last, tap)) { if (!sameButton(last, tap)) last.at = tap.at; return; }        // a thumb that goes on tapping never presses what has come under it
   last = tap; ACTS[tap.act](tap.id == null ? undefined : +tap.id);
 });
-page.addEventListener('input', e => { if (ui.view === 'start' || !run) { if (e.target.id === 'text') ui.day = today(); keepDraft(typed()); if (e.target.id === 'text') drawRead(); } else if (ui.ask && e.target.id === 'more') { ui.ask = null; page.querySelector('[data-do="more"]').textContent = '넣기'; } });
+page.addEventListener('input', e => { if (ui.view === 'start' || !run) { if (ui.day !== today()) return draw(); keepDraft(typed()); if (e.target.id === 'text') drawRead(); } else if (ui.ask && e.target.id === 'more') { ui.ask = null; page.querySelector('[data-do="more"]').textContent = '넣기'; } });
 page.addEventListener('paste', e => {                                         // one line takes several lines as one, without a word
   if (e.target.id !== 'more' || (e.clipboardData?.getData('text') ?? '').split(/[\r\n]+/).filter(tidy).length < 2) return;
   e.preventDefault(); const line = e.target.value; ui.ask = null; say(WHY.paste, 'warn'); draw(); refill(line);
