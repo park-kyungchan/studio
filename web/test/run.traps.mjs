@@ -94,4 +94,39 @@ await trap('an undo of the start that cannot be saved says so, and the run stays
   page = await open(); await start(['누리', '다솔']); const was = await kept(); await page.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('full'); }; });
   await tap(/출발 되돌리기/); assert.deepEqual(await places('waiting'), ['누리', '다솔']); assert.match(await status(), /출발 되돌리기, 저장이 안 됐어요/); assert.equal(await kept(), was); await shot('cancel-not-saved'); await uncut();
 });
+const later = at => page.clock.setSystemTime(new Date(at + ':00+09:00')), copied = async () => { await page.getByText('복사했어요').waitFor(); return page.evaluate(() => navigator.clipboard.readText()); }, records = () => page.evaluate(() => JSON.stringify(localStorage));
+for (const how of ['the page is opened again', 'the screen was left on', 'the screen was left on and heard nothing']) await trap('a list of yesterday is never started today: ' + how, SMALL, async () => {
+  page = await open('2026-12-28T15:48'); await start(['누리', '하람 2학년']); await tap(/출발 되돌리기/); await calm(); assert.equal(await page.getByLabel(/^아이들/).inputValue(), '누리\n하람 2학년', 'the same day it stays');
+  if (how === 'the page is opened again') { await page.close(); page = await open('2026-12-29T15:45'); } else await later('2026-12-29T15:45');
+  if (how === 'the screen was left on') await looks(page); await tap('출발'); await calm(); await shot('list-of-yesterday');
+  assert.equal(await page.locator('.road').count(), 0, 'one press does not start it'); assert.equal(await page.getByLabel(/^아이들/).inputValue(), ''); assert.equal(await page.getByLabel(/^모두 몇/).inputValue(), '');
+  await start(['누리', '하람 2학년']); assert.deepEqual(await places('waiting'), ['누리', '하람 2학년']);
+});
+await trap('a list of yesterday that was emptied says why', SMALL, async () => {
+  page = await open('2026-12-28T15:48'); await fill('누리', 1); await page.close(); page = await open('2026-12-29T15:45'); assert.match(await status(), /오늘 적은 명단이 아니라서 비웠어요/); await uncut();
+});
+await trap('an open run of yesterday can be put away: the open children are named, nothing is pressed for them, and the page goes on naming them', SMALL, async () => {
+  const [a, b, c] = NAMES; page = await open('2026-12-28T15:48'); await start([a, b + ' (할머니)', c]); assert.equal(await page.getByRole('button', { name: '새 운행 적기' }).count(), 0, 'not on its own day'); await all('태우기', [a, b]); await all('인계하기', [a]); await page.close();
+  page = await open('2026-12-29T15:45'); await tap('새 운행 적기'); await calm(); await shot('put-away-ask'); await uncut(); const asked = await page.locator('footer').innerText(); assert.ok(asked.includes(b) && asked.includes(c) && !asked.includes(a), asked);
+  await tap('돌아가기'); await calm(); assert.deepEqual([await places('in'), await places('waiting')], [[b], [c]]); await tap('새 운행 적기'); await calm(); await tap(/확인했어요/); await calm(); await shot('put-away'); await uncut();
+  const left = () => page.locator('.left').innerText(); assert.ok((await left()).includes(b + ' (할머니)') && (await left()).includes(c) && !(await left()).includes(a)); await page.reload(); assert.ok((await left()).includes(b));
+  await page.locator('.left').getByRole('button').tap(); const text = await copied(); assert.match(text, /12\/29 15:45/); assert.match(text, new RegExp('인계를 안 누름 1명: ' + b + ' \\(할머니\\)\\n태우기를 안 누름 1명: ' + c + '\\n인계함 1명: ' + a + ' 12/28 15:48$')); await calm();
+  await start(['누리']); assert.deepEqual(await places('waiting'), ['누리']); await tap(/출발 되돌리기/); assert.ok((await left()).includes(b), 'a start and its undo do not take the names away'); assert.ok((await records()).includes(c));
+});
+await trap('a start of yesterday is not taken back today: its children would leave without being named', SMALL, async () => {
+  page = await open('2026-12-28T15:48'); await start(['누리']); await later('2026-12-29T15:45'); await tap(/출발 되돌리기/); await calm(); assert.match(await header(), /어제\(12\/28\) 운행이에요. 아직 안 끝났어요/); assert.deepEqual(await places('waiting'), ['누리']);
+  await tap('새 운행 적기'); await calm(); assert.match(await page.locator('footer').innerText(), /태우기를 안 눌렀어요\s+누리/);
+});
+await trap('a run without a heading that is taken back and started later is called by the later time', SMALL, async () => {
+  page = await open('2026-12-29T15:10'); await page.getByLabel(/^아이들/).fill('누리'); await page.getByLabel(/^모두 몇/).fill('1'); await tap('출발'); await calm(); assert.match(await header(), /15:10 출발/);
+  await tap(/출발 되돌리기/); await calm(); assert.equal(await page.getByLabel('어느 차예요?').inputValue(), ''); await later('2026-12-29T15:50'); await tap('출발'); await calm(); assert.match(await header(), /15:50 출발/); await tap('글 복사'); assert.match(await copied(), /^15:50 출발 · /);
+});
+await trap('the text for the chat keeps whom to call for every child that is not handed over', SMALL, async () => {
+  page = await open('2026-12-29T15:50'); await start(['누리 (할머니)', '다솔 (정문)', '가온']); await tap('누리 태우기'); await calm(); await tap('글 복사'); assert.match(await copied(), /차 안 1명: 누리 \(할머니\)\n기다리는 중 2명: 다솔 \(정문\), 가온$/);
+});
+await trap('the next start keeps the finished run with its handover times', SMALL, async () => {
+  page = await open('2026-12-29T14:10'); await start(['누리', '다솔']); await all('태우기', ['누리', '다솔']); await all('인계하기', ['누리', '다솔']); await tap(/운행 끝/); await calm(); await later('2026-12-29T15:50'); await tap('새 운행 적기'); await calm(); await start(['가온']);
+  assert.match(await records(), /누리.*"kind\\*":\\*"out/); await tap(/출발 되돌리기/); await calm(); await page.getByText(/^지난 운행/).tap(); await shot('runs-before'); await uncut(); assert.match(await page.locator('.past').innerText(), /인계함 2명: 누리 14:10, 다솔 14:10/); await page.locator('.past').getByRole('button').tap(); assert.match(await copied(), /14:10 끝 · 모두 2명\n인계함 2명/);
+});
+await trap('a run says that the chat does not reach it', SMALL, async () => { page = await open(); await start(['누리']); await shot('departed'); await uncut(); assert.match(await status(), /채팅 명단이 바뀌면/); assert.match(await page.locator('.tail').innerText(), /채팅 명단이 바뀌어도 여기는 그대로예요/); });
 await browser.close(); server.close(); server.closeAllConnections(); console.log(bad ? bad + ' caught' : 'no trap left'); process.exitCode = bad ? 1 : 0;
