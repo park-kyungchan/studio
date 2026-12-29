@@ -81,7 +81,7 @@ export function textOf(run, now) {
   const all = fold(run), row = (word, kids, say = k => k.name) => kids.length ? [word + ' ' + kids.length + '명: ' + kids.map(say).join(', ')] : [];
   return [
     headOf(run) + ' · ' + (all.ended ? when(all.ended, run, now) + ' 끝' : all.away ? when(all.away, run, now) + ' 다 누르지 않고 닫음' : when(now, run, now) + ' 현재') + ' · 모두 ' + all.kids.length + '명',
-    ...row(all.away ? '인계를 안 누름' : '차 안', all.in, full), ...row(all.away ? '태우기를 안 누름' : '기다리는 중', all.waiting, full), ...row('인계함', all.out, k => k.name + ' ' + when(k.since, run, now)), ...row('안 탐', all.absent),
+    ...row(all.away ? '인계를 안 누름' : '차 안', all.in, full), ...row(all.away ? '태우기를 안 누름' : '기다리는 중', all.waiting, full), ...row('인계함', all.out, k => k.name + ' ' + when(k.since, run, now)), ...row('안 탐', all.absent, full),
   ].join('\n');
 }
 

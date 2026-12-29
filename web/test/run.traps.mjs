@@ -1,5 +1,5 @@
 // The traps a run was once caught in, each in a real browser: what stands on the screen when it matters, and where. By hand: it needs Playwright.
-// PLAYWRIGHT=<folder of the package playwright> node web/test/run.traps.mjs [folder for pictures]
+// PLAYWRIGHT=<folder of the package playwright> node web/test/run.traps.mjs [folder for pictures]; ONLY=<words of its name> runs one
 import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path';
 import { HOME, browser, phone, server } from './run.browser.mjs';
 const pictures = process.argv[2], HEAD = '15:50 2호차 하원', NAMES = '김누리 이다솔 박가온 최소담 정은별 강하람 조새론 윤하랑 장한울 임미르 한보람 오슬기 서아라 신나래 권도담 황바다'.split(' ');
@@ -12,7 +12,7 @@ const start = async names => { await fill(names.join('\n'), names.length); for (
 const all = async (word, names) => { for (const n of names) await tap(n + ' ' + word); await calm(); };
 const status = () => page.getByRole('status').textContent(), header = () => page.locator('header').innerText(), places = s => page.locator('.child.' + s + ' span').allTextContents();
 const uncut = async () => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('button, small, h1 *, .other, [role=status]')].filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map(e => e.textContent)), [], 'no word is cut');
-const trap = async (name, size, run) => { context = await phone(...size); page = null; try { await run(); console.log('ok   ' + name); } catch (e) { bad++; console.log('FAIL ' + name + ': ' + String(e.message).split('\n')[0]); } await context.close(); };
+const trap = async (name, size, run) => { if (!name.includes(process.env.ONLY ?? '')) return; context = await phone(...size); page = null; try { await run(); console.log('ok   ' + name); } catch (e) { bad++; console.log('FAIL ' + name + ': ' + String(e.message).split('\n')[0]); } await context.close(); };
 const SMALL = [360, 640];
 
 await trap('an open run of yesterday says so', SMALL, async () => {
@@ -123,6 +123,11 @@ await trap('a run without a heading that is taken back and started later is call
 });
 await trap('the text for the chat keeps whom to call for every child that is not handed over', SMALL, async () => {
   page = await open('2026-12-29T15:50'); await start(['누리 (할머니)', '다솔 (정문)', '가온']); await tap('누리 태우기'); await calm(); await tap('글 복사'); assert.match(await copied(), /차 안 1명: 누리 \(할머니\)\n기다리는 중 2명: 다솔 \(정문\), 가온$/);
+  await page.locator('.child', { hasText: '다솔' }).tap(); await calm(); await tap('오늘 안 타요'); await calm(); await tap('글 복사'); assert.match(await copied(), /안 탐 1명: 다솔 \(정문\)$/);
+});
+await trap('one more letter does not make the list of yesterday a list of today', SMALL, async () => {
+  page = await open('2026-12-28T15:48'); await fill('누리', 1); await later('2026-12-29T15:45'); await page.getByLabel(/^아이들/).pressSequentially(' '); await calm();
+  assert.equal(await page.getByLabel(/^아이들/).inputValue(), ''); assert.match(await status(), /오늘 적은 명단이 아니라서 비웠어요/);
 });
 await trap('the next start keeps the finished run with its handover times', SMALL, async () => {
   page = await open('2026-12-29T14:10'); await start(['누리', '다솔']); await all('태우기', ['누리', '다솔']); await all('인계하기', ['누리', '다솔']); await tap(/운행 끝/); await calm(); await later('2026-12-29T15:50'); await tap('새 운행 적기'); await calm(); await start(['가온']);
