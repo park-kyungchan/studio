@@ -58,6 +58,7 @@ class DeployTests(unittest.TestCase):
         self.run_dir = self.root / "run"
         self.opt = self.tmp / "opt_studio"
         self.bin_path = self.tmp / "usr_local_bin_studio"
+        self.unit_path = self.tmp / "etc_systemd_studio_pg.service"
         self.stub_bin = self.tmp / "stub_bin"
         self.log_dir = self.tmp / "logs"
 
@@ -129,6 +130,7 @@ sys.exit(rc)
             "venv_python": self.venv_python,
             "program": str(self.program),
             "phone_lock": str(self.run_dir / "phone.lock"),
+            "unit": str(self.unit_path),
         }
 
         self.ts_log = self.log_dir / "tailscale.jsonl"
@@ -253,6 +255,30 @@ import json, os, sys
 with open({str(self.nice_log)!r}, "a", encoding="utf-8") as f:
     f.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
 os.execv({real_nice!r}, [{real_nice!r}, *sys.argv[1:]])
+""",
+        )
+
+        self.systemctl_log = self.log_dir / "systemctl.jsonl"
+        self.systemctl_state = self.log_dir / "systemctl_state.json"
+        self.systemctl_state.write_text(json.dumps({"active": True, "stick_active": False}), encoding="utf-8")
+        _write_exec(
+            self.stub_bin / "systemctl",
+            f"""#!{sys.executable}
+import json, sys, time
+log_p = {str(self.systemctl_log)!r}
+state_p = {str(self.systemctl_state)!r}
+args = sys.argv[1:]
+with open(log_p, "a", encoding="utf-8") as f:
+    f.write(json.dumps({{"argv": args, "t": time.monotonic_ns()}}, ensure_ascii=False) + "\\n")
+st = json.load(open(state_p, encoding="utf-8"))
+if args[:2] == ["disable", "--now"]:
+    if not st.get("stick_active"):
+        st["active"] = False
+        json.dump(st, open(state_p, "w", encoding="utf-8"))
+    sys.exit(0)
+if args[:1] == ["is-active"]:
+    sys.exit(0 if st.get("active") else 3)
+sys.exit(0)
 """,
         )
 
@@ -743,6 +769,67 @@ raise SystemExit(mod.main(["phone", "imp-1"]))
         self.assertIn("8455", err)
         self.assertIn("확인하지 못했습니다", err)
         self.assertNotIn("남아 있는 항목이 없습니다", out)
+
+    def test_2d_remove_all_stops_disables_and_removes_systemd_unit(self):
+        self.unit_path.write_text("[Unit]\nDescription=test\n", encoding="utf-8")
+
+        # Dry-run lists unit path and makes no changes.
+        rc, out, err = self._call(["remove-all"])
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn(str(self.unit_path), out)
+        self.assertTrue(self.unit_path.exists())
+        self.assertEqual(self._read_jsonl(self.systemctl_log), [])
+
+        # Refuses to delete container or files if studio-pg.service stays active after disable --now.
+        self.systemctl_state.write_text(json.dumps({"active": True, "stick_active": True}), encoding="utf-8")
+        rc_s, out_s, err_s = self._call(["remove-all", "--yes"])
+        self.assertEqual((rc_s, out_s), (1, ""))
+        self._assert_one_korean_line(err_s)
+        self.assertIn("studio-pg.service", err_s)
+        self.assertTrue(self.unit_path.exists())
+        self._assert_nothing_removed()
+        self.assertFalse(any(c[:1] == ["rm"] for c in self._read_jsonl(self.docker_log)))
+
+        # Normal remove-all --yes disables/stops service BEFORE docker rm, unlinks unit, and runs daemon-reload.
+        self.systemctl_log.unlink(missing_ok=True)
+        self.docker_log.unlink(missing_ok=True)
+        self.systemctl_state.write_text(json.dumps({"active": True, "stick_active": False}), encoding="utf-8")
+        events = []
+        orig_run = subprocess.run
+        def _track_run(cmd, *a, **kw):
+            if cmd and os.path.basename(cmd[0]) in ("systemctl", "docker"):
+                events.append((os.path.basename(cmd[0]), list(cmd[1:])))
+            return orig_run(cmd, *a, **kw)
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=_track_run):
+            rc_ok, out_ok, err_ok = self._call(["remove-all", "--yes"])
+        self.assertEqual(rc_ok, 0, (out_ok, err_ok))
+        self.assertFalse(self.unit_path.exists())
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.opt.exists())
+        self.assertFalse(self.bin_path.exists())
+        self.assertIn("남아 있는 항목이 없습니다", out_ok)
+        idx_disable = events.index(("systemctl", ["disable", "--now", "studio-pg.service"]))
+        idx_docker_rm = events.index(("docker", ["rm", "-f", "-v", "studio-pg"]))
+        idx_reload = events.index(("systemctl", ["daemon-reload"]))
+        self.assertLess(idx_disable, idx_docker_rm)
+        self.assertLess(idx_docker_rm, idx_reload)
+
+        # Reports leftover unit file if unlink fails.
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.opt.mkdir(parents=True, exist_ok=True)
+        self.bin_path.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.unit_path.write_text("[Unit]\nDescription=stuck\n", encoding="utf-8")
+        self.docker_state.write_text(json.dumps({"exists": False, "rm_rc": 0, "inspect_err": "No such container\n"}), encoding="utf-8")
+        orig_unlink = os.unlink
+        def _fail_unit_unlink(p, *a, **kw):
+            if str(p) == str(self.unit_path):
+                raise PermissionError("locked unit")
+            return orig_unlink(p, *a, **kw)
+        with mock.patch("os.unlink", side_effect=_fail_unit_unlink):
+            rc_l, out_l, _ = self._call(["remove-all", "--yes"])
+        self.assertEqual(rc_l, 1)
+        self.assertIn(str(self.unit_path), out_l)
+        self.unit_path.unlink(missing_ok=True)
 
     # --- 5: serve host loopback only ---
     def test_5_serve_refuses_non_loopback_host(self):
@@ -1443,6 +1530,8 @@ class InstallScriptTests(unittest.TestCase):
         self.nice_log = self.log_dir / "nice.jsonl"
         self.chown_log = self.log_dir / "chown.jsonl"
         self.systemctl_log = self.log_dir / "systemctl.jsonl"
+        self.systemctl_state = self.log_dir / "systemctl_state.json"
+        self.systemctl_state.write_text(json.dumps({"is_active_rc": 0}), encoding="utf-8")
         self.user_log = self.log_dir / "user.jsonl"
 
         self.real_git = shutil.which("git")
@@ -1503,9 +1592,22 @@ sys.exit(0)
         _write_exec(
             self.stub_bin / "systemctl",
             f"""#!{self.real_python}
-import json, sys
-with open({str(self.systemctl_log)!r}, "a", encoding="utf-8") as f:
-    f.write(json.dumps(sys.argv[1:]) + "\\n")
+import json, os, sys
+log_p = {str(self.systemctl_log)!r}
+state_p = {str(self.systemctl_state)!r}
+args = sys.argv[1:]
+with open(log_p, "a", encoding="utf-8") as f:
+    f.write(json.dumps(args) + "\\n")
+st = json.load(open(state_p, encoding="utf-8")) if os.path.exists(state_p) else {{"is_active_rc": 0}}
+fail_cmd = st.get("fail_cmd")
+if fail_cmd and args[:1] == [fail_cmd]:
+    sys.stderr.write(f"simulated systemctl {{fail_cmd}} failure\\n")
+    sys.exit(1)
+if args[:1] == ["is-active"]:
+    sys.exit(int(st.get("is_active_rc", 0)))
+if args[:1] in (["start"], ["restart"]):
+    st["is_active_rc"] = 0
+    json.dump(st, open(state_p, "w", encoding="utf-8"))
 sys.exit(0)
 """,
         )
@@ -1934,6 +2036,9 @@ sys.exit(0)
 
         self._seed_old_pg_files()
         self._set_docker_state(inspect=self._inspect_payload(running=True))
+        # Initial install with studio-pg.service inactive (rc=3) must daemon-reload, enable, and start it.
+        self.systemctl_state.write_text(json.dumps({"is_active_rc": 3}), encoding="utf-8")
+        self.systemctl_log.unlink(missing_ok=True)
         res = self._run_install()
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(os.stat(self.root).st_mode & 0o777, 0o750)
@@ -1947,6 +2052,38 @@ sys.exit(0)
         self.assertTrue(installed_unit.is_file())
         self.assertEqual(installed_unit.read_bytes(), unit_p.read_bytes())
         self.assertEqual(os.stat(installed_unit).st_mode & 0o777, 0o644)
+        sc_calls = self._read_jsonl(self.systemctl_log)
+        self.assertEqual(sc_calls, [
+            ["daemon-reload"],
+            ["enable", "studio-pg.service"],
+            ["is-active", "--quiet", "studio-pg.service"],
+            ["start", "studio-pg.service"],
+        ])
+
+        # Idempotent rerun while active and unit unchanged only checks is-active.
+        self.systemctl_log.unlink(missing_ok=True)
+        res_idemp = self._run_install()
+        self.assertEqual(res_idemp.returncode, 0, res_idemp.stderr)
+        self.assertEqual(self._read_jsonl(self.systemctl_log), [["is-active", "--quiet", "studio-pg.service"]])
+
+        # Unit update while active triggers daemon-reload, enable, and restart.
+        installed_unit.write_text("[Unit]\nDescription=stale\n", encoding="utf-8")
+        self.systemctl_log.unlink(missing_ok=True)
+        res_upd = self._run_install()
+        self.assertEqual(res_upd.returncode, 0, res_upd.stderr)
+        self.assertEqual(self._read_jsonl(self.systemctl_log), [
+            ["daemon-reload"],
+            ["enable", "studio-pg.service"],
+            ["is-active", "--quiet", "studio-pg.service"],
+            ["restart", "studio-pg.service"],
+        ])
+
+        # systemctl start failure is NOT swallowed (fail-closed, no || true).
+        self.systemctl_state.write_text(json.dumps({"is_active_rc": 3, "fail_cmd": "start"}), encoding="utf-8")
+        res_fail = self._run_install()
+        self.assertNotEqual(res_fail.returncode, 0)
+        self.assertIn("simulated systemctl start failure", res_fail.stderr)
+        self.systemctl_state.write_text(json.dumps({"is_active_rc": 0}), encoding="utf-8")
 
         # Direct ExecStartPost invocation of shared reconcile.sh --post-start succeeds and preserves 0750/0770.
         env = {

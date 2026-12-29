@@ -35,6 +35,7 @@ PATHS = {
     "venv_python": "/opt/studio/.venv/bin/python",
     "program": "/opt/studio/bin/studio",
     "phone_lock": "/var/lib/studio/run/phone.lock",
+    "unit": "/etc/systemd/system/studio-pg.service",
 }
 
 
@@ -386,7 +387,8 @@ def _cmd_remove_all(args: list[str]) -> int:
         return 1
 
     targets = [PATHS["root"], PATHS["opt"], PATHS["bin"]]
-    for p in targets:
+    unit_path = PATHS["unit"]
+    for p in (*targets, unit_path):
         if os.path.islink(p):
             _err(f"심볼릭 링크라서 삭제를 거부합니다: {p}")
             return 1
@@ -403,6 +405,8 @@ def _cmd_remove_all(args: list[str]) -> int:
         print("다음 항목을 삭제합니다(--yes를 붙이면 실제로 삭제):")
         if has_container:
             print(f" - 컨테이너 {CONTAINER_NAME}")
+        if os.path.lexists(unit_path):
+            print(f" - {unit_path} ({_fmt_size(_dir_size(unit_path))})")
         for p in targets:
             if os.path.lexists(p):
                 print(f" - {p} ({_fmt_size(_dir_size(p))})")
@@ -416,10 +420,41 @@ def _cmd_remove_all(args: list[str]) -> int:
         if not free:
             _err("휴대폰 보기가 실행 중입니다. 그 창에서 Ctrl-C로 먼저 종료한 뒤 다시 실행해 주세요")
             return 1
-        return _remove_all(docker_bin, targets)
+        return _remove_all(docker_bin, targets, unit_path)
 
 
-def _remove_all(docker_bin: str | None, targets: list[str]) -> int:
+def _stop_disable_unit(systemctl_bin: str | None, unit_name: str) -> bool:
+    """Stop and disable the systemd unit so Restart=on-failure cannot respawn the container."""
+    if not systemctl_bin:
+        return True
+    try:
+        subprocess.run(
+            [systemctl_bin, "disable", "--now", unit_name],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30,
+        )
+        chk = subprocess.run(
+            [systemctl_bin, "is-active", "--quiet", unit_name],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+        )
+        return chk.returncode != 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _remove_all(docker_bin: str | None, targets: list[str], unit_path: str) -> int:
+    had_unit = os.path.lexists(unit_path)
+    systemctl_bin = shutil.which("systemctl")
+    unit_name = f"{CONTAINER_NAME}.service"
+    if had_unit and not _stop_disable_unit(systemctl_bin, unit_name):
+        _err(f"서비스 {unit_name}를 중지하지 못했습니다. 파일은 지우지 않았습니다")
+        return 1
+
     if _docker_says(docker_bin, "rm", "-f", "-v") is None or _docker_says(docker_bin, "inspect") is not False:
         _err(f"컨테이너 {CONTAINER_NAME}의 삭제를 확인하지 못했습니다. 파일은 지우지 않았습니다")
         return 1
@@ -433,7 +468,26 @@ def _remove_all(docker_bin: str | None, targets: list[str]) -> int:
         except OSError:
             pass  # reported below as left over
 
-    left = [p for p in targets if os.path.lexists(p)]
+    if had_unit:
+        try:
+            if os.path.lexists(unit_path):
+                os.unlink(unit_path)
+        except OSError:
+            pass  # reported below as left over
+        if systemctl_bin:
+            try:
+                subprocess.run(
+                    [systemctl_bin, "daemon-reload"],
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=30,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    check_paths = [*targets, *([unit_path] if had_unit else [])]
+    left = [p for p in check_paths if os.path.lexists(p)]
     named: bool | None = False
     ts_bin = shutil.which("tailscale")
     if ts_bin:

@@ -293,17 +293,26 @@ if [ "$need_install" -eq 1 ]; then
     trap - EXIT
 fi
 
-# 5. Install /usr/local/bin/studio and systemd unit studio-pg.service.
+# 5. Install /usr/local/bin/studio and activate systemd unit studio-pg.service.
 if [ ! -f "$BIN" ] || ! cmp -s "$REPO_ROOT/deploy/studio" "$BIN"; then
     install -m 0755 "$REPO_ROOT/deploy/studio" "$BIN"
 fi
 if [ -f "$UNIT_SRC" ]; then
+    unit_changed=0
     if [ ! -f "$UNIT_DST" ] || ! cmp -s "$UNIT_SRC" "$UNIT_DST"; then
         install -d -m 0755 "$SYSTEMD_DIR"
         install -m 0644 "$UNIT_SRC" "$UNIT_DST"
-        if command -v systemctl >/dev/null 2>&1; then
-            systemctl daemon-reload >/dev/null 2>&1 || true
-            systemctl enable studio-pg.service >/dev/null 2>&1 || true
+        unit_changed=1
+    fi
+    if [ -f "$UNIT_DST" ] && command -v systemctl >/dev/null 2>&1; then
+        if [ "$unit_changed" -eq 1 ]; then
+            systemctl daemon-reload
+            systemctl enable studio-pg.service
+        fi
+        if ! systemctl is-active --quiet studio-pg.service; then
+            systemctl start studio-pg.service
+        elif [ "$unit_changed" -eq 1 ]; then
+            systemctl restart studio-pg.service
         fi
     fi
 fi

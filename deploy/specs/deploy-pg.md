@@ -8,6 +8,8 @@ Purpose: manage `studio-pg` under systemd (`studio-pg.service`), unify host and 
 
 - **R1 (`studio-pg.service` container lifecycle & shared install rules — `A-03`, `M-04`):**
   - `studio-pg` MUST be managed by `/etc/systemd/system/studio-pg.service` (replacing unmanaged `--restart unless-stopped`), preserving `--network none`, `--cpus 1`, `--memory 512m --memory-swap 512m`, `--shm-size 128m`, `-c listen_addresses=`, and systemd hardening (`NoNewPrivileges=yes`, `ProtectSystem=full`, `RestrictSUIDSGID=yes`).
+  - `deploy/install` MUST install `/etc/systemd/system/studio-pg.service` and activate it under systemd (`systemctl daemon-reload`, `systemctl enable studio-pg.service`, and `systemctl start` if inactive or `systemctl restart` if updated, never swallowing `systemctl` errors with `|| true`) so `studio-pg` has immediate crash supervision without waiting for reboot.
+  - `studio remove-all --yes` MUST disable/stop `studio-pg.service` before removing `studio-pg`, unlink `/etc/systemd/system/studio-pg.service`, and run `systemctl daemon-reload` so `Restart=on-failure` cannot respawn the container after deletion.
   - `studio-pg.service` `ExecStartPost` and `deploy/install` MUST share one rule/permission definition (`deploy/pg/reconcile.sh` + `deploy/pg/check_rules.py`):
     - Ensure OS user and group `studio-app` (`uid:975`, `gid:975`, GECOS `"studio-app service"`, home `/nonexistent`, shell `/usr/sbin/nologin`, unified with `APP_USER="studio-app"`) exist on host and inside `studio-pg`, failing closed on any UID/GID collision or mismatch.
     - Reconcile `pg_hba.conf` and `pg_ident.conf` (mode `0600`, owned by the PostgreSQL data directory UID:GID), reload PostgreSQL, and verify `0` errors in `pg_hba_file_rules` and `pg_ident_file_mappings`.
