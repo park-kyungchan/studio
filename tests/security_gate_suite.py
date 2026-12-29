@@ -32,6 +32,7 @@ from tests.load_academy import (
     service_dsn_from_admin,
     test_cookie_hash,
     test_device_cookies,
+    truncate_app_data,
 )
 from tests.pg import Cluster
 
@@ -295,7 +296,7 @@ class SecurityGateTests(unittest.TestCase):
 
             # Clear data and simulate deploy/app-install --trial mark -> first_load as studio_app_host refuses with trial_database_marked (not 42501).
             with db.connect(clean_admin) as conn, conn.tx():
-                conn.execute("TRUNCATE TABLE " + ", ".join(f"app.{t}" for t in first_load.ALL_TRUNCATE_TABLES) + " RESTART IDENTITY CASCADE")
+                truncate_app_data(conn)
                 conn.execute("DROP TABLE IF EXISTS studio_meta.first_load_manifest")
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS studio_meta.trial_mark ("

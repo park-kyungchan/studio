@@ -137,47 +137,6 @@ ACTIVITY_TABLES: tuple[str, ...] = (
     "must_not_undo_log",
 )
 
-ALL_TRUNCATE_TABLES: tuple[str, ...] = (
-    "must_not_undo_log",
-    "access_record",
-    "host_word",
-    "stop",
-    "child_alias",
-    "short_name",
-    "day_record",
-    "open_choice",
-    "arrival",
-    "enrolment_term",
-    "enrolment",
-    "driver_known",
-    "issue_text",
-    "issue_entry",
-    "list_issue",
-    "day_change",
-    "run_day",
-    "usual_ride",
-    "usual_run",
-    "press_private",
-    "press",
-    "day_version",
-    "closed_day",
-    "weekday_state",
-    "period_span",
-    "period",
-    "vehicle",
-    "place",
-    "child_guardian_log",
-    "child_guardian",
-    "guardian",
-    "child",
-    "role_grant",
-    "device",
-    "login",
-    "person_profile",
-    "person",
-    "generation",
-)
-
 # Row projection queries for hashing, manifest ownership checks, and row-by-row readback.
 _TABLE_SELECTS: dict[str, str] = {
     "person": "SELECT id FROM app.person ORDER BY id",
@@ -2000,10 +1959,6 @@ def show_diff(
         return _run(c)
 
 
-def _truncate_all(conn: db.PGConn) -> None:
-    conn.execute("TRUNCATE TABLE " + ", ".join(f"app.{t}" for t in ALL_TRUNCATE_TABLES) + " RESTART IDENTITY CASCADE")
-
-
 def _ensure_manifest_table(conn: db.PGConn) -> None:
     has_schema = conn.one("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'studio_meta')")[0]
     if not has_schema:
@@ -2435,7 +2390,6 @@ def load_data(
     academy: dict[str, Any],
     *,
     again: bool = False,
-    clear: bool = False,
     force_draft: bool = True,
     record_manifest: bool = True,
     skip_check: bool = False,
@@ -2460,9 +2414,7 @@ def load_data(
     def _run_in_tx(c: db.PGConn) -> dict[str, Any]:
         with c.tx():
             _maybe_set_owner_role(c)
-            if clear:
-                _truncate_all(c)
-            elif again:
+            if again:
                 _check_safe_for_again(c)
                 for tbl in _DELETE_ORDER:
                     c.execute(f"DELETE FROM app.{tbl}")
@@ -2471,7 +2423,7 @@ def load_data(
 
             _insert_table_rows(c, expected, step_hook=_step_hook)
             _verify_readback(c, expected, force_mismatch=_force_verify_mismatch)
-            if not clear:
+            if not skip_check:
                 for item in _verify_two_weeks_db_day_lists(c, academy):
                     if item not in doubtful:
                         doubtful.append(item)
@@ -2484,7 +2436,7 @@ def load_data(
         copy_after = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         return {
             "ok": True,
-            "mode": "clear" if clear else ("again" if again else "load"),
+            "mode": "again" if again else "load",
             "force_draft": force_draft,
             "rows": {tbl: len(expected[tbl]) for tbl in TARGET_TABLES},
             "counts": counts,
