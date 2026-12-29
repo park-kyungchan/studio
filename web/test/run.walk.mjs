@@ -37,7 +37,7 @@ await page.evaluate(() => { Storage.prototype.setItem = Storage.prototype.kept; 
 
 await context.setOffline(true); server.close(); server.closeAllConnections(); await page.close(); page = await open(); assert.equal(await column('새론'), 1, 'without signal the closed page opens again with the run'); await shot('no-signal');
 await tap('+ 아이'); await page.getByLabel('더 탈 아이 이름').fill('누리'); await calm(); await tap('넣기'); assert.match(await status(), /같은 이름/); await page.getByLabel('더 탈 아이 이름').fill('하랑 (후문)'); await shot('one-more'); await calm(); await tap('넣기'); await calm(); await tap('하랑 태우기'); await calm();
-await tap('글 복사'); await page.getByText('복사했어요').waitFor(); assert.match(await page.evaluate(() => navigator.clipboard.readText()), /현재 · 모두 8명\n차 안 6명: 누리, 다솔, 가온, 하람 2학년, 새론, 하랑\n인계함 1명: 소담 \d\d:\d\d\n안 탐 1명: 은별$/); await calm();
+await tap('글 복사'); await page.getByText('복사했어요').waitFor(); assert.match(await page.evaluate(() => navigator.clipboard.readText()), /현재 · 모두 8명\n차 안 6명: 누리, 다솔 \(피아노\), 가온, 하람 2학년, 새론, 하랑 \(후문\)\n인계함 1명: 소담 \d\d:\d\d\n안 탐 1명: 은별$/); await calm();
 await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error('shut')); }); await tap('글 복사'); await page.locator('dialog').waitFor(); await shot('copy-by-hand'); await tap('닫기'); await calm();
 for (const n of ['누리', '다솔', '가온', '하람 2학년', '새론', '하랑']) await tap(n + ' 인계하기');
 await calm(); await shot('before-the-end'); await wide(); await fits(); await twice(/운행 끝/); assert.equal(await page.locator('main.over').count(), 1); await calm(); await shot('end'); await wide(); await fits();

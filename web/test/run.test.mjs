@@ -1,17 +1,17 @@
 // node --test web/test/run.test.mjs      Invented children only.
 import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path';
-import { KEY, STATES, add, begin, fold, load, otherDay, parseList, readLine, sameTap, save, shortNames, textOf, undoable, when } from '../run/run.js';
+import { KEY, PAST, STATES, add, begin, fold, headOf, load, otherDay, parseList, past, readLine, sameTap, save, shortNames, textOf, undoable, when } from '../run/run.js';
 import { RUN, kept } from '../make/run-kept.mjs';
 
 const at = (h, m) => new Date(2026, 0, 12, h, m), FIVE = '1. 누리\n2) 다솔 (피아노)\n- 가온\n• 소담\n\n은별', HEAD = '15:50 2호차 하원';
 const start = (text = FIVE, count = 5) => begin(HEAD, text, count, at(15, 50)).run;
 const press = (run, kind, id, h = 15, m = 52) => { const next = add(run, { kind, id }, at(h, m)); assert.ok(next, kind + ' ' + id + ' is allowed'); return next; };
-const memory = () => { const kept = new Map(); return { kept, getItem: k => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); } }; };
+const memory = () => { const kept = new Map(); return { kept, keys: () => [...kept.keys()], getItem: k => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); } }; };
 
 test('five lines and a count of five start; marks before a name and brackets after it are read', () => {
   const run = start();
   assert.deepEqual(run.kids.map(k => [k.id, k.name, k.note]), [[1, '누리', ''], [2, '다솔', '피아노'], [3, '가온', ''], [4, '소담', ''], [5, '은별', '']]);
-  assert.equal(begin(' ', FIVE, 5, at(15, 50)).run.head, '15:50 출발');
+  const plain = begin(' ', FIVE, 5, at(15, 50)).run; assert.equal(plain.head, '', 'the time is not taken for a heading she typed'); assert.equal(headOf(plain), '15:50 출발');
 });
 test('a wrong count, several children on one line and one name twice are refused', () => {
   assert.deepEqual(begin(HEAD, FIVE, 4, at(15, 50)), { why: 'count', lines: 5 });
@@ -119,6 +119,14 @@ test('a start that was taken back leaves a mark, neither "nothing kept" nor unre
   assert.equal(save(store, run), true); assert.deepEqual(load(store), { run });
   store.kept.set(KEY, '{"v":1,"at":"2026-01-12T06:50:00.000Z","head":"15:50 2호차 하원","kids":[{"id":1,"name":"누리","note":""},{"id":2,"name":"다솔","note":"피아노"}],"events":[{"n":1,"at":"2026-01-12T06:52:00.000Z","kind":"in","id":1}]}');
   assert.deepEqual([fold(load(store).run).in.length, fold(load(store).run).waiting.length], [1, 1]);
+});
+
+test('an old run is put away with its open children named and nothing pressed for them; one of today never', () => {
+  const run = press(press(press(start('누리\n다솔 (할머니)\n가온', 3), 'in', 1), 'in', 2), 'out', 1, 16, 1), next = new Date(2026, 0, 13, 8, 5); assert.equal(add(run, { kind: 'away' }, at(16, 5)), null);
+  const away = add(run, { kind: 'away' }, next), all = fold(away); assert.deepEqual([all.ended, all.in.length, all.waiting.length, all.out.length], [null, 1, 1, 1]); assert.equal(add(away, { kind: 'out', id: 2 }, next), null);
+  assert.equal(textOf(away, next), '15:50 2호차 하원 · 1/13 08:05 다 누르지 않고 닫음 · 모두 3명\n인계를 안 누름 1명: 다솔 (할머니)\n태우기를 안 누름 1명: 가온\n인계함 1명: 누리 1/12 16:01');
+  const over = press(press(press(start('누리', 1), 'in', 1), 'out', 1), 'end'); assert.equal(add(over, { kind: 'away' }, next), null, 'nobody is open');
+  const store = memory(); store.kept.set(PAST + 'x', '{'); store.kept.set(PAST + 'y', JSON.stringify({ ...run, events: [{ n: 1, kind: 'in', id: 99 }] })); for (const r of [away, { ...over, at: next.toISOString() }]) assert.equal(save(store, r, PAST + r.at), true); assert.deepEqual(past(store).map(r => r.kids.length), [1, 3], 'the newest first'); assert.deepEqual(load(store), { run: null });
 });
 
 test('the phone keeps the files as they are now', () => assert.equal(fs.readFileSync(path.join(RUN, 'kept.js'), 'utf8'), kept(), 'run: node web/make/run-kept.mjs'));

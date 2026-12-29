@@ -64,6 +64,7 @@ footer .now { color: var(--loud); font-size: 1.1875rem; font-weight: 800; } foot
 
 /* ---- before the run */
 .form { flex: 1; min-height: 0; overflow-y: auto; background: var(--slab); padding: 14px 12px; display: grid; gap: 14px; align-content: start; } .form .bad { padding: 10px 12px; border-radius: 10px; }
+.left { display: grid; gap: 4px; } .left span { font-size: var(--t-name); } .left .wide, .past .wide { border: var(--edge); } .past summary { min-height: 48px; display: list-item; align-content: center; font-weight: 800; } .past section { display: grid; gap: 8px; padding: 10px 0; border-top: 1px solid #8a9099; } .past p { white-space: pre-line; }
 label { display: grid; gap: 5px; } label b { font-size: 1.125rem; font-weight: 800; } label small { font-size: .9375rem; }
 .form input, .form textarea { width: 100%; padding: 11px 12px; border: var(--edge); border-radius: 10px; background: var(--paper); font-size: 1.125rem; resize: none; } #count { width: 7.5rem; font-size: 1.5rem; font-weight: 800; }
 ::placeholder { color: #6d737b; opacity: 1; font-weight: 500; }

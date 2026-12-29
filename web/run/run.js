@@ -1,6 +1,6 @@
 // One van run, as a list of what was pressed. Pure: no screen, no clock of its own. README.md beside this file says how to extend it.
-// run = { v: 1, at, head, kids: [{ id, name, note }], events: [{ n, at, kind, id?, of?, name?, note? }] }   events are only ever appended
-export const KEY = 'studio-run', LONGEST = 40;
+// run = { v: 1, at, head, kids: [{ id, name, note }], events: [{ n, at, kind, id?, of?, name?, note? }] }   events are only ever appended; head is what she typed, '' for nothing (headOf)
+export const KEY = 'studio-run', PAST = KEY + '-past-', LONGEST = 40;               // PAST + at: a run that is over, each under its own key
 
 // ---- the pasted list: every line that is not blank is one child; what cannot be read as one child is refused, never dropped or guessed
 const SEVERAL = /[,/·+&，、ㆍ・]|\p{N}{1,3} ?[.)]/u, OPEN = /[(（]/, INSIDE = /[(（]([^()（）]*)[)）]?/;
@@ -31,22 +31,23 @@ export function parseList(text, sure = []) {
 export function begin(head, text, count, now, sure) {
   const { kids, wrong, asked } = parseList(text, sure), lines = kids.length + wrong.length;
   const why = !lines ? 'none' : wrong.length ? 'wrong' : asked.some(a => !a.sure) ? 'ask' : count !== lines ? 'count' : null;
-  return why ? { why, lines } : { run: { v: 1, at: now.toISOString(), head: tidy(head) || hm(now) + ' 출발', kids, events: [] } };
+  return why ? { why, lines } : { run: { v: 1, at: now.toISOString(), head: tidy(head), kids, events: [] } };
 }
 
 // ---- where every child is
 const MOVES = { in: ['waiting', 'in'], absent: ['waiting', 'absent'], out: ['in', 'out'] };        // press: [allowed when, becomes]
 export const STATES = ['waiting', 'in', 'out', 'absent'];
 const counting = run => { const back = new Set(run.events.filter(e => e.kind === 'undo').map(e => e.of)); return run.events.filter(e => e.kind !== 'undo' && !back.has(e.n)); };
-// -> { kids: [{ id, name, note, state, since }], waiting, in, out, absent, ended }; everybody in the order of the chat, in exactly one of the four groups
+// -> { kids: [{ id, name, note, state, since }], waiting, in, out, absent, ended, away }; away: when it was put away with children still open; everybody in the order of the chat, in exactly one of the four groups
 export function fold(run) {
-  const kids = run.kids.map(k => ({ ...k, state: 'waiting', since: null })); let ended = null;
+  const kids = run.kids.map(k => ({ ...k, state: 'waiting', since: null })); let ended = null, away = null;
   for (const e of counting(run)) {
     if (e.kind === 'add') kids.push({ id: e.id, name: e.name, note: e.note, state: 'waiting', since: null });
     else if (e.kind === 'end') ended = e.at;
+    else if (e.kind === 'away') away = e.at;
     else Object.assign(kids.find(k => k.id === e.id), { state: MOVES[e.kind][1], since: e.at });
   }
-  return { kids, ended, ...Object.fromEntries(STATES.map(s => [s, kids.filter(k => k.state === s)])) };
+  return { kids, ended, away, ...Object.fromEntries(STATES.map(s => [s, kids.filter(k => k.state === s)])) };
 }
 // The press that an undo takes back: the last one of the run, or of one child; after the end only the end. An added child is never taken back: nobody leaves the list.
 export function undoable(run, id) {
@@ -56,9 +57,11 @@ export function undoable(run, id) {
 // -> the run with one more event, or null when the press is not allowed
 export function add(run, { kind, id, of, name, note }, now) {
   const all = fold(run), kid = all.kids.find(k => k.id === id); let more = null;
+  if (all.away) return null;
   if (kind === 'undo') more = of != null && [undoable(run), ...all.kids.map(k => undoable(run, k.id))].some(e => e?.n === of) ? { of } : null;
   else if (all.ended) return null;
   else if (kind === 'end') more = all.waiting.length || all.in.length ? null : {};
+  else if (kind === 'away') more = otherDay(run, now) && all.waiting.length + all.in.length ? {} : null;       // only a run of another day; it presses nothing for a child
   else if (kind === 'add') more = whyNot(tidy(name), all.kids.map(k => k.name)) ? null : { id: Math.max(...all.kids.map(k => k.id)) + 1, name: tidy(name), note: tidy(note) };
   else if (Object.hasOwn(MOVES, kind)) more = kid?.state === MOVES[kind][0] ? { id } : null;
   return more && { ...run, events: [...run.events, { n: (run.events.at(-1)?.n ?? 0) + 1, at: now.toISOString(), kind, ...more }] };
@@ -71,11 +74,14 @@ const day = (at, on = 0) => { const d = new Date(at); d.setDate(d.getDate() + on
 export const otherDay = (run, now) => day(run.at) === day(now) ? '' : day(run.at, 1) === day(now) ? '어제(' + date(run.at) + ')' : date(run.at);
 // a time stands alone only when the run and the press are both of today; otherwise the date stands before it
 export const when = (at, run, now) => (otherDay(run, now) || day(at) !== day(now) ? date(at) + ' ' : '') + hm(at);
+export const headOf = run => run.head || hm(run.at) + ' 출발';
+// Whoever is not handed over keeps the note in brackets: it may say whom to call.
+export const full = k => k.name + (k.note && ' (' + k.note + ')');
 export function textOf(run, now) {
   const all = fold(run), row = (word, kids, say = k => k.name) => kids.length ? [word + ' ' + kids.length + '명: ' + kids.map(say).join(', ')] : [];
   return [
-    run.head + ' · ' + (all.ended ? when(all.ended, run, now) + ' 끝' : when(now, run, now) + ' 현재') + ' · 모두 ' + all.kids.length + '명',
-    ...row('차 안', all.in), ...row('기다리는 중', all.waiting), ...row('인계함', all.out, k => k.name + ' ' + when(k.since, run, now)), ...row('안 탐', all.absent),
+    headOf(run) + ' · ' + (all.ended ? when(all.ended, run, now) + ' 끝' : all.away ? when(all.away, run, now) + ' 다 누르지 않고 닫음' : when(now, run, now) + ' 현재') + ' · 모두 ' + all.kids.length + '명',
+    ...row(all.away ? '인계를 안 누름' : '차 안', all.in, full), ...row(all.away ? '태우기를 안 누름' : '기다리는 중', all.waiting, full), ...row('인계함', all.out, k => k.name + ' ' + when(k.since, run, now)), ...row('안 탐', all.absent),
   ].join('\n');
 }
 
@@ -97,7 +103,7 @@ export function sameTap(a, b) {
 }
 
 // ---- what the phone keeps
-const KINDS = [...Object.keys(MOVES), 'add', 'undo', 'end'];
+const KINDS = [...Object.keys(MOVES), 'add', 'undo', 'end', 'away'];
 const sound = r => r?.v === 1 && typeof r.head === 'string' && typeof r.at === 'string' && Array.isArray(r.kids) && r.kids.length > 0 && r.kids.every(k => Number.isInteger(k.id) && k.name) && Array.isArray(r.events) && r.events.every((e, i) => e.n === i + 1 && KINDS.includes(e.kind));
 // What a start that was taken back leaves in place of the run: so "nothing kept" always means lost, and no other window brings an old run back
 export const CANCELLED = { v: 1, cancelled: true };
@@ -106,6 +112,10 @@ export function load(store) {
   try { const s = store.getItem(KEY); if (s == null) return { run: null }; const run = JSON.parse(s); if (run?.v === 1 && run.cancelled === true) return { run: null, cancelled: true }; if (!sound(run)) return { broken: true }; fold(run); return { run }; } catch { return { broken: true }; }
 }
 // true only when the store gives back what was written
-export function save(store, run) {
-  try { const s = JSON.stringify(run); store.setItem(KEY, s); return store.getItem(KEY) === s; } catch { return false; }
+export function save(store, run, key = KEY) {
+  try { const s = JSON.stringify(run); store.setItem(key, s); return store.getItem(key) === s; } catch { return false; }
+}
+// the runs that are over, the newest first
+export function past(store) {
+  try { return store.keys().filter(k => k.startsWith(PAST)).flatMap(k => { try { const r = JSON.parse(store.getItem(k)); return sound(r) && fold(r) ? [r] : []; } catch { return []; } }).sort((a, b) => (a.at < b.at ? 1 : -1)); } catch { return []; }
 }
