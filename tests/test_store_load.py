@@ -684,7 +684,10 @@ class StoreLoadTests(unittest.TestCase):
                 with db.connect(svc_dsn) as sconn:
                     begin_res = sconn.one(
                         "SELECT api.begin($1::jsonb, $2::jsonb)",
-                        [{"device": "phone"}, dict(wc_press, press="wc_span60_check")],
+                        [
+                            {"device": "phone", "cookie_hash": test_device_cookies(admin_dsn)["phone"]},
+                            dict(wc_press, press="wc_span60_check"),
+                        ],
                     )[0]
                 self.assertEqual(begin_res["extra"]["span_from"], "2027-03-01")
                 seen_presses = {ch["press"] for ch in begin_res["extra"]["all_day_changes"]}
