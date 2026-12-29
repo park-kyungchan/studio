@@ -111,10 +111,14 @@ def load_academy(
     if academy is None:
         academy = json.loads(DEFAULT_ACADEMY_PATH.read_text(encoding="utf-8"))
 
+    if clear:
+        with db.connect(admin_dsn) as conn:
+            with conn.tx():
+                truncate_app_data(conn)
+
     first_load.load_data(
         admin_dsn,
         academy,
-        clear=clear,
         force_draft=False,
         record_manifest=False,
         skip_check=True,
