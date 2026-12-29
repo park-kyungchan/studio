@@ -1960,6 +1960,17 @@ _SECTION_DIFF_NAMES: dict[str, str] = {
 }
 
 
+def _maybe_set_owner_role(conn: db.PGConn) -> None:
+    """Elevate locally inside a transaction to studio_app_owner when connected as studio_app_host."""
+    row = conn.one(
+        "SELECT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user), "
+        "CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'studio_app_owner') "
+        "THEN pg_has_role(current_user, 'studio_app_owner', 'MEMBER') ELSE false END"
+    )
+    if row and not row[0] and row[1]:
+        conn.execute("SET LOCAL ROLE studio_app_owner")
+
+
 def show_diff(
     dsn: str,
     academy: dict[str, Any],
@@ -1974,12 +1985,14 @@ def show_diff(
     expected = _expected_table_rows(academy, force_draft=force_draft)
 
     def _run(c: db.PGConn) -> dict[str, dict[str, int]]:
-        result: dict[str, dict[str, int]] = {}
-        for tbl in TARGET_TABLES:
-            db_rows = c.query(_TABLE_SELECTS[tbl])
-            out_name = _SECTION_DIFF_NAMES[tbl]
-            result[out_name] = _diff_keyed(expected[tbl], db_rows, _DIFF_KEY_LENS[tbl])
-        return result
+        with c.tx():
+            _maybe_set_owner_role(c)
+            result: dict[str, dict[str, int]] = {}
+            for tbl in TARGET_TABLES:
+                db_rows = c.query(_TABLE_SELECTS[tbl])
+                out_name = _SECTION_DIFF_NAMES[tbl]
+                result[out_name] = _diff_keyed(expected[tbl], db_rows, _DIFF_KEY_LENS[tbl])
+            return result
 
     if conn is not None:
         return _run(conn)
@@ -1992,8 +2005,10 @@ def _truncate_all(conn: db.PGConn) -> None:
 
 
 def _ensure_manifest_table(conn: db.PGConn) -> None:
-    conn.execute("CREATE SCHEMA IF NOT EXISTS studio_meta")
-    conn.execute("REVOKE ALL ON SCHEMA studio_meta FROM PUBLIC")
+    has_schema = conn.one("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'studio_meta')")[0]
+    if not has_schema:
+        conn.execute("CREATE SCHEMA IF NOT EXISTS studio_meta")
+        conn.execute("REVOKE ALL ON SCHEMA studio_meta FROM PUBLIC")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS studio_meta.first_load_manifest (
@@ -2403,7 +2418,9 @@ def _load_check_rules_module() -> Any:
 def check_db_log_settings(conn: db.PGConn) -> None:
     """Refuse before writing anything when live pg_settings differ from deploy/install."""
     cr = _load_check_rules_module()
-    row = conn.one(cr.LOG_SETTINGS_SQL)
+    with conn.tx():
+        _maybe_set_owner_role(conn)
+        row = conn.one(cr.LOG_SETTINGS_SQL)
     raw = row[0] if row else {}
     ok, reason = cr.verify_pg_log_settings_json(raw)
     if not ok:
@@ -2442,6 +2459,7 @@ def load_data(
 
     def _run_in_tx(c: db.PGConn) -> dict[str, Any]:
         with c.tx():
+            _maybe_set_owner_role(c)
             if clear:
                 _truncate_all(c)
             elif again:
@@ -2492,7 +2510,7 @@ def _parse_cli(argv: list[str]) -> tuple[str, str, bool, str | None]:
         raise FirstLoadError("usage", [_issue(None, None, "cli", "unknown_command")])
     rest = argv[1:]
     do_flag = False
-    dsn = os.environ.get("DATABASE_URL")
+    dsn = os.environ.get("DATABASE_URL", "").strip() or DEFAULT_HOST_DSN
     files: list[str] = []
     i = 0
     while i < len(rest):
