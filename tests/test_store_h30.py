@@ -25,9 +25,9 @@ from studio import db
 from studio.contract.check import load_schema
 from studio.contract.play import format_result, load_case_files, play_case
 from studio.fake.service import Service as FakeService
-from studio.rules import KST, parse_ts
+from studio.rules import KST, SHUT_ACTIONS, parse_ts
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_cookie_hash, test_device_cookies
 from tests.pg import Cluster
 from tests import test_table as tt
 
@@ -142,8 +142,9 @@ class _H30ContractAdapter:
         if self.service is not None:
             self.service.close()
         load_academy(self.admin_dsn, academy, clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         self.cluster.set_clock(now)
-        self.service = StoreService(self.svc_dsn, schema=self.schema, open_all_actions=True)
+        self.service = StoreService(self.svc_dsn, schema=self.schema, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         return {"ok": True, "gen": 1, "now": now}
 
     def at(self, time_str: str) -> dict[str, Any]:
@@ -230,8 +231,9 @@ class _TableServiceAdapter:
         if self.service is not None:
             self.service.close()
         load_academy(self.admin_dsn, academy, clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         self.cluster.set_clock(now)
-        self.service = StoreService(self.svc_dsn, open_all_actions=True)
+        self.service = StoreService(self.svc_dsn, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         return {"ok": True, "gen": 1, "now": now}
 
     def at(self, time_str: str) -> dict[str, Any]:
@@ -273,8 +275,9 @@ class StoreH30Tests(unittest.TestCase):
 
     def setUp(self) -> None:
         load_academy(self.admin_dsn, self.academy, clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         self.cluster.set_clock("2027-02-08T12:00:00+09:00")
-        self.svc = StoreService(self.svc_dsn, schema=self.schema, open_all_actions=True)
+        self.svc = StoreService(self.svc_dsn, schema=self.schema, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
 
     def tearDown(self) -> None:
         self.svc.close()
@@ -983,7 +986,7 @@ class StoreH30Tests(unittest.TestCase):
             def close(self) -> None:
                 self._inner.close()
 
-        dropping = StoreService(self.svc_dsn, schema=self.schema, conn_factory=lambda d: MidDropConn(db.connect(d)))
+        dropping = StoreService(self.svc_dsn, schema=self.schema, device_cookies=test_device_cookies(self.admin_dsn), conn_factory=lambda d: MidDropConn(db.connect(d)))
         try:
             with self.assertRaises(Exception):
                 dropping.request(
@@ -1026,9 +1029,10 @@ class StoreH30Tests(unittest.TestCase):
             "import os, sys\n"
             "from studio import db\n"
             "from studio.service import StoreService\n"
+            "from tests.load_academy import test_cookie_hash\n"
             "from tests.test_store_h30 import _PauseConnWrapper\n"
             "dsn, pid, digest, point, fd = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])\n"
-            "svc = StoreService(dsn, conn_factory=lambda d: _PauseConnWrapper(db.connect(d), point, fd))\n"
+            "svc = StoreService(dsn, conn_factory=lambda d: _PauseConnWrapper(db.connect(d), point, fd), device_cookies={'phone': test_cookie_hash('phone')})\n"
             "body = {\n"
             "  'press': pid, 'action': 'weekday_confirm',\n"
             "  'input': {'period': 'term-2027-1', 'weekday': 'fri', 'ways': ['in', 'home'],\n"
@@ -1390,9 +1394,10 @@ class StoreH30Tests(unittest.TestCase):
 
         def _reset() -> None:
             load_academy(self.admin_dsn, self.academy, clear=True)
+            self.cluster.set_actions_open(SHUT_ACTIONS, True)
             self._set_clock("2027-02-08T12:10:00+09:00")
             self.svc.close()
-            self.svc = StoreService(self.svc_dsn, schema=self.schema, open_all_actions=True)
+            self.svc = StoreService(self.svc_dsn, schema=self.schema, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
 
         # 1) child_absent / presence
         _reset()
@@ -1446,8 +1451,9 @@ class StoreH30Tests(unittest.TestCase):
         self.assertEqual(ch_s["stop"]["id"], stop_id, ch_s)
 
     def test_17_shut_actions_closed_by_default(self) -> None:
+        self.cluster.set_actions_open(SHUT_ACTIONS, False)
         self._set_clock("2027-02-08T12:00:00+09:00")
-        closed_svc = StoreService(self.svc_dsn, schema=self.schema)
+        closed_svc = StoreService(self.svc_dsn, schema=self.schema, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             st, ans = closed_svc.request(
                 "pc",

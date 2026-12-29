@@ -128,7 +128,7 @@ fi
 
 # 3b. Enforce pg_hba.conf and pg_ident.conf, reload, verify rules, and test logins.
 pg_query() {
-    docker exec -u root "$CONTAINER" psql -X -q -t -A -w -v ON_ERROR_STOP=1 -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "$1"
+    docker exec -u postgres "$CONTAINER" psql -X -q -t -A -w -v ON_ERROR_STOP=1 -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "$1"
 }
 pg_reload() {
     docker exec -u postgres "$CONTAINER" pg_ctl -D /var/lib/postgresql/data reload >/dev/null 2>&1
@@ -137,36 +137,7 @@ verify_pg_rules() {
     local hba_json ident_json
     hba_json="$(pg_query "SELECT COALESCE(json_agg(json_build_object('type', type, 'database', database, 'user_name', user_name, 'address', address, 'netmask', netmask, 'auth_method', auth_method, 'options', options, 'error', error) ORDER BY rule_number), '[]'::json) FROM pg_hba_file_rules;")" || return 1
     ident_json="$(pg_query "SELECT COALESCE(json_agg(json_build_object('map_name', map_name, 'sys_name', sys_name, 'pg_username', pg_username, 'error', error) ORDER BY map_number), '[]'::json) FROM pg_ident_file_mappings;")" || return 1
-    python3 -c '
-import json, sys
-try:
-    hba = json.loads(sys.argv[1])
-    ident = json.loads(sys.argv[2])
-except Exception:
-    sys.exit(1)
-if not isinstance(hba, list) or not isinstance(ident, list):
-    sys.exit(1)
-if any(not isinstance(r, dict) or r.get("error") is not None for r in hba):
-    sys.exit(1)
-if any(not isinstance(r, dict) or r.get("error") is not None for r in ident):
-    sys.exit(1)
-want_hba = [
-    ("local", ["all"], ["studio"], None, None, "peer", ("map=studio_root",)),
-    ("local", ["studio"], ["studio_app"], None, None, "scram-sha-256", ()),
-]
-if len(hba) != len(want_hba):
-    sys.exit(1)
-for r, w in zip(hba, want_hba):
-    opts = tuple(r.get("options") or ())
-    got = (r.get("type"), r.get("database"), r.get("user_name"), r.get("address"), r.get("netmask"), r.get("auth_method"), opts)
-    if got != w:
-        sys.exit(1)
-if len(ident) != 1:
-    sys.exit(1)
-im = ident[0]
-if (im.get("map_name"), im.get("sys_name"), im.get("pg_username")) != ("studio_root", "root", "studio"):
-    sys.exit(1)
-' "$hba_json" "$ident_json"
+    python3 "$PG_SRC/check_rules.py" "$hba_json" "$ident_json" "$PG_SRC" >/dev/null 2>&1
 }
 
 PG_DIR="$ROOT/pg"
@@ -397,11 +368,14 @@ def try_connect(role):
         return ("OK", "") if row == (1,) else ("ERR", f"unexpected row: {row!r}")
     except PGError as exc:
         if role == "postgres":
-            if exc.code == "28000" and exc.message.startswith("no pg_hba.conf entry"):
+            if exc.code == "28000" and (
+                exc.message.startswith("no pg_hba.conf entry")
+                or exc.message.startswith("pg_hba.conf rejects connection")
+            ):
                 return "REFUSED", exc.code
             return "OPEN", f"{exc.code}: {exc.message}"
-        if role == "studio_app":
-            if exc.code == "28P01":
+        if role == pg_user:
+            if exc.code == "28000" and exc.message.startswith(f'Peer authentication failed for user "{pg_user}"'):
                 return "REFUSED", exc.code
             return "OPEN", f"{exc.code}: {exc.message}"
         if exc.code in AUTH_REFUSED:
@@ -454,7 +428,7 @@ if st == "ACCESS":
 elif st != "REFUSED":
     print(f"ERR:nobody:{det}")
     sys.exit(2)
-for bad_role in ("postgres", "studio_app"):
+for bad_role in ("postgres", pg_user):
     st, det = try_connect(bad_role)
     if st in ("OK", "OPEN"):
         print(f"OPEN:{bad_role}")
@@ -486,21 +460,22 @@ if [ "$LOGIN_REFUSED_OUT" = "CHECK_CONTAINER_NOBODY" ]; then
     fi
 fi
 set +e
-LOGIN_ALLOWED_OUT="$(PYTHONPATH="$REPO_ROOT" python3 - "$ROOT/run" "$PG_USER" "$PG_DB" <<'PY'
+LOGIN_ALLOWED_OUT="$(PYTHONPATH="$REPO_ROOT" python3 - "$ROOT/run" "$PG_DB" <<'PY'
 import sys
 from studio.db import PGConn, PGError
 
-run_dir, pg_user, pg_db = sys.argv[1], sys.argv[2], sys.argv[3]
-dsn = f"postgres://{pg_user}@/{pg_db}?host={run_dir}"
-try:
-    with PGConn(dsn) as conn:
-        row = conn.one("SELECT 1")
-    if row != (1,):
-        print(f"ERR:root:{pg_user}:unexpected:{row!r}")
+run_dir, pg_db = sys.argv[1], sys.argv[2]
+for ok_role in ("studio_app_host", "studio_app"):
+    dsn = f"postgres://{ok_role}@/{pg_db}?host={run_dir}"
+    try:
+        with PGConn(dsn) as conn:
+            row = conn.one("SELECT 1")
+        if row != (1,):
+            print(f"ERR:root:{ok_role}:unexpected:{row!r}")
+            sys.exit(3)
+    except Exception as exc:
+        print(f"ERR:root:{ok_role}:{type(exc).__name__}:{exc}")
         sys.exit(3)
-except Exception as exc:
-    print(f"ERR:root:{pg_user}:{type(exc).__name__}:{exc}")
-    sys.exit(3)
 PY
 )"
 allowed_rc=$?
@@ -512,6 +487,12 @@ if [ "$need_pg_auth" -eq 1 ]; then
     trap - EXIT INT TERM HUP
     exec 8>&-
     pg_auth_cleanup
+fi
+
+# 3d. Gate 4 (R22): refuse deployment if any production migration references test_clock.
+if [ -d "$REPO_ROOT/db/migrations" ] && grep -rqi "test_clock" "$REPO_ROOT/db/migrations"/*.sql 2>/dev/null; then
+    echo "test_clock reference is forbidden in db/migrations/" >&2
+    exit 1
 fi
 
 # 4. Install program to /opt/studio from git archive HEAD with hash-verified venv.

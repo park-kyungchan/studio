@@ -1035,11 +1035,16 @@ raise SystemExit(mod.main({args!r}))
 
 
 _GOOD_HBA_RULES = [
-    {"type": "local", "database": ["all"], "user_name": ["studio"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_root"], "error": None},
-    {"type": "local", "database": ["studio"], "user_name": ["studio_app"], "address": None, "netmask": None, "auth_method": "scram-sha-256", "options": None, "error": None},
+    {"type": "local", "database": ["all"], "user_name": ["studio"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_admin"], "error": None},
+    {"type": "local", "database": ["studio"], "user_name": ["studio_app_host"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_host"], "error": None},
+    {"type": "local", "database": ["studio"], "user_name": ["studio_app"], "address": None, "netmask": None, "auth_method": "peer", "options": ["map=studio_app"], "error": None},
+    {"type": "local", "database": ["studio"], "user_name": ["all"], "address": None, "netmask": None, "auth_method": "reject", "options": None, "error": None},
 ]
 _GOOD_IDENT_MAPPINGS = [
-    {"map_name": "studio_root", "sys_name": "root", "pg_username": "studio", "error": None},
+    {"map_name": "studio_admin", "sys_name": "postgres", "pg_username": "studio", "error": None},
+    {"map_name": "studio_host", "sys_name": "root", "pg_username": "studio_app_host", "error": None},
+    {"map_name": "studio_app", "sys_name": "studio-app", "pg_username": "studio_app", "error": None},
+    {"map_name": "studio_app", "sys_name": "root", "pg_username": "studio_app", "error": None},
 ]
 
 
@@ -1254,8 +1259,8 @@ class _FakePGServer:
                 if user in missing_roles:
                     self._send_err(conn, "28000", f'role "{user}" does not exist')
                     return
-            elif user == "studio" and is_root and st.get("root_studio_fail"):
-                self._send_err(conn, "28000", 'Peer authentication failed for user "studio"')
+            elif user in ("studio_app_host", "studio_app") and is_root and st.get("root_studio_fail"):
+                self._send_err(conn, "28000", f'Peer authentication failed for user "{user}"')
                 return
             elif outcome in ("trust", "peer_ok"):
                 conn.sendall(self._pkt(b"R", struct.pack("!I", 0)))
@@ -1691,12 +1696,21 @@ sys.exit(0)
         hba_txt = (_REPO / "deploy" / "pg" / "pg_hba.conf").read_text(encoding="utf-8")
         ident_txt = (_REPO / "deploy" / "pg" / "pg_ident.conf").read_text(encoding="utf-8")
         self.assertEqual(hba_txt.splitlines(), [
-            "local all studio peer map=studio_root",
-            "local studio studio_app scram-sha-256",
+            "local all studio peer map=studio_admin",
+            "local studio studio_app_host peer map=studio_host",
+            "local studio studio_app peer map=studio_app",
+            "local studio all reject",
         ])
-        self.assertEqual(ident_txt.splitlines(), ["studio_root root studio"])
-        for word in ("trust", "host", "replication"):
+        self.assertEqual(ident_txt.splitlines(), [
+            "studio_admin postgres studio",
+            "studio_host root studio_app_host",
+            "studio_app studio-app studio_app",
+            "studio_app root studio_app",
+        ])
+        for word in ("trust", "replication", "studio_root"):
             self.assertNotIn(word, hba_txt)
+        for line in hba_txt.splitlines():
+            self.assertTrue(line.startswith("local "), line)
 
     def test_new_container_never_uses_trust_or_listen_addresses(self):
         self._set_docker_state(inspect=self._inspect_payload(running=True), exists=False)
@@ -1951,7 +1965,7 @@ sys.exit(0)
     def test_refuses_when_disallowed_login_is_open(self):
         cases = [
             ("postgres", {"open_roles": ["postgres"]}),
-            ("studio_app", {"open_roles": ["studio_app"]}),
+            ("studio", {"open_roles": ["studio"]}),
             ("nobody_container", {"nobody_psql_rc": 0}),
         ]
         for label, extra in cases:
@@ -1986,15 +2000,15 @@ sys.exit(0)
         self.assertIn(self.MSG_OPEN, res.stderr)
         self.assertIn(self.MSG_REVERTED, res.stderr)
 
-    def test_refuses_when_studio_app_role_missing_under_trust(self):
+    def test_refuses_when_studio_role_missing_under_trust(self):
         self._seed_old_pg_files()
         st = {
             "exists": True,
             "inspect": self._inspect_payload(running=True),
             "pg_ready": True,
             "pid_sequence": ["1"],
-            "open_roles": ["studio_app"],
-            "missing_roles": ["studio_app"],
+            "open_roles": ["studio"],
+            "missing_roles": ["studio"],
         }
         self.docker_state.write_text(json.dumps(st), encoding="utf-8")
         res = self._run_install()

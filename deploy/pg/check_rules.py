@@ -80,12 +80,17 @@ def verify_pg_log_settings_json(settings_json: str | dict[str, Any]) -> tuple[bo
 DEFAULT_PG_SRC = Path(__file__).resolve().parent
 
 EXPECTED_HBA_RULES: list[tuple[Any, ...]] = [
-    ("local", ["all"], ["studio"], None, None, "peer", ("map=studio_root",)),
-    ("local", ["studio"], ["studio_app"], None, None, "scram-sha-256", ()),
+    ("local", ["all"], ["studio"], None, None, "peer", ("map=studio_admin",)),
+    ("local", ["studio"], ["studio_app_host"], None, None, "peer", ("map=studio_host",)),
+    ("local", ["studio"], ["studio_app"], None, None, "peer", ("map=studio_app",)),
+    ("local", ["studio"], ["all"], None, None, "reject", ()),
 ]
 
 EXPECTED_IDENT_MAPPINGS: list[tuple[str, str, str]] = [
-    ("studio_root", "root", "studio"),
+    ("studio_admin", "postgres", "studio"),
+    ("studio_host", "root", "studio_app_host"),
+    ("studio_app", "studio-app", "studio_app"),
+    ("studio_app", "root", "studio_app"),
 ]
 
 

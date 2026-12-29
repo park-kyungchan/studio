@@ -19,9 +19,9 @@ import unittest
 from typing import Any
 
 from studio.fake.service import Service as FakeService
-from studio.rules import format_ts, parse_ts
+from studio.rules import SHUT_ACTIONS, format_ts, parse_ts
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 EXCLUDED_NEEDS = frozenset({"receiver_unknown", "receiver_not_called", "ready_now", "changed_after_ready"})
@@ -286,7 +286,8 @@ class _BothServices(unittest.TestCase):
                 else:
                     self.cluster.set_clock(start)
                     load_academy(self.admin_dsn, copy.deepcopy(acad), clear=True)
-                    svc = StoreService(self.svc_dsn, open_all_actions=True)
+                    self.cluster.set_actions_open(SHUT_ACTIONS, True)
+                    svc = StoreService(self.svc_dsn, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
                     try:
                         h = _Harness(svc, self.cluster.set_clock)
                         fn(h)
