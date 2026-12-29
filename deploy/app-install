@@ -906,6 +906,7 @@ def _check_db_fresh_for_trial(container: str, db_user: str, db_name: str, db_soc
 def _mark_trial_db(container: str, db_user: str, db_name: str, db_socket: str) -> None:
     sql = (
         "CREATE SCHEMA IF NOT EXISTS studio_meta AUTHORIZATION studio_app_owner;\n"
+        "ALTER SCHEMA studio_meta OWNER TO studio_app_owner;\n"
         "REVOKE ALL ON SCHEMA studio_meta FROM PUBLIC, studio_app, studio_app_host;\n"
         "GRANT USAGE ON SCHEMA studio_meta TO studio_app_owner;\n"
         "CREATE TABLE IF NOT EXISTS studio_meta.trial_mark (\n"

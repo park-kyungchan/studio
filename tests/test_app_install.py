@@ -1625,6 +1625,15 @@ sys.exit(0)
                 self.assertTrue(out1["trial"])
                 with db.connect(admin_dsn) as conn:
                     self.assertEqual(conn.one("SELECT count(*) FROM studio_meta.trial_mark")[0], 1)
+                    # studio_meta schema owner converges to studio_app_owner while trial_mark remains non-studio_app_owner (SELECT-only).
+                    sm_owner = conn.one(
+                        "SELECT r.rolname FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner WHERE n.nspname = 'studio_meta'"
+                    )[0]
+                    tm_owner = conn.one(
+                        "SELECT tableowner FROM pg_tables WHERE schemaname = 'studio_meta' AND tablename = 'trial_mark'"
+                    )[0]
+                    self.assertEqual(sm_owner, "studio_app_owner")
+                    self.assertNotEqual(tm_owner, "studio_app_owner")
 
                 # Copy academy.json outside git worktree with mode 0600 for first_load CLI
                 fl_file = self.tmp / "academy_h41.json"
@@ -1804,6 +1813,45 @@ sys.exit(0)
                 self.assertEqual(len(r_frz.stderr.strip().splitlines()), 1)
                 with db.connect(admin_dsn) as conn:
                     conn.execute("UPDATE app.applied_migration SET sha256 = NULL, frozen_at = NULL WHERE name = '002_van.sql'")
+
+                # 7b. Refuse BEFORE stopping studio-app.service or dropping api/app when a migration mentions test_clock
+                bad_src = self.tmp / "bad_mig_src"
+                (bad_src / "db" / "migrations").mkdir(parents=True, exist_ok=True)
+                (bad_src / "db" / "migrations" / "002_van.sql").write_text(
+                    "SELECT 1; -- test_clock forbidden\n",
+                    encoding="utf-8",
+                )
+                self.calls_log.unlink(missing_ok=True)
+                bad_db_args = [
+                    "--root", str(self.root),
+                    "--source", str(bad_src),
+                    "--db-user", "postgres",
+                    "--db-name", "postgres",
+                    "--db-socket", sock_dir,
+                ]
+                r_tc = subprocess.run(
+                    [sys.executable, str(trial_end), "--do", "--children", "1", "--presses", "1", "--now", "2027-01-11T02:00:00Z", *bad_db_args],
+                    env=self._env(),
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertNotEqual(r_tc.returncode, 0)
+                self.assertEqual(len(r_tc.stderr.strip().splitlines()), 1, r_tc.stderr)
+                self.assertIn("test_clock_forbidden_in_migration", r_tc.stderr)
+                tc_calls = self._read_calls()
+                self.assertEqual(
+                    [c for c in tc_calls if c["tool"] == "systemctl" and c["argv"][:1] == ["stop"]],
+                    [],
+                    f"studio-app.service must not be stopped before test_clock preflight: {tc_calls}",
+                )
+                self.assertFalse((self.root / "etc/studio-app/.trial-end-pending").exists())
+                with db.connect(admin_dsn) as conn:
+                    self.assertIsNotNone(conn.one("SELECT to_regnamespace('api')")[0])
+                    self.assertIsNotNone(conn.one("SELECT to_regnamespace('app')")[0])
+                    self.assertEqual(conn.one("SELECT count(*) FROM app.child")[0], 1)
+                    self.assertEqual(conn.one("SELECT count(*) FROM app.press")[0], 1)
+                    self.assertEqual(conn.one("SELECT count(*) FROM studio_meta.trial_mark")[0], 1)
 
                 # 8. Real app-trial-end --do clears DB, mark, trial files, rotates secret, keeps /var/lib/studio
                 r_end = subprocess.run(

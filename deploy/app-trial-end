@@ -404,6 +404,18 @@ def main(argv: list[str] | None = None) -> int:
         elif a.presses is not None and a.presses != 0:
             raise TrialEndError(f"--presses mismatch: database has 0, expected {a.presses}")
 
+        # Preflight-read and validate migrations BEFORE writing pending marker, stopping service, or dropping schemas.
+        mig_dir = source / "db" / "migrations"
+        mig_files = sorted(f for f in mig_dir.glob("*.sql") if f.is_file() and f.name >= "002_")
+        if not mig_files:
+            raise TrialEndError("no app migrations found (>= 002_*.sql)")
+        mig_plan: list[tuple[Path, str]] = []
+        for mf in mig_files:
+            raw_sql = mf.read_text(encoding="utf-8")
+            if re.search(r"test_clock", raw_sql, re.IGNORECASE):
+                raise TrialEndError(f"test_clock_forbidden_in_migration: {mf.name}")
+            mig_plan.append((mf, raw_sql))
+
         # Record pending marker before mutating so a run broken after mark removal can be resumed.
         _write_atomic(pending_path, "pending\n", 0o600)
 
@@ -420,15 +432,8 @@ def main(argv: list[str] | None = None) -> int:
         if res_drop.returncode != 0:
             raise TrialEndError(f"failed to drop app schemas: {_one_line(res_drop.stderr or res_drop.stdout)}")
 
-        # 3. Re-apply app migrations (>= 002_*.sql) in order, each in one transaction.
-        mig_dir = source / "db" / "migrations"
-        mig_files = sorted(f for f in mig_dir.glob("*.sql") if f.is_file() and f.name >= "002_")
-        if not mig_files:
-            raise TrialEndError("no app migrations found (>= 002_*.sql)")
-        for mf in mig_files:
-            raw_sql = mf.read_text(encoding="utf-8")
-            if re.search(r"test_clock", raw_sql, re.IGNORECASE):
-                raise TrialEndError(f"test_clock_forbidden_in_migration: {mf.name}")
+        # 3. Re-apply preflight-validated app migrations (>= 002_*.sql) in order, each in one transaction.
+        for mf, raw_sql in mig_plan:
             sql = _wrap_single_tx(raw_sql)
             res_m = _psql_run(a.container, a.db_user, a.db_name, a.db_socket, sql, tuples_only=False, timeout=180)
             if res_m.returncode != 0:
