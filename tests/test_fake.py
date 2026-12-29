@@ -1547,6 +1547,94 @@ class WeekdayConfirmTests(unittest.TestCase):
         c09_in_entry2 = next(e for e in in_run2["entries"] if e["child"] == "c09")
         self.assertEqual(c09_in_entry2["stop"]["id"], "pl09", c09_in_entry2)
 
+    def test_weekday_confirm_preview_keeps_kept_child_change_after_same_child(self) -> None:
+        # Point 18a: compute_confirm_preview must track _orig_child so a kept child's
+        # earlier today change holds over a merged provisional duplicate's later change.
+        cases = (
+            ("in", "mon-r01", "mon-r02", {"stop": "pl01"}),
+            ("home", "mon-r07", "mon-r08", {"stop": "pl01", "receive": {"kind": "call", "who": "p19"}}),
+        )
+        for way, run_a, run_b, extra in cases:
+            with self.subTest(way=way):
+                date_str = "2027-01-11"
+                svc = self._new_academy_svc(f"{date_str}T10:00:00+09:00")
+                # Confirm c19 has no usual ride on Monday for this way.
+                st, usual = svc.request("pc", "GET", "/api/usual/term-2027-1/mon", None, role="head")
+                self.assertEqual(st, 200, usual)
+                self.assertFalse(
+                    any(r["child"] == "c19" and r["way"] == way for r in usual["rides"]),
+                    f"c19 should have no usual {way} ride on mon",
+                )
+
+                # (a) At 10:00 ride_set for today puts c19 on run A.
+                st, r_a = svc.request(
+                    "pc", "POST", "/api/press",
+                    _press(
+                        f"p_ca_{way}", "ride_set",
+                        {"children": ["c19"], "way": way, "mode": "run", "run": run_a, "scope": "today", "date": date_str, **extra},
+                        was=[{"child": "c19", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
+                        pressed_at=f"{date_str}T10:00:00+09:00",
+                    ),
+                    role="head",
+                )
+                self.assertEqual((st, r_a["result"]), (200, "done"), r_a)
+
+                # (b) Provisional duplicate c_dup is created, then at 10:05 ride_set puts it on run B.
+                st, r_new = svc.request(
+                    "pc", "POST", "/api/press",
+                    _press(
+                        f"p_new_{way}", "child_new",
+                        {"child": "c_dup", "label": "아름", "tell": None, "birth_year": 2017, "preschool": False},
+                        pressed_at=f"{date_str}T10:02:00+09:00",
+                    ),
+                    role="head",
+                )
+                self.assertEqual((st, r_new["result"]), (200, "done"), r_new)
+                st, r_b = svc.request(
+                    "pc", "POST", "/api/press",
+                    _press(
+                        f"p_cb_{way}", "ride_set",
+                        {"children": ["c_dup"], "way": way, "mode": "run", "run": run_b, "scope": "today", "date": date_str, **extra},
+                        was=[{"child": "c_dup", "mode": "none", "run": None, "stop": None, "receive": {"kind": "not_known"}}],
+                        pressed_at=f"{date_str}T10:05:00+09:00",
+                    ),
+                    role="head",
+                )
+                self.assertEqual((st, r_b["result"]), (200, "done"), r_b)
+
+                # (c) same_child joins c_dup into c19; verify day list shows run A.
+                st, r_sc = svc.request(
+                    "pc", "POST", "/api/press",
+                    _press(
+                        f"p_sc_{way}", "same_child",
+                        {"keep": "c19", "merge": "c_dup", "decided": True},
+                        pressed_at=f"{date_str}T10:06:00+09:00",
+                    ),
+                    role="head",
+                )
+                self.assertEqual((st, r_sc["result"]), (200, "done"), r_sc)
+                st, day = svc.request("pc", "GET", f"/api/day/{date_str}", None, role="head")
+                self.assertEqual(st, 200, day)
+                c19_day = next(c for c in day["children"] if c["child"] == "c19")
+                self.assertEqual(c19_day[way]["run"], run_a, c19_day)
+                run_a_children = {e["child"] for r in day["runs"] if r["run"] == run_a for e in r["entries"]}
+                run_b_children = {e["child"] for r in day["runs"] if r["run"] == run_b for e in r["entries"]}
+                self.assertIn("c19", run_a_children)
+                self.assertNotIn("c19", run_b_children)
+
+                # (d) Preview weekday_confirm with first_day=date; preview.today.run must match day.run (run A).
+                prev = self._confirm(
+                    svc, f"p_prev_{way}", "mon", [way], date_str,
+                    preview=True, digest=None, pressed_at=f"{date_str}T10:07:00+09:00",
+                )
+                self.assertEqual(prev["result"], "done", prev)
+                c19_item = next(
+                    it for it in prev["preview"]["items"]
+                    if it["child"] == "c19" and it["way"] == way
+                )
+                self.assertEqual(c19_item["today"]["run"], c19_day[way]["run"], c19_item)
+                self.assertEqual(c19_item["today"]["run"], run_a, c19_item)
+
 
 if __name__ == "__main__":
     unittest.main()
