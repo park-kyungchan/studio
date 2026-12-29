@@ -3757,7 +3757,9 @@ def compute_confirm_preview(
     for ch in day_changes:
         if ch["date"] == first_day:
             cid = resolve_alias(ch["child"], aliases)
-            changes_by_child.setdefault(cid, []).append(dict(ch, child=cid) if cid != ch["child"] else ch)
+            changes_by_child.setdefault(cid, []).append(
+                dict(ch, child=cid, _orig_child=ch["child"]) if cid != ch["child"] else ch
+            )
     arrivals_by_child: dict[str, list[dict[str, Any]]] = {}
     for ar in arrivals:
         if ar["date"] == first_day:
