@@ -70,6 +70,7 @@ _NUMBER_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _PHONE_RE = re.compile(r"^01[016789]-?\d{3,4}-?\d{4}$")
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _SNAPSHOT_RE = re.compile(r"^[0-9A-Fa-f-]+$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _ALLOWED_ARCHIVE_TOP = frozenset({"db.dump", "db.dump.parts", "roles.sql", "roles.sql.parts", "files", "inbox", "manifest.json"})
 _MUST_NOT_UNDO_FN = "api.commit(jsonb,jsonb,jsonb)"
 _REMOTE_RE = re.compile(r"^[A-Za-z0-9._-]+:.*|^:local:.*")
@@ -899,8 +900,10 @@ class RcloneCopyStore:
     def delete_archive(self, name: str) -> None:
         if not _is_archive_name(name):
             raise CopyError("refusing to delete unexpected filename")
-        self._run(["deletefile", "--drive-use-trash=false", self._join(name)])
-        self._run(["deletefile", "--drive-use-trash=false", self._join(f"{name}.sha256")])
+        for target in (name, f"{name}.sha256"):
+            res = self._run(["deletefile", "--drive-use-trash=false", self._join(target)])
+            if res.returncode not in (0, 3, 4):
+                raise CopyError("failed to delete archive from copy place")
 
     def read_text(self, name: str) -> str | None:
         """Return text if present, None ONLY on rclone exit 3/4 (not found), else raise CopyError."""
@@ -1236,13 +1239,10 @@ def _walk_data_subdir(
     Refuses symlinks and unsafe member names by number, never printing filenames.
     When skip_bad is provided, skips and counts uncarryable entries instead of raising.
     """
+    if root.is_symlink():
+        raise CopyError("data directory entry must not be a symlink (entry 0)")
     if not root.exists():
         return []
-    if root.is_symlink():
-        if skip_bad is not None:
-            skip_bad["symlink"] = skip_bad.get("symlink", 0) + 1
-            return []
-        raise CopyError("data directory entry must not be a symlink (entry 0)")
     out: list[tuple[str, Path, int]] = []
     root_res = root.resolve()
     idx = 0
@@ -1372,7 +1372,7 @@ def _compute_files_fingerprint(settings: dict[str, Any], *, skip_bad: dict[str, 
     data_dir = Path(settings["data_dir"])
     for sub in ("files", "inbox"):
         sub_root = data_dir / sub
-        if not sub_root.exists():
+        if not sub_root.is_symlink() and not sub_root.exists():
             continue
         for rel, fpath, size in _walk_data_subdir(sub_root, validate_prefix=sub, skip_bad=skip_bad):
             try:
@@ -1987,10 +1987,20 @@ def _make_single_archive(
                 }
             )
         else:
+            files_archive_shas = sorted({
+                parts[2]
+                for ent in entries
+                if len(parts := ent["name"].split("/")) == 3
+                and parts[0] == "files"
+                and _HEX64_RE.fullmatch(parts[2])
+                and parts[1] == parts[2][:2]
+                and ent.get("sha256") == parts[2]
+            })
             updates.update(
                 {
                     "last_files_at": now_iso,
                     "files_fingerprint": fp_before,
+                    "files_archive_shas": files_archive_shas,
                 }
             )
         meta_entry: tuple[str, dict[str, Any]] | None = None
@@ -2178,11 +2188,27 @@ def _run_due_inner(
         arc_skip: dict[str, int] = {}
         try:
             cur_files_fp = _compute_files_fingerprint(settings, skip_bad=fp_skip)
-            files_changed = (state.get("files_fingerprint") != cur_files_fp)
-            files_elapsed = (now_u - last_files_at).total_seconds() if last_files_at is not None else None
-            files_due = files_changed and (files_elapsed is None or files_elapsed >= DAILY_SECONDS)
-            if files_due:
-                made_files = _make_single_archive(settings, kind="files", now_u=now_u, r=r, s=s, skip_bad=arc_skip)
+            fp_os_errors = {k: v for k, v in fp_skip.items() if k.startswith("errno_")}
+            if not fp_os_errors:
+                files_changed = (state.get("files_fingerprint") != cur_files_fp)
+                files_elapsed = (now_u - last_files_at).total_seconds() if last_files_at is not None else None
+                missing_db_file = False
+                if files_changed and files_elapsed is not None and files_elapsed < DAILY_SECONDS:
+                    db_expected = _query_expected_file_shas_via_psql(
+                        r, settings["container"], settings["db_user"], settings["db_name"], settings["db_socket"]
+                    )
+                    if db_expected:
+                        recorded = state.get("files_archive_shas")
+                        if not isinstance(recorded, list):
+                            missing_db_file = True
+                        else:
+                            archived_set = set(recorded)
+                            missing_db_file = any(sha not in archived_set for sha in db_expected)
+                files_due = files_changed and (
+                    files_elapsed is None or files_elapsed >= DAILY_SECONDS or missing_db_file
+                )
+                if files_due:
+                    made_files = _make_single_archive(settings, kind="files", now_u=now_u, r=r, s=s, skip_bad=arc_skip)
         except CopyError as exc:
             files_err = exc
         except OSError as exc:
@@ -2199,7 +2225,8 @@ def _run_due_inner(
         if tidy_elapsed is None or tidy_elapsed >= DAILY_SECONDS:
             try:
                 tidy_res = tidy_copies(settings, now=now_u, store=s)
-                _update_state(s, {"last_tidy_at": _format_utc(now_u)})
+                if tidy_res.get("ok"):
+                    _update_state(s, {"last_tidy_at": _format_utc(now_u)})
             except CopyError:
                 if make_err is None:
                     raise
@@ -2210,9 +2237,12 @@ def _run_due_inner(
             raise undo_err
 
     undo_sync_failed = undo_sync is not None and not undo_sync.get("ok")
+    tidy_failed = tidy_res is not None and not tidy_res.get("ok", True)
+    files_os_errors = {k: v for k, v in skipped.items() if k.startswith("errno_")}
+    files_walk_failed = bool(files_os_errors)
     made = bool(made_db or made_files)
     out: dict[str, Any] = {
-        "ok": not undo_missing and not undo_sync_failed,
+        "ok": not undo_missing and not undo_sync_failed and not tidy_failed and not files_walk_failed,
         "made": made,
         "reason": db_reason if db_due else ("files_changed_daily" if files_due else db_reason),
     }
@@ -2221,6 +2251,10 @@ def _run_due_inner(
         out["error"] = f"must_not_undo_missing: {host_mnu}"
     elif undo_sync_failed:
         out["error"] = str(undo_sync.get("error") or undo_sync.get("state") or "undo_sync_failed")
+    elif files_walk_failed:
+        out["error"] = "files_error: os_error " + ",".join(sorted(files_os_errors))
+    elif tidy_failed:
+        out["error"] = str(tidy_res.get("message") or tidy_res.get("reason") or "tidy_failed")
     if skipped:
         out["files_skipped"] = dict(sorted(skipped.items()))
     if made_db is not None:
@@ -3208,7 +3242,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "tidy":
             out = tidy_copies(settings, now=now_dt)
             print(json.dumps(out, ensure_ascii=True))
-            return 0
+            return 0 if out["ok"] else 1
         if args.cmd == "check":
             out = check_copies(settings, now=now_dt, newest_only=args.newest_only)
             print(json.dumps(out, ensure_ascii=True))

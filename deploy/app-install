@@ -1313,6 +1313,25 @@ def _check_migrations_preflight(
                 raise InstallError(f"migration_order_refused: newer migration {newer[-1]} already applied before {mf.name}")
 
 
+def _copies_timer_already_enabled(unit_dir: Path, root: Path) -> bool:
+    wants_link = unit_dir / "timers.target.wants" / "studio-copies.timer"
+    if wants_link.is_symlink() or wants_link.exists():
+        return True
+    if root == Path("/"):
+        try:
+            res = _systemctl("is-enabled", "studio-copies.timer", check=False, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return res.returncode == 0 and res.stdout.strip() in (
+            "enabled",
+            "enabled-runtime",
+            "linked",
+            "linked-runtime",
+            "alias",
+        )
+    return False
+
+
 def _run_preflight_checks(
     *,
     a: argparse.Namespace,
@@ -1320,6 +1339,8 @@ def _run_preflight_checks(
     root: Path,
     units: dict[str, str],
     copy_raw: dict[str, Any],
+    using_installed_copies: bool = False,
+    effective_copy_settings: str | None = None,
     etc_dir: Path,
     opt_dir: Path,
     app_data_dir: Path,
@@ -1372,6 +1393,8 @@ def _run_preflight_checks(
         raise InstallError(f"existing file is not managed by studio app-install: {serve_bin}")
     if a.copy_settings:
         _validate_copy_settings_paths(copy_raw, copy_settings_path=a.copy_settings, root=root)
+    elif using_installed_copies:
+        _validate_copy_settings_paths(copy_raw, copy_settings_path=None, root=root)
     if secret_path.is_file():
         secret_hex = secret_path.read_text(encoding="utf-8").strip()
         if len(secret_hex) != 64 or not all(c in "0123456789abcdef" for c in secret_hex):
@@ -1384,7 +1407,7 @@ def _run_preflight_checks(
     # 2. If schema is frozen, verify newest copy and migration hashes.
     frozen = _is_schema_frozen(a.container, a.db_user, a.db_name, a.db_socket)
     if frozen:
-        _check_newest_copy(source, a.copy_settings, a.check_copy_cmd)
+        _check_newest_copy(source, effective_copy_settings, a.check_copy_cmd)
     _check_migrations_preflight(source, a.container, a.db_user, a.db_name, a.db_socket)
     return frozen
 
@@ -1515,15 +1538,6 @@ def main(argv: list[str] | None = None) -> int:
     page_sha256, _ = _compute_web_fingerprint(web_src)
     page_short = page_sha256[:12]
     install_id = f"{version}-{page_short}"
-    copies_timer_on, copy_raw = _copy_settings_complete(a.copy_settings)
-    copies_dest = "/etc/studio-app/copies.json" if a.copy_settings else None
-    copy_work_dir = str(copy_raw.get("work_dir") or "").strip() or None
-    units = _build_units(
-        python_bin="/usr/bin/python3",
-        copy_settings_dest=copies_dest,
-        copy_raw=copy_raw,
-    )
-
     etc_dir = _root_path(root, "/etc/studio-app")
     opt_dir = _root_path(root, "/opt/studio-app")
     versions_dir = opt_dir / "versions"
@@ -1541,6 +1555,46 @@ def main(argv: list[str] | None = None) -> int:
     current_link = opt_dir / "current"
     previous_link = opt_dir / "previous"
 
+    copies_timer_already_on = _copies_timer_already_enabled(unit_dir, root)
+    using_installed_copies = False
+    if a.copy_settings:
+        copies_timer_on, copy_raw = _copy_settings_complete(a.copy_settings)
+        copies_dest: str | None = "/etc/studio-app/copies.json"
+        effective_copy_settings: str | None = a.copy_settings
+        if copies_timer_already_on and not copies_timer_on:
+            print(
+                "refused: studio-copies.timer is already enabled, but --copy-settings is incomplete",
+                file=sys.stderr,
+            )
+            return 1
+    elif copies_dest_path.is_file():
+        using_installed_copies = True
+        copies_timer_on, copy_raw = _copy_settings_complete(str(copies_dest_path))
+        copies_dest = "/etc/studio-app/copies.json"
+        effective_copy_settings = str(copies_dest_path)
+        if copies_timer_already_on and not copies_timer_on:
+            print(
+                "refused: studio-copies.timer is already enabled, but installed /etc/studio-app/copies.json is incomplete",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        copies_timer_on, copy_raw = False, {}
+        copies_dest = None
+        effective_copy_settings = None
+        if copies_timer_already_on:
+            print(
+                "refused: studio-copies.timer is already enabled, but no copy settings are installed or supplied",
+                file=sys.stderr,
+            )
+            return 1
+    copy_work_dir = str(copy_raw.get("work_dir") or "").strip() or None
+    units = _build_units(
+        python_bin="/usr/bin/python3",
+        copy_settings_dest=copies_dest,
+        copy_raw=copy_raw,
+    )
+
     if not a.apply:
         try:
             _run_preflight_checks(
@@ -1549,6 +1603,8 @@ def main(argv: list[str] | None = None) -> int:
                 root=root,
                 units=units,
                 copy_raw=copy_raw,
+                using_installed_copies=using_installed_copies,
+                effective_copy_settings=effective_copy_settings,
                 etc_dir=etc_dir,
                 opt_dir=opt_dir,
                 app_data_dir=app_data_dir,
@@ -1593,6 +1649,8 @@ def main(argv: list[str] | None = None) -> int:
             root=root,
             units=units,
             copy_raw=copy_raw,
+            using_installed_copies=using_installed_copies,
+            effective_copy_settings=effective_copy_settings,
             etc_dir=etc_dir,
             opt_dir=opt_dir,
             app_data_dir=app_data_dir,
@@ -1683,12 +1741,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if a.copy_settings:
             _write_atomic(copies_dest_path, Path(a.copy_settings).read_bytes(), 0o600)
-            if copy_work_dir:
-                wd_path = _resolve_target_path(root, copy_work_dir)
-                wd_path.mkdir(parents=True, exist_ok=True, mode=0o700)
-                os.chmod(wd_path, 0o700)
-                if os.geteuid() == 0:
-                    os.chown(wd_path, 0, 0)
+        if (a.copy_settings or using_installed_copies) and copy_work_dir:
+            wd_path = _resolve_target_path(root, copy_work_dir)
+            wd_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(wd_path, 0o700)
+            if os.geteuid() == 0:
+                os.chown(wd_path, 0, 0)
 
         # 9. Install helper script.
         bin_changed = _write_atomic(serve_bin, (source / "deploy/studio-app-serve").read_bytes(), 0o755)

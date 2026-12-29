@@ -2038,6 +2038,72 @@ sys.exit(0)
         self.assertNotIn(secret_tok, unit_txt + real.stdout + real.stderr + self.calls_log.read_text(encoding="utf-8"))
         # Original file was never copied into /etc/studio-app
         self.assertFalse((self.root / "etc/studio-app/rclone.conf").exists())
+
+    # ---- Opus #6: re-run without --copy-settings keeps installed copies config ----
+    def test_23_opus6_rerun_without_copy_settings_preserves_copies_config(self) -> None:
+        rc_src = self.tmp / "rclone-opus6.conf"
+        rc_src.write_text("[gdrive-lifecycle]\ntoken = DUMMY_OPUS6\n", encoding="utf-8")
+        os.chmod(rc_src, 0o600)
+        work_dir = self.tmp / "work-opus6"
+        work_dir.mkdir(mode=0o700)
+
+        cfg = self.tmp / "opus6-copies.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "data_dir": str(self.root / "var/lib/studio"),
+                    "container": "studio-pg",
+                    "copy_place": "gdrive-lifecycle:vps-studio-backup-enc",
+                    "recipients": ["/etc/agent-platform/backup-recipient.asc"],
+                    "rclone_config": "credential:rclone.conf",
+                    "rclone_config_source": str(rc_src),
+                    "must_not_undo_path": str(self.root / "var/lib/studio-app/must-not-undo.jsonl"),
+                    "work_dir": str(work_dir),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # 1. First install with --copy-settings
+        r1 = self._run_install("--do", "--skip-health", "--copy-settings", str(cfg))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        copies_dest = self.root / "etc/studio-app/copies.json"
+        orig_bytes = copies_dest.read_bytes()
+        unit_path = self.root / "etc/systemd/system/studio-copies.service"
+        unit1 = unit_path.read_text(encoding="utf-8")
+        self.assertIn(f"LoadCredential=rclone.conf:{rc_src}", unit1)
+        self.assertIn(str(work_dir), unit1.split("ReadWritePaths=", 1)[1].splitlines()[0])
+
+        # 2. Re-run --do --skip-health WITHOUT --copy-settings: must preserve config + unit + timer
+        r2 = self._run_install("--do", "--skip-health")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        out2 = json.loads(r2.stdout.strip().splitlines()[-1])
+        self.assertTrue(out2["copies_timer_enabled"])
+        unit2 = unit_path.read_text(encoding="utf-8")
+        self.assertIn(f"LoadCredential=rclone.conf:{rc_src}", unit2)
+        self.assertIn(str(work_dir), unit2.split("ReadWritePaths=", 1)[1].splitlines()[0])
+        self.assertEqual(copies_dest.read_bytes(), orig_bytes)
+
+        # 3. Fail-closed when studio-copies.timer is already enabled and settings are incomplete/missing
+        wants_dir = self.root / "etc/systemd/system/timers.target.wants"
+        wants_dir.mkdir(parents=True, exist_ok=True)
+        (wants_dir / "studio-copies.timer").symlink_to("../studio-copies.timer")
+
+        incomplete = self.tmp / "incomplete-copies.json"
+        incomplete.write_text(json.dumps({"copy_place": ""}), encoding="utf-8")
+        r_bad_arg = self._run_install("--do", "--skip-health", "--copy-settings", str(incomplete))
+        self.assertNotEqual(r_bad_arg.returncode, 0)
+        self.assertIn("already enabled", r_bad_arg.stderr)
+
+        copies_dest.write_text(json.dumps({"copy_place": ""}), encoding="utf-8")
+        r_bad_inst = self._run_install("--do", "--skip-health")
+        self.assertNotEqual(r_bad_inst.returncode, 0)
+        self.assertIn("already enabled", r_bad_inst.stderr)
+
+        copies_dest.unlink()
+        r_missing = self._run_install("--do", "--skip-health")
+        self.assertNotEqual(r_missing.returncode, 0)
+        self.assertIn("already enabled", r_missing.stderr)
         copied_cfg = (self.root / "etc/studio-app/copies.json").read_text(encoding="utf-8")
         self.assertNotIn(secret_tok, copied_cfg)
 
