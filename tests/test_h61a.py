@@ -11,7 +11,7 @@ from studio import db
 from studio.contract.check import load_schema
 from studio.fake.service import Service as FakeService
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 from tests.test_table import _make_academy
 
@@ -224,7 +224,7 @@ class TestH61aReal(_H61aMixin, unittest.TestCase):
     def setUp(self) -> None:
         load_academy(self.admin_dsn, _h61a_academy(), clear=True)
         self.cluster.set_clock(f"{MON1}T12:00:00+09:00")
-        self.svc = StoreService(self.svc_dsn, schema=self.schema, long_poll_timeout=1.0)
+        self.svc = StoreService(self.svc_dsn, schema=self.schema, long_poll_timeout=1.0, device_cookies=test_device_cookies(self.admin_dsn))
 
     def tearDown(self) -> None:
         self.svc.close()

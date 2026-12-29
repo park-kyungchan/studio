@@ -14,7 +14,8 @@ from studio import db
 from studio.contract.check import load_schema
 from studio.fake.service import Service as FakeService
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from studio.rules import SHUT_ACTIONS
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -785,8 +786,9 @@ class TestH58Real(_H58Mixin, unittest.TestCase):
 
     def setUp(self) -> None:
         load_academy(self.admin_dsn, _load_academy(), clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         self.cluster.set_clock(f"{MON}T12:00:00+09:00")
-        self.svc = StoreService(self.svc_dsn, schema=self.schema, long_poll_timeout=1.0, open_all_actions=True)
+        self.svc = StoreService(self.svc_dsn, schema=self.schema, long_poll_timeout=1.0, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
 
     def tearDown(self) -> None:
         self.svc.close()

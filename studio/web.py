@@ -379,7 +379,10 @@ class AppServer:
         must_not_undo_path: Path | str | None = None,
         long_poll_timeout: float = 25.0,
         practice: bool = True,
+        open_all_actions: bool = False,
     ) -> None:
+        if open_all_actions or os.environ.get("STUDIO_OPEN_ALL_ACTIONS", "").strip().lower() in ("1", "true", "yes"):
+            raise PermissionError("open_all_actions_forbidden_in_production")
         refuse_tcp_address(str(socket_path))
         verify_must_not_undo(must_not_undo_path)
         self.socket_path = Path(socket_path)
@@ -620,8 +623,9 @@ class AppServer:
                     dev_id = reopened["device"]
                     dev_num = int(reopened["device_num"])
                     role = reopened["role"]
+                    ch_hex = hashlib.sha256(cookie_token.encode("utf-8")).hexdigest() if cookie_token else None
                     res_st, res_payload = self._service.request(
-                        dev_id, "GET", "/api/session", None, role=role, contract=contract
+                        dev_id, "GET", "/api/session", None, role=role, contract=contract, cookie_hash=ch_hex
                     )
                     status = res_st
                     extra_h = [_cookie_header(cookie_token)] if cookie_token else None
@@ -705,6 +709,7 @@ class AppServer:
             dev_id = auth["device"]
             dev_num = int(auth["device_num"])
             role = auth["role"]
+            ch_hex = hashlib.sha256(cookie_token.encode("utf-8")).hexdigest() if cookie_token else None
             renew_cookie = [_cookie_header(cookie_token)] if cookie_token else None
 
             if not is_api:
@@ -748,7 +753,7 @@ class AppServer:
                 if base_path == "/api/session":
                     reopened = self._service.open_session(login, cookie_token)
                     res_st, res_payload = self._service.request(
-                        dev_id, "GET", "/api/session", None, role=role, contract=contract
+                        dev_id, "GET", "/api/session", None, role=role, contract=contract, cookie_hash=ch_hex
                     )
                     status = res_st
                     self._send_response(
@@ -770,7 +775,7 @@ class AppServer:
                 return
 
             res_st, res_payload = self._service.request(
-                dev_id, method, path, req_body, role=role, contract=contract
+                dev_id, method, path, req_body, role=role, contract=contract, cookie_hash=ch_hex
             )
             status = res_st
             self._send_response(
@@ -973,7 +978,10 @@ def create_app_server(
     must_not_undo_path: Path | str | None = None,
     long_poll_timeout: float = 25.0,
     practice: bool = True,
+    open_all_actions: bool = False,
 ) -> AppServer:
+    if open_all_actions or os.environ.get("STUDIO_OPEN_ALL_ACTIONS", "").strip().lower() in ("1", "true", "yes"):
+        raise PermissionError("open_all_actions_forbidden_in_production")
     if _invoked_via_serve_app_cli():
         refuse_root()
     return AppServer(
@@ -985,4 +993,5 @@ def create_app_server(
         must_not_undo_path=must_not_undo_path,
         long_poll_timeout=long_poll_timeout,
         practice=practice,
+        open_all_actions=open_all_actions,
     )

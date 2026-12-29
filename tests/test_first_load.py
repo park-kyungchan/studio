@@ -38,7 +38,7 @@ from typing import Any
 from studio import db
 from studio.contract.check import load_schema
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, seed_test_device_sessions, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -530,7 +530,8 @@ def _make_old_helper_snapshot(dsn: str, svc_dsn: str, schema: dict[str, Any], ac
                      rk, rp, rec.get("source", "table"), ur.get("source", "table"), ur.get("at"),
                      bool(ur.get("please_look", False)), ur["from"], ur.get("to")],
                 )
-    svc = StoreService(svc_dsn, schema=schema)
+    cookies = seed_test_device_sessions(admin_dsn)
+    svc = StoreService(svc_dsn, schema=schema, device_cookies=cookies)
     try:
         st1, p1 = svc.request("phone", "GET", "/api/day/2027-01-11", role="head")
         st2, p2 = svc.request("phone", "GET", "/api/day/2027-01-15", role="head")
@@ -599,7 +600,8 @@ class FirstLoadTests(unittest.TestCase):
         _verify_db_matches_academy(self, self.admin_dsn, self.academy)
 
         # Friday (2027-01-15) is draft in both old helper and first_load -> byte-for-byte identical
-        svc = StoreService(self.svc_dsn, schema=self.schema)
+        cookies = seed_test_device_sessions(self.admin_dsn)
+        svc = StoreService(self.svc_dsn, schema=self.schema, device_cookies=cookies)
         try:
             st_fri, p_fri = svc.request("phone", "GET", "/api/day/2027-01-15", role="head")
             self.assertEqual(st_fri, 200)
@@ -610,7 +612,7 @@ class FirstLoadTests(unittest.TestCase):
 
         # 2. Load via tests.load_academy.load_academy (calls first_load with force_draft=False)
         load_academy(self.admin_dsn, self.academy, clear=True)
-        svc2 = StoreService(self.svc_dsn, schema=self.schema)
+        svc2 = StoreService(self.svc_dsn, schema=self.schema, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             st_mon, p_mon = svc2.request("phone", "GET", "/api/day/2027-01-11", role="head")
             st_fri2, p_fri2 = svc2.request("phone", "GET", "/api/day/2027-01-15", role="head")

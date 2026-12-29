@@ -44,7 +44,7 @@ from studio.app_host import (
 from studio.rules import HOST_PRESS_ACTIONS, SHUT_ACTIONS
 from studio.service import StoreService
 from studio.web import create_app_server
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 from tests.test_ways_and_vanish_fake import (
     _build_was_from_day,
@@ -161,9 +161,11 @@ class WaysAndVanishTests(unittest.TestCase):
         host_list_begin(mnu)
         self.cluster.set_clock(now)
         load_academy(self.admin_dsn, ac, clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, False)
         svc = StoreService(
             service_dsn_from_admin(self.admin_dsn),
             must_not_undo_path=mnu,
+            device_cookies=test_device_cookies(self.admin_dsn),
             open_all_actions=open_all_actions,
         )
         if register_cleanup:

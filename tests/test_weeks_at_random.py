@@ -26,7 +26,8 @@ from typing import Any, Callable
 from studio import db
 from studio.fake.service import Service as FakeService
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from studio.rules import SHUT_ACTIONS
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 from tests.test_table import (
     DEVICE,
@@ -295,7 +296,8 @@ class _PgEnv:
             conn.execute("INSERT INTO app.role_grant(person_id, role) VALUES ('__pc_fixture__', 'keeper') ON CONFLICT DO NOTHING")
             conn.execute(f"UPDATE app.device SET person_id = '__pc_fixture__' WHERE id = '{DEVICE}'")
         self.cluster.set_clock(start_time)
-        svc = StoreService(self.svc_dsn, must_not_undo_path=self.mnu, open_all_actions=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
+        svc = StoreService(self.svc_dsn, must_not_undo_path=self.mnu, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         if skip_validate:
             svc._validate_outgoing = lambda st, ref, p: (st, p)  # type: ignore[method-assign]
         return svc, self.cluster.set_clock, svc.close

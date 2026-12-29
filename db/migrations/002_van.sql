@@ -14,13 +14,17 @@ END $$;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'studio_app_owner') THEN
-    CREATE ROLE studio_app_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+    CREATE ROLE studio_app_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'studio_app') THEN
-    CREATE ROLE studio_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+    CREATE ROLE studio_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  ELSE
+    ALTER ROLE studio_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'studio_app_host') THEN
-    CREATE ROLE studio_app_host NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+    CREATE ROLE studio_app_host LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+  ELSE
+    ALTER ROLE studio_app_host LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
   END IF;
 END $$;
 
@@ -31,17 +35,13 @@ ALTER SCHEMA api OWNER TO studio_app_owner;
 REVOKE ALL ON SCHEMA app FROM PUBLIC;
 REVOKE ALL ON SCHEMA api FROM PUBLIC;
 
--- Superuser-only test clock table (NEVER transferred to studio_app_owner).
--- On a real database this stays empty/disabled so time comes from now() alone.
-CREATE TABLE IF NOT EXISTS app.test_clock (
-  id boolean PRIMARY KEY DEFAULT true CHECK (id),
-  enabled boolean NOT NULL DEFAULT false,
-  now_at timestamptz,
-  deletion_open boolean NOT NULL DEFAULT false
-);
-ALTER TABLE app.test_clock ADD COLUMN IF NOT EXISTS deletion_open boolean NOT NULL DEFAULT false;
-
 -- Tables (schema app). Tables marked P hold names, phones, places, or texts.
+
+CREATE TABLE IF NOT EXISTS app.action_gate (
+  action text PRIMARY KEY,
+  is_open boolean NOT NULL DEFAULT false,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS app.applied_migration (
   name text PRIMARY KEY,
@@ -228,6 +228,16 @@ CREATE TABLE IF NOT EXISTS app.press_private (
   payload jsonb NOT NULL DEFAULT '{}'::jsonb,
   salt bytea NOT NULL,
   content_hash bytea NOT NULL
+);
+
+-- Append-only in-tx anchor for must-not-undo acts (synced synchronously post-commit to host JSONL).
+CREATE TABLE IF NOT EXISTS app.must_not_undo_log (
+  seq bigserial PRIMARY KEY,
+  press_id text NOT NULL UNIQUE REFERENCES app.press(id),
+  kind text NOT NULL CHECK (kind IN ('delete', 'device_off', 'device_ok', 'stop', 'go_on')),
+  payload jsonb NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT now(),
+  synced_at timestamptz
 );
 
 -- P: chat short name words linked to one child
@@ -523,18 +533,29 @@ CREATE INDEX IF NOT EXISTS idx_press_period_changes ON app.press (effective_at, 
 CREATE INDEX IF NOT EXISTS idx_press_day_closed ON app.press ((input_ids->>'date'), effective_at, created_seq)
   WHERE action = 'day_closed' AND result = 'done';
 
--- Seed initial generation and migration record
+-- Seed initial generation, migration record, and closed SHUT_ACTIONS gate
 INSERT INTO app.generation(id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 INSERT INTO app.applied_migration(name) VALUES ('002_van.sql') ON CONFLICT (name) DO NOTHING;
+INSERT INTO app.action_gate(action, is_open) VALUES
+  ('period_open', false),
+  ('period_close', false),
+  ('period_again', false),
+  ('enrolment_set', false),
+  ('enrolment_end', false),
+  ('person_set', false),
+  ('short_name_set', false),
+  ('stop', false),
+  ('go_on', false),
+  ('device_ok', false),
+  ('device_off', false),
+  ('child_delete', false)
+ON CONFLICT (action) DO NOTHING;
 
 -- Inner helpers (schema app; never granted to studio_app)
 
 CREATE OR REPLACE FUNCTION app._db_now() RETURNS timestamptz
 LANGUAGE sql STABLE AS $$
-  SELECT COALESCE(
-    (SELECT tc.now_at FROM app.test_clock tc WHERE tc.id AND tc.enabled AND tc.now_at IS NOT NULL),
-    now()
-  );
+  SELECT now();
 $$;
 
 CREATE OR REPLACE FUNCTION app._weekday_name(p_day date) RETURNS text
@@ -632,9 +653,14 @@ BEGIN
   RETURN v_max_eff;
 END $$;
 
+CREATE OR REPLACE FUNCTION app._action_is_open(p_action text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT COALESCE((SELECT ag.is_open FROM app.action_gate ag WHERE ag.action = p_action), true);
+$$;
+
 CREATE OR REPLACE FUNCTION app._deletion_open() RETURNS boolean
 LANGUAGE sql STABLE AS $$
-  SELECT COALESCE((SELECT tc.deletion_open FROM app.test_clock tc WHERE tc.id), false);
+  SELECT COALESCE((SELECT ag.is_open FROM app.action_gate ag WHERE ag.action = 'child_delete'), false);
 $$;
 
 CREATE OR REPLACE FUNCTION app._is_host_session() RETURNS boolean
@@ -1108,6 +1134,7 @@ RETURNS TABLE(person_id text, role text)
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
   v_dev_id text;
+  v_cookie_hex text;
   v_dev record;
   v_req_role text;
   v_eff_role text;
@@ -1125,7 +1152,12 @@ BEGIN
     RAISE EXCEPTION 'unauthenticated' USING ERRCODE = 'P0401';
   END IF;
 
-  SELECT d.id, d.person_id, d.state
+  v_cookie_hex := NULLIF(p_session->>'cookie_hash', '');
+  IF v_cookie_hex IS NULL OR v_cookie_hex !~ '^[0-9a-fA-F]{64}$' THEN
+    RAISE EXCEPTION 'unauthenticated' USING ERRCODE = 'P0401';
+  END IF;
+
+  SELECT d.id, d.person_id, d.state, d.cookie_hash
     INTO v_dev
     FROM app.device d
    WHERE d.id = v_dev_id;
@@ -1133,11 +1165,24 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'unauthenticated' USING ERRCODE = 'P0401';
   END IF;
+  IF v_dev.cookie_hash IS NULL OR v_dev.cookie_hash <> decode(v_cookie_hex, 'hex') THEN
+    RAISE EXCEPTION 'unauthenticated' USING ERRCODE = 'P0401';
+  END IF;
   IF v_dev.state = 'cut_off' THEN
     RAISE EXCEPTION 'device_cut_off' USING ERRCODE = 'P0403';
   END IF;
   IF v_dev.state <> 'approved' THEN
     RAISE EXCEPTION 'device_not_approved' USING ERRCODE = 'P0402';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+      FROM app.device_session ds
+     WHERE ds.device_id = v_dev.id
+       AND ds.ended_at IS NULL
+       AND app._db_now() <= ds.expires_at
+  ) THEN
+    RAISE EXCEPTION 'session_expired' USING ERRCODE = 'P0401';
   END IF;
 
   v_req_role := NULLIF(p_session->>'role', '');
@@ -2644,6 +2689,9 @@ BEGIN
     IF v_cookie_hex IS NULL THEN
       RETURN jsonb_build_object('ok', false, 'reason', 'no_cookie', 'person_id', v_login_row.person_id);
     END IF;
+    IF v_cookie_hex !~ '^[0-9a-fA-F]{64}$' THEN
+      RETURN jsonb_build_object('ok', false, 'reason', 'unknown_device', 'person_id', v_login_row.person_id);
+    END IF;
     SELECT d.id, d.dev_num, d.person_id, d.login_id, d.kind, d.state, d.last_seen, d.session_expires_at
       INTO v_dev_row
       FROM app.device d
@@ -2738,6 +2786,31 @@ BEGIN
           ) ORDER BY d.dev_num
         )
         FROM app.device d
+      ), '[]'::jsonb)
+    );
+  END IF;
+
+  IF p_what = 'must_not_undo_pending' THEN
+    IF COALESCE((p_session->>'host')::boolean, false) THEN
+      IF NOT app._is_host_session() THEN
+        RAISE EXCEPTION 'role_denied' USING ERRCODE = 'P0404';
+      END IF;
+    ELSIF NOT COALESCE((p_session->>'sync')::boolean, false) THEN
+      PERFORM 1 FROM app._check_session(p_session, 'read');
+    END IF;
+    RETURN jsonb_build_object(
+      'entries', COALESCE((
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'seq', m.seq,
+            'press_id', m.press_id,
+            'kind', m.kind,
+            'payload', m.payload,
+            'recorded_at', m.recorded_at
+          ) ORDER BY m.seq
+        )
+        FROM app.must_not_undo_log m
+        WHERE m.synced_at IS NULL
       ), '[]'::jsonb)
     );
   END IF;
@@ -3004,10 +3077,14 @@ BEGIN
   v_action := p_press->>'action';
   SELECT * INTO v_auth FROM app._check_session(p_session, v_action);
 
+  IF v_auth.role <> 'host' AND NOT app._action_is_open(v_action) THEN
+    RETURN jsonb_build_object('status', 'refused', 'code', 'not_open');
+  END IF;
   IF v_action = 'child_delete' AND NOT app._deletion_open() THEN
     RETURN jsonb_build_object('status', 'refused', 'code', 'not_open');
   END IF;
 
+  -- Lock first so txid binding and all reads happen under the transaction lock (A-08).
   PERFORM pg_advisory_xact_lock(727001);
 
   IF v_action <> 'day_freeze' THEN
@@ -3027,6 +3104,11 @@ BEGIN
       END IF;
     END;
   END IF;
+
+  -- Stamp transaction-local begin binding GUCs for api.commit verification (R21 / A-08).
+  PERFORM set_config('studio.begin_txid', txid_current()::text, true);
+  PERFORM set_config('studio.begin_press_id', COALESCE(p_press->>'press', ''), true);
+  PERFORM set_config('studio.begin_action', v_action, true);
 
   -- Database clock alone (ignores any session-supplied 'now').
   v_received_at := app._db_now();
@@ -4089,6 +4171,28 @@ BEGIN
             last_seen = EXCLUDED.last_seen,
             expires_at = EXCLUDED.expires_at,
             ended_at = NULL;
+      DECLARE
+        v_host_pid text := 'host_device_approve_' || replace(gen_random_uuid()::text, '-', '');
+      BEGIN
+        INSERT INTO app.press(
+          id, action, person_id, device_id, input_ids, was_val,
+          pressed_at, clock_off, effective_at, received_at, came_late,
+          result, answer, meta, line, saw_gen, saw_day, write_gen
+        ) VALUES (
+          v_host_pid, 'host_device_approve', NULL, NULL,
+          jsonb_build_object('device', v_login_row.id), NULL,
+          v_received_at, 0, v_received_at, v_received_at, false,
+          'done', jsonb_build_object('status', 'approved', 'device', v_login_row.id), '{}'::jsonb,
+          true, NULL, NULL, (SELECT COALESCE(max(id), 1) FROM app.generation)
+        );
+        INSERT INTO app.must_not_undo_log(press_id, kind, payload, recorded_at)
+        VALUES (
+          v_host_pid,
+          'device_ok',
+          jsonb_build_object('device', v_login_row.id, 'at', v_received_at),
+          v_received_at
+        );
+      END;
       RETURN jsonb_build_object('status', 'approved', 'device', v_login_row.id, 'device_num', v_login_row.dev_num);
 
     ELSIF v_action = 'host_stop' THEN
@@ -4096,8 +4200,32 @@ BEGIN
       IF v_by_person IS NULL THEN
         SELECT p.id INTO v_by_person FROM app.person p ORDER BY p.id LIMIT 1;
       END IF;
-      INSERT INTO app.stop(active, level, reason, since_at, by_person_id, press_id)
-      VALUES (true, COALESCE(NULLIF(p_rows->>'level', ''), 'all'), COALESCE(NULLIF(p_rows->>'reason', ''), 'incident'), v_received_at, v_by_person, NULL);
+      DECLARE
+        v_host_pid text := 'host_stop_' || replace(gen_random_uuid()::text, '-', '');
+        v_lvl text := COALESCE(NULLIF(p_rows->>'level', ''), 'all');
+        v_rsn text := COALESCE(NULLIF(p_rows->>'reason', ''), 'incident');
+      BEGIN
+        INSERT INTO app.press(
+          id, action, person_id, device_id, input_ids, was_val,
+          pressed_at, clock_off, effective_at, received_at, came_late,
+          result, answer, meta, line, saw_gen, saw_day, write_gen
+        ) VALUES (
+          v_host_pid, 'host_stop', NULL, NULL,
+          jsonb_build_object('level', v_lvl, 'reason', v_rsn), NULL,
+          v_received_at, 0, v_received_at, v_received_at, false,
+          'done', jsonb_build_object('status', 'stopped'), '{}'::jsonb,
+          true, NULL, NULL, (SELECT COALESCE(max(id), 1) FROM app.generation)
+        );
+        INSERT INTO app.stop(active, level, reason, since_at, by_person_id, press_id)
+        VALUES (true, v_lvl, v_rsn, v_received_at, v_by_person, v_host_pid);
+        INSERT INTO app.must_not_undo_log(press_id, kind, payload, recorded_at)
+        VALUES (
+          v_host_pid,
+          'stop',
+          jsonb_build_object('level', v_lvl, 'reason', v_rsn, 'at', v_received_at),
+          v_received_at
+        );
+      END;
       RETURN jsonb_build_object('status', 'stopped');
 
     ELSIF v_action = 'host_go_on' THEN
@@ -4105,8 +4233,32 @@ BEGIN
       IF v_by_person IS NULL THEN
         SELECT p.id INTO v_by_person FROM app.person p ORDER BY p.id LIMIT 1;
       END IF;
-      INSERT INTO app.stop(active, level, reason, since_at, by_person_id, press_id)
-      VALUES (false, COALESCE(NULLIF(p_rows->>'level', ''), 'all'), COALESCE(NULLIF(p_rows->>'reason', ''), 'incident'), v_received_at, v_by_person, NULL);
+      DECLARE
+        v_host_pid text := 'host_go_on_' || replace(gen_random_uuid()::text, '-', '');
+        v_lvl text := COALESCE(NULLIF(p_rows->>'level', ''), 'all');
+        v_rsn text := COALESCE(NULLIF(p_rows->>'reason', ''), 'incident');
+      BEGIN
+        INSERT INTO app.press(
+          id, action, person_id, device_id, input_ids, was_val,
+          pressed_at, clock_off, effective_at, received_at, came_late,
+          result, answer, meta, line, saw_gen, saw_day, write_gen
+        ) VALUES (
+          v_host_pid, 'host_go_on', NULL, NULL,
+          jsonb_build_object('level', v_lvl, 'reason', v_rsn), NULL,
+          v_received_at, 0, v_received_at, v_received_at, false,
+          'done', jsonb_build_object('status', 'running'), '{}'::jsonb,
+          true, NULL, NULL, (SELECT COALESCE(max(id), 1) FROM app.generation)
+        );
+        INSERT INTO app.stop(active, level, reason, since_at, by_person_id, press_id)
+        VALUES (false, v_lvl, v_rsn, v_received_at, v_by_person, v_host_pid);
+        INSERT INTO app.must_not_undo_log(press_id, kind, payload, recorded_at)
+        VALUES (
+          v_host_pid,
+          'go_on',
+          jsonb_build_object('level', v_lvl, 'reason', v_rsn, 'at', v_received_at),
+          v_received_at
+        );
+      END;
       RETURN jsonb_build_object('status', 'running');
 
     ELSIF v_action = 'host_restore_begins' THEN
@@ -4168,6 +4320,30 @@ BEGIN
     END IF;
   END IF;
 
+  -- Mark must_not_undo_log entries synced after post-commit fsync (R23; sets synced_at ONLY).
+  IF v_action = 'must_not_undo_mark_synced' THEN
+    IF COALESCE((p_session->>'host')::boolean, false) THEN
+      IF NOT app._is_host_session() THEN
+        RAISE EXCEPTION 'role_denied' USING ERRCODE = 'P0404';
+      END IF;
+    ELSIF NOT COALESCE((p_session->>'sync')::boolean, false) THEN
+      RAISE EXCEPTION 'role_denied' USING ERRCODE = 'P0404';
+    END IF;
+    v_received_at := app._db_now();
+    DECLARE
+      v_marked int := 0;
+    BEGIN
+      IF p_rows ? 'seqs' AND jsonb_typeof(p_rows->'seqs') = 'array' THEN
+        UPDATE app.must_not_undo_log m
+           SET synced_at = COALESCE(m.synced_at, v_received_at)
+         WHERE m.seq IN (SELECT (x #>> '{}')::bigint FROM jsonb_array_elements(p_rows->'seqs') AS x)
+           AND m.synced_at IS NULL;
+        GET DIAGNOSTICS v_marked = ROW_COUNT;
+      END IF;
+      RETURN jsonb_build_object('status', 'ok', 'marked', v_marked);
+    END;
+  END IF;
+
   -- Reopen an ended session for an approved device with its own login (POST /api/session).
   IF v_action = 'session_open' THEN
     IF NOT COALESCE((p_session->>'reopen')::boolean, false) THEN
@@ -4189,6 +4365,9 @@ BEGIN
     BEGIN
       IF v_ch_hex IS NULL THEN
         RETURN jsonb_build_object('ok', false, 'reason', 'no_cookie');
+      END IF;
+      IF v_ch_hex !~ '^[0-9a-fA-F]{64}$' THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'unknown_device');
       END IF;
       SELECT d.id, d.dev_num, d.person_id, d.login_id, d.kind, d.state
         INTO v_dr
@@ -4270,17 +4449,28 @@ BEGIN
     RETURN jsonb_build_object('status', 'registered', 'device', v_new_dev_id, 'device_num', v_new_dev_num, 'state', 'waiting');
   END IF;
 
+  PERFORM pg_advisory_xact_lock(727001);
+
   SELECT * INTO v_auth FROM app._check_session(p_session, v_action);
 
+  IF v_auth.role <> 'host' AND NOT app._action_is_open(v_action) THEN
+    RAISE EXCEPTION 'not_open' USING ERRCODE = 'P0404';
+  END IF;
   IF v_action = 'child_delete' AND NOT app._deletion_open() THEN
-    RETURN jsonb_build_object(
-      'status', 'committed',
-      'answer', jsonb_build_object('press', p_press->>'press', 'result', 'refused', 'code', 'not_open'),
-      'came_late', false
-    );
+    RAISE EXCEPTION 'not_open' USING ERRCODE = 'P0404';
   END IF;
 
-  PERFORM pg_advisory_xact_lock(727001);
+  -- Enforce lock-first api.begin -> api.commit transaction binding for all non-host calls (R21 / A-08).
+  IF v_auth.role <> 'host' THEN
+    IF current_setting('studio.begin_txid', true) IS DISTINCT FROM txid_current()::text
+       OR current_setting('studio.begin_press_id', true) IS DISTINCT FROM COALESCE(p_press->>'press', '')
+       OR current_setting('studio.begin_action', true) IS DISTINCT FROM v_action THEN
+      RAISE EXCEPTION 'begin_required' USING ERRCODE = 'P0409';
+    END IF;
+    PERFORM set_config('studio.begin_txid', '', true);
+    PERFORM set_config('studio.begin_press_id', '', true);
+    PERFORM set_config('studio.begin_action', '', true);
+  END IF;
 
   -- Check every non-envelope key against the action's allowed row kinds BEFORE writing anything.
   v_allowed := app._row_kinds_allowed(v_action);
@@ -4295,35 +4485,78 @@ BEGIN
   v_pid := p_press->>'press';
   v_dev_id := p_session->>'device';
 
-  -- Internal day_freeze path: writes app.day_record only, idempotent if unchanged.
+  -- Internal day_freeze path: writes app.press audit row + app.day_record with monotonic day_version (R21).
   IF v_action = 'day_freeze' THEN
     IF p_rows ? 'day_record' THEN
       FOR v_item IN SELECT jsonb_array_elements(p_rows->'day_record') LOOP
-        v_d := (v_item->>'day')::date;
-        SELECT dr.version, dr.day_version, dr.rules_version
-          INTO v_prev_dr
-          FROM app.day_record dr
-         WHERE dr.day = v_d
-         ORDER BY dr.version DESC
-         LIMIT 1;
-        IF FOUND
-           AND v_prev_dr.day_version = COALESCE((v_item->>'day_version')::bigint, 0)
-           AND v_prev_dr.rules_version = (v_item->>'rules_version') THEN
-          v_dr_ver := v_prev_dr.version;
-        ELSE
-          v_dr_ver := COALESCE(v_prev_dr.version, 0) + 1;
-          INSERT INTO app.day_record(day, version, day_version, rules_version, snapshot, misses, trigger_press_id, frozen_at)
-          VALUES (
-            v_d,
-            v_dr_ver,
-            COALESCE((v_item->>'day_version')::bigint, 0),
-            v_item->>'rules_version',
-            v_item->'snapshot',
-            COALESCE(v_item->'misses', '[]'::jsonb),
-            NULL,
-            v_received_at
-          );
-        END IF;
+        DECLARE
+          v_cur_dv bigint;
+          v_req_dv bigint;
+          v_exp_dv bigint;
+          v_audit_pid text;
+        BEGIN
+          v_d := (v_item->>'day')::date;
+          SELECT COALESCE((SELECT dv.version FROM app.day_version dv WHERE dv.day = v_d), 0) INTO v_cur_dv;
+          v_req_dv := COALESCE((v_item->>'day_version')::bigint, 0);
+          IF v_item ? 'expected_day_version' AND v_item->>'expected_day_version' IS NOT NULL THEN
+            v_exp_dv := (v_item->>'expected_day_version')::bigint;
+            IF v_exp_dv <> v_cur_dv THEN
+              RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+            END IF;
+          END IF;
+          IF v_req_dv <> v_cur_dv THEN
+            RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+          END IF;
+          SELECT dr.version, dr.day_version, dr.rules_version
+            INTO v_prev_dr
+            FROM app.day_record dr
+           WHERE dr.day = v_d
+           ORDER BY dr.version DESC
+           LIMIT 1;
+          IF FOUND AND v_req_dv < v_prev_dr.day_version THEN
+            RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+          END IF;
+          IF FOUND
+             AND v_prev_dr.day_version = v_req_dv
+             AND v_prev_dr.rules_version = (v_item->>'rules_version') THEN
+            v_dr_ver := v_prev_dr.version;
+          ELSE
+            v_dr_ver := COALESCE(v_prev_dr.version, 0) + 1;
+            v_audit_pid := CASE
+              WHEN v_pid IS NOT NULL AND NOT EXISTS (SELECT 1 FROM app.press p WHERE p.id = v_pid) THEN v_pid
+              ELSE COALESCE(v_pid, 'freeze_' || v_d::text) || ':v' || v_dr_ver::text
+            END;
+            INSERT INTO app.press(
+              id, action, person_id, device_id, input_ids, was_val,
+              pressed_at, clock_off, effective_at, received_at, came_late,
+              result, answer, meta, line, saw_gen, saw_day, write_gen
+            ) VALUES (
+              v_audit_pid,
+              'day_freeze',
+              CASE WHEN v_auth.role = 'host' THEN NULL ELSE v_auth.person_id END,
+              CASE WHEN v_auth.role = 'host' THEN NULL ELSE v_dev_id END,
+              jsonb_build_object('date', v_d::text, 'day_version', v_req_dv),
+              NULL,
+              v_received_at, 0, v_received_at, v_received_at, false,
+              'done',
+              jsonb_build_object('day', v_d::text, 'version', v_dr_ver, 'day_version', v_req_dv),
+              '{}'::jsonb,
+              true, NULL, v_req_dv,
+              (SELECT COALESCE(max(id), 1) FROM app.generation)
+            );
+            INSERT INTO app.day_record(day, version, day_version, rules_version, snapshot, misses, trigger_press_id, frozen_at)
+            VALUES (
+              v_d,
+              v_dr_ver,
+              v_req_dv,
+              v_item->>'rules_version',
+              v_item->'snapshot',
+              COALESCE(v_item->'misses', '[]'::jsonb),
+              v_audit_pid,
+              v_received_at
+            );
+          END IF;
+        END;
       END LOOP;
     END IF;
     IF v_dev_id IS NOT NULL THEN
@@ -4380,6 +4613,88 @@ BEGIN
 
   -- Rule 1 (time): strictly increasing effective_at per (child, day) across all aspects/ways.
   v_eff_at := app._next_effective_at(v_eff_at, p_rows);
+
+  -- Validate per-row expected_day_version across touched rows BEFORE bumping day_version (R21 / A-08).
+  DECLARE
+    v_chk_cur bigint;
+    v_chk_d date;
+  BEGIN
+    IF p_rows ? 'day_version' THEN
+      FOR v_item IN SELECT jsonb_array_elements(p_rows->'day_version') LOOP
+        IF v_item ? 'expected_day_version' AND v_item->>'expected_day_version' IS NOT NULL THEN
+          v_chk_d := (v_item->>'day')::date;
+          SELECT COALESCE((SELECT dv.version FROM app.day_version dv WHERE dv.day = v_chk_d), 0) INTO v_chk_cur;
+          IF v_chk_cur <> (v_item->>'expected_day_version')::bigint THEN
+            RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+          END IF;
+        END IF;
+      END LOOP;
+    END IF;
+    IF p_rows ? 'day_change' THEN
+      FOR v_item IN SELECT jsonb_array_elements(p_rows->'day_change') LOOP
+        IF v_item ? 'expected_day_version' AND v_item->>'expected_day_version' IS NOT NULL THEN
+          v_chk_d := (v_item->>'day')::date;
+          SELECT COALESCE((SELECT dv.version FROM app.day_version dv WHERE dv.day = v_chk_d), 0) INTO v_chk_cur;
+          IF v_chk_cur <> (v_item->>'expected_day_version')::bigint THEN
+            RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+          END IF;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM app.child c WHERE c.id = (v_item->>'child') AND c.deleted_at IS NULL) THEN
+          RAISE EXCEPTION 'target_not_found' USING ERRCODE = 'P0409';
+        END IF;
+      END LOOP;
+    END IF;
+    IF p_rows ? 'arrival' THEN
+      FOR v_item IN SELECT jsonb_array_elements(p_rows->'arrival') LOOP
+        IF v_item ? 'expected_day_version' AND v_item->>'expected_day_version' IS NOT NULL THEN
+          v_chk_d := (v_item->>'day')::date;
+          SELECT COALESCE((SELECT dv.version FROM app.day_version dv WHERE dv.day = v_chk_d), 0) INTO v_chk_cur;
+          IF v_chk_cur <> (v_item->>'expected_day_version')::bigint THEN
+            RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+          END IF;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM app.child c WHERE c.id = (v_item->>'child') AND c.deleted_at IS NULL) THEN
+          RAISE EXCEPTION 'target_not_found' USING ERRCODE = 'P0409';
+        END IF;
+      END LOOP;
+    END IF;
+    IF p_rows ? 'run_day' THEN
+      FOR v_item IN SELECT jsonb_array_elements(p_rows->'run_day') LOOP
+        IF v_item ? 'expected_day_version' AND v_item->>'expected_day_version' IS NOT NULL THEN
+          v_chk_d := (v_item->>'date')::date;
+          SELECT COALESCE((SELECT dv.version FROM app.day_version dv WHERE dv.day = v_chk_d), 0) INTO v_chk_cur;
+          IF v_chk_cur <> (v_item->>'expected_day_version')::bigint THEN
+            RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+          END IF;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM app.vehicle v WHERE v.id = (v_item->>'van')) THEN
+          RAISE EXCEPTION 'target_not_found' USING ERRCODE = 'P0409';
+        END IF;
+      END LOOP;
+    END IF;
+    IF p_rows ? 'list_issue' THEN
+      FOR v_item IN SELECT jsonb_array_elements(p_rows->'list_issue') LOOP
+        IF v_item ? 'expected_day_version' AND v_item->>'expected_day_version' IS NOT NULL THEN
+          v_chk_d := (v_item->>'day')::date;
+          SELECT COALESCE((SELECT dv.version FROM app.day_version dv WHERE dv.day = v_chk_d), 0) INTO v_chk_cur;
+          IF v_chk_cur <> (v_item->>'expected_day_version')::bigint THEN
+            RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+          END IF;
+        END IF;
+      END LOOP;
+    END IF;
+    IF p_rows ? 'day_record' THEN
+      FOR v_item IN SELECT jsonb_array_elements(p_rows->'day_record') LOOP
+        IF v_item ? 'expected_day_version' AND v_item->>'expected_day_version' IS NOT NULL THEN
+          v_chk_d := (v_item->>'day')::date;
+          SELECT COALESCE((SELECT dv.version FROM app.day_version dv WHERE dv.day = v_chk_d), 0) INTO v_chk_cur;
+          IF v_chk_cur <> (v_item->>'expected_day_version')::bigint THEN
+            RAISE EXCEPTION 'stale_day_version' USING ERRCODE = 'P0409';
+          END IF;
+        END IF;
+      END LOOP;
+    END IF;
+  END;
 
   -- Bump day_version first if requested so the stored answer holds the exact DB version.
   IF p_rows ? 'day_version' THEN
@@ -4949,7 +5264,7 @@ BEGIN
     END LOOP;
   END IF;
 
-  -- Emergency stop / go_on
+  -- Emergency stop / go_on (anchored atomically in app.must_not_undo_log)
   IF p_rows ? 'stop' THEN
     FOR v_item IN SELECT jsonb_array_elements(p_rows->'stop') LOOP
       INSERT INTO app.stop(active, level, reason, since_at, by_person_id, press_id)
@@ -4961,10 +5276,22 @@ BEGIN
         v_auth.person_id,
         v_pid
       );
+      INSERT INTO app.must_not_undo_log(press_id, kind, payload, recorded_at)
+      VALUES (
+        v_pid,
+        CASE WHEN COALESCE((v_item->>'active')::boolean, true) THEN 'stop' ELSE 'go_on' END,
+        CASE WHEN COALESCE((v_item->>'active')::boolean, true) THEN
+          jsonb_build_object('level', v_item->>'level', 'reason', COALESCE(v_item->>'reason', 'incident'), 'at', v_received_at)
+        ELSE
+          jsonb_build_object('level', v_item->>'level', 'at', v_received_at)
+        END,
+        v_received_at
+      )
+      ON CONFLICT (press_id) DO NOTHING;
     END LOOP;
   END IF;
 
-  -- Device approval / cut off
+  -- Device approval / cut off (anchored atomically in app.must_not_undo_log)
   IF p_rows ? 'device_state' THEN
     FOR v_item IN SELECT jsonb_array_elements(p_rows->'device_state') LOOP
       v_target_dev := v_item->>'device';
@@ -4985,13 +5312,29 @@ BEGIN
               last_seen = EXCLUDED.last_seen,
               expires_at = EXCLUDED.expires_at,
               ended_at = NULL;
+        INSERT INTO app.must_not_undo_log(press_id, kind, payload, recorded_at)
+        VALUES (
+          v_pid,
+          'device_ok',
+          jsonb_build_object('device', v_target_dev, 'at', v_received_at),
+          v_received_at
+        )
+        ON CONFLICT (press_id) DO NOTHING;
       ELSIF (v_item->>'state') = 'cut_off' THEN
         UPDATE app.device_session SET ended_at = COALESCE(ended_at, v_received_at) WHERE device_id = v_target_dev;
+        INSERT INTO app.must_not_undo_log(press_id, kind, payload, recorded_at)
+        VALUES (
+          v_pid,
+          'device_off',
+          jsonb_build_object('device', v_target_dev, 'at', v_received_at),
+          v_received_at
+        )
+        ON CONFLICT (press_id) DO NOTHING;
       END IF;
     END LOOP;
   END IF;
 
-  -- Child deletion (13.7): requires unused host word
+  -- Child deletion (13.7): requires unused host word; anchored atomically in app.must_not_undo_log
   IF p_rows ? 'child_delete' THEN
     FOR v_item IN SELECT jsonb_array_elements(p_rows->'child_delete') LOOP
       v_del_target := app._resolve_alias(v_item->>'child');
@@ -5004,6 +5347,14 @@ BEGIN
         RAISE EXCEPTION 'host_word_required' USING ERRCODE = 'P0404';
       END IF;
       v_del_cids := app._delete_child_data(v_del_target, v_received_at);
+      INSERT INTO app.must_not_undo_log(press_id, kind, payload, recorded_at)
+      VALUES (
+        v_pid,
+        'delete',
+        jsonb_build_object('child', v_del_target, 'children', to_jsonb(v_del_cids), 'at', v_received_at),
+        v_received_at
+      )
+      ON CONFLICT (press_id) DO NOTHING;
     END LOOP;
   END IF;
 
@@ -5014,22 +5365,33 @@ BEGIN
   RETURN jsonb_build_object('status', 'committed', 'answer', v_answer, 'came_late', v_came_late);
 END $$;
 
--- Transfer ownership of all tables, sequences, and functions in app and api to studio_app_owner,
--- EXCEPT app.test_clock which stays owned by the migrating superuser.
+-- Transfer ownership of all schemas, tables, views, sequences, and functions in raw, app, and api
+-- off superuser to studio_app_owner (R18 / A-09).
 DO $$
 DECLARE
   r record;
 BEGIN
+  IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'raw') THEN
+    EXECUTE 'ALTER SCHEMA raw OWNER TO studio_app_owner';
+  END IF;
   FOR r IN
     SELECT schemaname, tablename
       FROM pg_tables
-     WHERE schemaname IN ('app', 'api')
-       AND NOT (schemaname = 'app' AND tablename = 'test_clock')
+     WHERE schemaname IN ('raw', 'app', 'api')
   LOOP
     EXECUTE format('ALTER TABLE %I.%I OWNER TO studio_app_owner', r.schemaname, r.tablename);
   END LOOP;
   FOR r IN
-    SELECT sequence_schema, sequence_name FROM information_schema.sequences WHERE sequence_schema IN ('app', 'api')
+    SELECT schemaname, viewname
+      FROM pg_views
+     WHERE schemaname IN ('raw', 'app', 'api')
+  LOOP
+    EXECUTE format('ALTER VIEW %I.%I OWNER TO studio_app_owner', r.schemaname, r.viewname);
+  END LOOP;
+  FOR r IN
+    SELECT sequence_schema, sequence_name
+      FROM information_schema.sequences
+     WHERE sequence_schema IN ('raw', 'app', 'api')
   LOOP
     EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO studio_app_owner', r.sequence_schema, r.sequence_name);
   END LOOP;
@@ -5037,37 +5399,76 @@ BEGIN
     SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid) AS args
       FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
-     WHERE n.nspname IN ('app', 'api')
+     WHERE n.nspname IN ('raw', 'app', 'api')
   LOOP
     EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO studio_app_owner', r.nspname, r.proname, r.args);
   END LOOP;
 END $$;
 
--- Lock down privileges: studio_app may call ONLY the three functions in schema api.
+-- Reconcile raw intake roles with studio_app when 001_intake.sql is present (R18).
+DO $$
+DECLARE
+  r text;
+BEGIN
+  FOREACH r IN ARRAY ARRAY['studio_intake_writer', 'studio_raw_reader', 'studio_look_reader'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+      EXECUTE format('GRANT %I TO studio_app', r);
+    END IF;
+  END LOOP;
+END $$;
+
+-- Lock down privileges: studio_app and studio_app_host may call ONLY the three functions in schema api.
 REVOKE ALL ON ALL TABLES IN SCHEMA app FROM PUBLIC;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA app FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA api FROM PUBLIC;
-REVOKE ALL ON SCHEMA app FROM studio_app;
-REVOKE ALL ON ALL TABLES IN SCHEMA app FROM studio_app;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA app FROM studio_app;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM studio_app;
-REVOKE ALL ON SCHEMA public FROM studio_app;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM studio_app;
+REVOKE ALL ON SCHEMA app FROM studio_app, studio_app_host;
+REVOKE ALL ON ALL TABLES IN SCHEMA app FROM studio_app, studio_app_host;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA app FROM studio_app, studio_app_host;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM studio_app, studio_app_host;
+REVOKE ALL ON SCHEMA public FROM studio_app, studio_app_host;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM studio_app, studio_app_host;
+REVOKE ALL ON TABLE app.action_gate FROM PUBLIC, studio_app, studio_app_host;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE app.must_not_undo_log FROM PUBLIC, studio_app, studio_app_host;
 
 DO $$
 BEGIN
   EXECUTE format('REVOKE TEMP, CREATE ON DATABASE %I FROM PUBLIC', current_database());
   EXECUTE format('REVOKE TEMP, CREATE ON DATABASE %I FROM studio_app', current_database());
+  EXECUTE format('REVOKE TEMP, CREATE ON DATABASE %I FROM studio_app_host', current_database());
+  EXECUTE format('GRANT TEMP ON DATABASE %I TO studio_app_owner', current_database());
 END $$;
 
--- Lock down app.test_clock so ONLY superuser can modify it; studio_app_owner may only SELECT.
-REVOKE ALL ON TABLE app.test_clock FROM PUBLIC, studio_app, studio_app_owner;
-GRANT SELECT ON TABLE app.test_clock TO studio_app_owner;
+GRANT USAGE ON SCHEMA api TO studio_app, studio_app_host;
+GRANT EXECUTE ON FUNCTION api.read(jsonb, text, date) TO studio_app, studio_app_host;
+GRANT EXECUTE ON FUNCTION api.begin(jsonb, jsonb) TO studio_app, studio_app_host;
+GRANT EXECUTE ON FUNCTION api.commit(jsonb, jsonb, jsonb) TO studio_app, studio_app_host;
 
-GRANT USAGE ON SCHEMA api TO studio_app;
-GRANT EXECUTE ON FUNCTION api.read(jsonb, text, date) TO studio_app;
-GRANT EXECUTE ON FUNCTION api.begin(jsonb, jsonb) TO studio_app;
-GRANT EXECUTE ON FUNCTION api.commit(jsonb, jsonb, jsonb) TO studio_app;
+-- Fail migration if any table, view, or function in raw, app, or api remains owned by a superuser (R18).
+DO $$
+DECLARE
+  v_bad text;
+BEGIN
+  SELECT string_agg(obj, ', ') INTO v_bad FROM (
+    SELECT format('table %I.%I (owner=%I)', t.schemaname, t.tablename, t.tableowner) AS obj
+      FROM pg_tables t
+      JOIN pg_roles r ON r.rolname = t.tableowner
+     WHERE t.schemaname IN ('raw', 'app', 'api') AND r.rolsuper
+    UNION ALL
+    SELECT format('view %I.%I (owner=%I)', v.schemaname, v.viewname, v.viewowner) AS obj
+      FROM pg_views v
+      JOIN pg_roles r ON r.rolname = v.viewowner
+     WHERE v.schemaname IN ('raw', 'app', 'api') AND r.rolsuper
+    UNION ALL
+    SELECT format('func %I.%I(%s) (owner=%I)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), r.rolname) AS obj
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      JOIN pg_roles r ON r.oid = p.proowner
+     WHERE n.nspname IN ('raw', 'app', 'api') AND r.rolsuper
+  ) s;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'superuser_owned_objects_remaining: %', v_bad USING ERRCODE = 'P0409';
+  END IF;
+END $$;
 
 COMMIT;

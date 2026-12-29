@@ -14,7 +14,7 @@ from studio.fake.service import Service as FakeService
 from studio.rules import parse_ts
 from studio.service import StoreService
 from studio.store import compute_day_from_snapshot
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 from tests.test_table import EXCLUDED_NEEDS, _make_academy
 from tests.test_weeks_at_random import (
@@ -94,7 +94,7 @@ class WeekdayConfirmUndoTests(unittest.TestCase):
 
         load_academy(self.admin_dsn, copy.deepcopy(acad), clear=True)
         self.cluster.set_clock(f"{MON4}T09:00:00+09:00")
-        real = StoreService(self.svc_dsn, schema=self.schema)
+        real = StoreService(self.svc_dsn, schema=self.schema, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             with self.subTest(service="real"):
                 check(real, self.cluster.set_clock)
@@ -189,7 +189,7 @@ class WeekdayConfirmUndoTests(unittest.TestCase):
 
         load_academy(self.admin_dsn, copy.deepcopy(acad), clear=True)
         self.cluster.set_clock(f"{MON4}T09:00:00+09:00")
-        real = StoreService(self.svc_dsn, schema=self.schema)
+        real = StoreService(self.svc_dsn, schema=self.schema, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             with self.subTest(service="real"):
                 _check(real, self.cluster.set_clock)
@@ -292,7 +292,7 @@ class ReadDayRowsBarrierTests(unittest.TestCase):
 
     def test_gap_above_28_days_with_and_without_barrier(self) -> None:
         load_academy(self.admin_dsn, _h61c_academy(), clear=True)
-        svc = StoreService(self.svc_dsn, schema=self.schema)
+        svc = StoreService(self.svc_dsn, schema=self.schema, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             r1 = self._day_run(svc, MON0, "r1")
             # Tell on MON0 (42 days before MON6, 56 days before MON8).
@@ -312,7 +312,7 @@ class ReadDayRowsBarrierTests(unittest.TestCase):
 
     def test_same_child_across_barrier_and_gap(self) -> None:
         load_academy(self.admin_dsn, _h61c_academy(include_k_dup=True), clear=True)
-        svc = StoreService(self.svc_dsn, schema=self.schema)
+        svc = StoreService(self.svc_dsn, schema=self.schema, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             r1 = self._day_run(svc, MON0, "r1")
             self._press(svc, "sc1", "list_given", {"date": MON0, "runs": [{"run": "r1", "van": r1["van"], "leaves": r1["leaves"]}], "entries": _ents(r1), "without_text": True}, f"{MON0}T12:00:00+09:00")
@@ -334,7 +334,7 @@ class ReadDayRowsBarrierTests(unittest.TestCase):
 
     def test_withdrawn_and_undone_presses_do_not_hide_older_telling(self) -> None:
         load_academy(self.admin_dsn, _h61c_academy(), clear=True)
-        svc = StoreService(self.svc_dsn, schema=self.schema)
+        svc = StoreService(self.svc_dsn, schema=self.schema, device_cookies=test_device_cookies(self.admin_dsn))
         try:
             r1 = self._day_run(svc, MON0, "r1")
             # Real telling on MON0 (more than 28 days before MON6).

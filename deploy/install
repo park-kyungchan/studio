@@ -128,7 +128,7 @@ fi
 
 # 3b. Enforce pg_hba.conf and pg_ident.conf, reload, verify rules, and test logins.
 pg_query() {
-    docker exec -u root "$CONTAINER" psql -X -q -t -A -w -v ON_ERROR_STOP=1 -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "$1"
+    docker exec -u postgres "$CONTAINER" psql -X -q -t -A -w -v ON_ERROR_STOP=1 -h /var/run/postgresql -U "$PG_USER" -d "$PG_DB" -c "$1"
 }
 pg_reload() {
     docker exec -u postgres "$CONTAINER" pg_ctl -D /var/lib/postgresql/data reload >/dev/null 2>&1
@@ -368,11 +368,14 @@ def try_connect(role):
         return ("OK", "") if row == (1,) else ("ERR", f"unexpected row: {row!r}")
     except PGError as exc:
         if role == "postgres":
-            if exc.code == "28000" and exc.message.startswith("no pg_hba.conf entry"):
+            if exc.code == "28000" and (
+                exc.message.startswith("no pg_hba.conf entry")
+                or exc.message.startswith("pg_hba.conf rejects connection")
+            ):
                 return "REFUSED", exc.code
             return "OPEN", f"{exc.code}: {exc.message}"
-        if role == "studio_app":
-            if exc.code == "28P01":
+        if role == pg_user:
+            if exc.code == "28000" and exc.message.startswith(f'Peer authentication failed for user "{pg_user}"'):
                 return "REFUSED", exc.code
             return "OPEN", f"{exc.code}: {exc.message}"
         if exc.code in AUTH_REFUSED:
@@ -425,7 +428,7 @@ if st == "ACCESS":
 elif st != "REFUSED":
     print(f"ERR:nobody:{det}")
     sys.exit(2)
-for bad_role in ("postgres", "studio_app"):
+for bad_role in ("postgres", pg_user):
     st, det = try_connect(bad_role)
     if st in ("OK", "OPEN"):
         print(f"OPEN:{bad_role}")
@@ -457,21 +460,22 @@ if [ "$LOGIN_REFUSED_OUT" = "CHECK_CONTAINER_NOBODY" ]; then
     fi
 fi
 set +e
-LOGIN_ALLOWED_OUT="$(PYTHONPATH="$REPO_ROOT" python3 - "$ROOT/run" "$PG_USER" "$PG_DB" <<'PY'
+LOGIN_ALLOWED_OUT="$(PYTHONPATH="$REPO_ROOT" python3 - "$ROOT/run" "$PG_DB" <<'PY'
 import sys
 from studio.db import PGConn, PGError
 
-run_dir, pg_user, pg_db = sys.argv[1], sys.argv[2], sys.argv[3]
-dsn = f"postgres://{pg_user}@/{pg_db}?host={run_dir}"
-try:
-    with PGConn(dsn) as conn:
-        row = conn.one("SELECT 1")
-    if row != (1,):
-        print(f"ERR:root:{pg_user}:unexpected:{row!r}")
+run_dir, pg_db = sys.argv[1], sys.argv[2]
+for ok_role in ("studio_app_host", "studio_app"):
+    dsn = f"postgres://{ok_role}@/{pg_db}?host={run_dir}"
+    try:
+        with PGConn(dsn) as conn:
+            row = conn.one("SELECT 1")
+        if row != (1,):
+            print(f"ERR:root:{ok_role}:unexpected:{row!r}")
+            sys.exit(3)
+    except Exception as exc:
+        print(f"ERR:root:{ok_role}:{type(exc).__name__}:{exc}")
         sys.exit(3)
-except Exception as exc:
-    print(f"ERR:root:{pg_user}:{type(exc).__name__}:{exc}")
-    sys.exit(3)
 PY
 )"
 allowed_rc=$?
@@ -500,6 +504,12 @@ configure_pg_logging() {
 }
 if ! configure_pg_logging; then
     echo "데이터베이스 로그 설정을 확인하지 못했습니다" >&2
+    exit 1
+fi
+
+# 3d. Gate 4 (R22): refuse deployment if any production migration references test_clock.
+if [ -d "$REPO_ROOT/db/migrations" ] && grep -rqi "test_clock" "$REPO_ROOT/db/migrations"/*.sql 2>/dev/null; then
+    echo "test_clock reference is forbidden in db/migrations/" >&2
     exit 1
 fi
 

@@ -31,10 +31,10 @@ from typing import Any
 
 from studio import db
 from studio.fake.service import Service as FakeService
-from studio.rules import format_ts, parse_ts, same_queue_writer, to_kst_date, weekday_of
+from studio.rules import SHUT_ACTIONS, format_ts, parse_ts, same_queue_writer, to_kst_date, weekday_of
 from studio.service import StoreService, has_control_char
 from studio.web import create_app_server
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 KST = timezone(timedelta(hours=9))
@@ -1813,7 +1813,8 @@ class StoreSaidDoneTests(unittest.TestCase):
             conn.execute("INSERT INTO app.role_grant(person_id, role) VALUES ('__pc_fixture__', 'head') ON CONFLICT DO NOTHING")
             conn.execute("INSERT INTO app.role_grant(person_id, role) VALUES ('__pc_fixture__', 'keeper') ON CONFLICT DO NOTHING")
             conn.execute("UPDATE app.device SET person_id = '__pc_fixture__' WHERE id IN ('pc', 'phone', 'phone2')")
-        svc = StoreService(self.svc_dsn, must_not_undo_path=self.mnu, open_all_actions=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
+        svc = StoreService(self.svc_dsn, must_not_undo_path=self.mnu, open_all_actions=True, device_cookies=test_device_cookies(self.admin_dsn))
         return svc, self.cluster.set_clock
 
     def _fresh_fake(self) -> tuple[FakeService, Any]:

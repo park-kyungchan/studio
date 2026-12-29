@@ -25,7 +25,8 @@ from typing import Any
 from studio.app_host import host_list_begin
 from studio.fake.service import Service as FakeService
 from studio.service import StoreService
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from studio.rules import SHUT_ACTIONS
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 # Dates in Jan/Feb 2027 (2027-01-25 is Mon, 2027-01-27 is Wed, 2027-02-01 is Mon)
@@ -252,10 +253,12 @@ class EnrolmentRidesTests(unittest.TestCase):
         host_list_begin(mnu)
         self.cluster.set_clock(now)
         load_academy(self.admin_dsn, copy.deepcopy(ac), clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         svc = StoreService(
             service_dsn_from_admin(self.admin_dsn),
             must_not_undo_path=mnu,
             open_all_actions=True,
+            device_cookies=test_device_cookies(self.admin_dsn),
         )
         self.addCleanup(svc.close)
         return svc

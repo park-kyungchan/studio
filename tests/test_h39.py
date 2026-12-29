@@ -27,7 +27,8 @@ from studio.first_load import check_data
 from studio.rules import format_ts, parse_ts, to_kst_date
 from studio.service import StoreService
 from studio.web import create_app_server
-from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin
+from studio.rules import SHUT_ACTIONS
+from tests.load_academy import apply_migration, load_academy, service_dsn_from_admin, test_device_cookies
 from tests.pg import Cluster
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -126,6 +127,7 @@ class H39StoreAndFakeTests(unittest.TestCase):
 
     def setUp(self) -> None:
         load_academy(self.admin_dsn, self.academy, clear=True)
+        self.cluster.set_actions_open(SHUT_ACTIONS, True)
         if self.mnu_path.exists():
             self.mnu_path.unlink()
         self._set_db_clock("2027-02-08T12:00:00+09:00")
@@ -135,6 +137,7 @@ class H39StoreAndFakeTests(unittest.TestCase):
             must_not_undo_path=self.mnu_path,
             long_poll_timeout=2.0,
             open_all_actions=True,
+            device_cookies=test_device_cookies(self.admin_dsn),
         )
         self.fake = FakeService(copy.deepcopy(self.academy), "2027-02-08T12:00:00+09:00", long_poll_timeout=2.0, open_all_actions=True)
 

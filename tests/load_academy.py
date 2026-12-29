@@ -57,6 +57,7 @@ def truncate_app_data(conn: db.PGConn) -> None:
     conn.execute(
         """
         TRUNCATE TABLE
+          app.must_not_undo_log,
           app.access_record,
           app.host_word,
           app.stop,
@@ -99,6 +100,48 @@ def truncate_app_data(conn: db.PGConn) -> None:
     )
 
 
+def test_cookie_hash(device_id: str) -> str:
+    """Deterministic 64-hex test cookie hash for fixture devices loaded by tests."""
+    return hashlib.sha256(f"test-cookie:{device_id}".encode("utf-8")).hexdigest()
+
+
+def test_device_cookies(admin_dsn: str) -> dict[str, str]:
+    """Read {device_id: cookie_hash_hex} for all devices currently in app.device."""
+    with db.connect(admin_dsn) as conn:
+        return {
+            dev_id: ch_hex
+            for dev_id, ch_hex in conn.query(
+                "SELECT id, encode(cookie_hash, 'hex') FROM app.device WHERE cookie_hash IS NOT NULL"
+            )
+        }
+
+
+def seed_test_device_sessions(admin_dsn: str) -> dict[str, str]:
+    """Ensure test fixture devices have cookie_hash and active device_session rows."""
+    cookies: dict[str, str] = {}
+    with db.connect(admin_dsn) as conn, conn.tx():
+        rows = conn.query("SELECT id, state, encode(cookie_hash, 'hex') FROM app.device ORDER BY id")
+        for dev_id, state, existing_hex in rows:
+            ch = existing_hex or test_cookie_hash(dev_id)
+            cookies[dev_id] = ch
+            if not existing_hex:
+                conn.execute(
+                    "UPDATE app.device SET cookie_hash = decode($2, 'hex'), "
+                    "session_expires_at = COALESCE(session_expires_at, '2099-12-31T23:59:59Z'::timestamptz) "
+                    "WHERE id = $1",
+                    [dev_id, ch],
+                )
+            if state == "approved":
+                conn.execute(
+                    "INSERT INTO app.device_session(device_id, opened_at, last_seen, expires_at, ended_at) "
+                    "VALUES ($1, '2020-01-01T00:00:00Z'::timestamptz, '2020-01-01T00:00:00Z'::timestamptz, "
+                    "'2099-12-31T23:59:59Z'::timestamptz, NULL) "
+                    "ON CONFLICT (device_id) DO NOTHING",
+                    [dev_id],
+                )
+    return cookies
+
+
 def load_academy(
     admin_dsn: str,
     academy: dict[str, Any] | None = None,
@@ -119,6 +162,7 @@ def load_academy(
         record_manifest=False,
         skip_check=True,
     )
+    seed_test_device_sessions(admin_dsn)
     return service_dsn_from_admin(admin_dsn)
 
 
