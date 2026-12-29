@@ -303,7 +303,13 @@ class StoreH30Tests(unittest.TestCase):
 
         # 2. Passing a forged `now` in p_session is ignored by api.begin / api.commit.
         self._set_clock("2027-02-08T12:00:00+09:00")
-        forged_session = {"device": "phone", "role": "head", "now": "2040-06-01T09:00:00+09:00"}
+        phone_cookie = test_device_cookies(self.admin_dsn)["phone"]
+        forged_session = {
+            "device": "phone",
+            "role": "head",
+            "cookie_hash": phone_cookie,
+            "now": "2040-06-01T09:00:00+09:00",
+        }
         press = _make_press(
             "a2_forged_01",
             "child_absent",
@@ -340,7 +346,10 @@ class StoreH30Tests(unittest.TestCase):
         # 3. With test clock disabled, DB returns real wall-clock time.
         self.cluster.set_clock(None)
         with db.connect(self.svc_dsn) as conn:
-            snap = conn.one("SELECT api.read($1::jsonb, 'day', '2027-02-08'::date)", [{"device": "phone"}])[0]
+            snap = conn.one(
+                "SELECT api.read($1::jsonb, 'day', '2027-02-08'::date)",
+                [{"device": "phone", "cookie_hash": phone_cookie}],
+            )[0]
             db_now = parse_ts(snap["now"])
         with db.connect(self.admin_dsn) as conn:
             pg_now = parse_ts(conn.one("SELECT now()")[0])
@@ -774,6 +783,7 @@ class StoreH30Tests(unittest.TestCase):
             conn.execute("UPDATE app.device SET state = 'cut_off' WHERE id = 'pc'")
 
         pairs = self._sample_presses_all_21()
+        phone_sess = {"device": "phone", "role": "head", "cookie_hash": test_device_cookies(self.admin_dsn)["phone"]}
         for act, body in pairs:
             b = copy.deepcopy(body)
             b["press"] = f"cut_{act}"
@@ -788,10 +798,12 @@ class StoreH30Tests(unittest.TestCase):
             with self.subTest(bad_row_action=act):
                 with db.connect(self.svc_dsn) as conn:
                     with self.assertRaises(db.PGError) as ctx:
-                        conn.query(
-                            "SELECT api.commit($1::jsonb, $2::jsonb, $3::jsonb)",
-                            [{"device": "phone", "role": "head"}, b2, {bad_kind: [{"id": 99}]}],
-                        )
+                        with conn.tx():
+                            conn.one("SELECT api.begin($1::jsonb, $2::jsonb)", [phone_sess, b2])
+                            conn.query(
+                                "SELECT api.commit($1::jsonb, $2::jsonb, $3::jsonb)",
+                                [phone_sess, b2, {bad_kind: [{"id": 99}]}],
+                            )
                     self.assertEqual(ctx.exception.code, "P0406")
 
     # ---- B7: Overlapping spans & duplicate open enrolment refused by DB ----
