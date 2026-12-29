@@ -397,6 +397,8 @@ class AppServer:
         )
         try:
             self._service.verify_db_login()
+            if must_not_undo_path is not None:
+                self._service.sync_pending_must_not_undo(press_id="startup")
         except BaseException:
             self._service.close()
             self._logger.close()

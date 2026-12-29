@@ -69,10 +69,7 @@ def _sync_host_must_not_undo(
 
 
 def _env_dsn() -> str:
-    dsn = os.environ.get("DATABASE_URL", "").strip()
-    if not dsn:
-        raise SystemExit("DATABASE_URL is required")
-    return dsn
+    return os.environ.get("DATABASE_URL", "").strip() or DEFAULT_HOST_DSN
 
 
 def _env_mnu() -> Path | None:
@@ -287,7 +284,7 @@ def host_device_approve(
         return 404, {"ok": False, "code": "not_found"}
     if status == "cut_off":
         return 403, {"ok": False, "code": "device_cut_off", "device": res.get("device")}
-    _sync_host_must_not_undo(dsn, must_not_undo_path)
+    _sync_host_must_not_undo(dsn, must_not_undo_path, copy_place=_env_copy_place())
     return 200, {"ok": True, "device": res["device"], "device_num": res["device_num"], "state": "approved"}
 
 
@@ -336,7 +333,7 @@ def host_stop(
                 {"level": level, "reason": reason},
             ],
         )[0]
-    _sync_host_must_not_undo(dsn, must_not_undo_path)
+    _sync_host_must_not_undo(dsn, must_not_undo_path, copy_place=_env_copy_place())
     return 200, {"ok": True, **res}
 
 
@@ -359,7 +356,7 @@ def host_go_on(
                 {"level": level, "reason": reason},
             ],
         )[0]
-    _sync_host_must_not_undo(dsn, must_not_undo_path)
+    _sync_host_must_not_undo(dsn, must_not_undo_path, copy_place=_env_copy_place())
     return 200, {"ok": True, **res}
 
 
