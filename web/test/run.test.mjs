@@ -1,6 +1,6 @@
 // node --test web/test/run.test.mjs      Invented children only.
 import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path';
-import { KEY, STATES, add, begin, fold, load, parseList, readLine, save, textOf, undoable } from '../run/run.js';
+import { KEY, STATES, add, begin, fold, load, otherDay, parseList, readLine, sameTap, save, shortNames, textOf, undoable, when } from '../run/run.js';
 import { RUN, kept } from '../make/run-kept.mjs';
 
 const at = (h, m) => new Date(2026, 0, 12, h, m), FIVE = '1. 누리\n2) 다솔 (피아노)\n- 가온\n• 소담\n\n은별', HEAD = '15:50 2호차 하원';
@@ -20,6 +20,15 @@ test('a wrong count, several children on one line and one name twice are refused
   assert.deepEqual(parseList('하람\n하 람 (미술)').wrong, [{ line: '하 람 (미술)', why: 'same' }]);
   assert.deepEqual(parseList('하람\n하람 2학년').wrong, []);
   assert.equal(readLine('3. (피아노)').why, 'empty'); assert.equal(readLine('가'.repeat(41)).why, 'long');
+});
+test('a line that may hold two children, or a heading, is asked about and never guessed', () => {
+  const asked = (text, sure) => parseList(text, sure).asked.map(a => [a.name, a.sure]);
+  assert.deepEqual(asked(FIVE), [], 'a list of plain names asks nothing');
+  assert.deepEqual(asked('2호차 하원\n1. 누리 다솔\n가온\n5번 소담\n은별❤️\n하람 (미술) 새론'), [['2호차 하원', false], ['누리 다솔', false], ['5번 소담', false], ['은별❤️', false], ['하람', false]]);
+  for (const line of ['1.누리 2.다솔 3.가온', '누리 2) 다솔', '누리2.다솔', '누리 (피아노) 2. 다솔']) assert.equal(readLine(line).why, 'several', line);
+  const two = '누리 다솔\n가온\n소담', go = (count, sure) => begin(HEAD, two, count, at(15, 50), sure);
+  assert.equal(go(4).why, 'ask'); assert.equal(go(3).why, 'ask', 'the number of lines does not pass by itself'); assert.equal(go(3, ['누리']).why, 'ask');
+  assert.equal(go(4, ['누리 다솔']).why, 'count'); assert.equal(go(3, ['누리 다솔']).run.kids.length, 3);
 });
 test('no line is dropped: a heading counts as a child, and every line that is not blank is a child or wrong', () => {
   assert.equal(parseList('2호차 명단\n' + FIVE).kids.length, 6);
@@ -72,6 +81,26 @@ test('the text for the chat, letter for letter, during and after the run', () =>
   assert.equal(text, '15:50 2호차 하원 · 16:32 끝 · 모두 5명\n인계함 4명: 누리 16:10, 다솔 16:11, 가온 16:12, 소담 16:01\n안 탐 1명: 은별');
   for (const k of fold(run).kids) assert.equal(text.split(k.name).length, 2, k.name);
 });
+
+test('a run of another day says so, and every time in it carries its date', () => {
+  let run = start('누리', 1); run = press(press(run, 'in', 1), 'out', 1, 16, 10); const next = new Date(2026, 0, 13, 0, 5), late = new Date(2026, 0, 14, 8, 0);
+  assert.equal(otherDay(run, at(23, 59)), ''); assert.equal(otherDay(run, next), '어제(1/12)'); assert.equal(otherDay(run, late), '1/12');
+  assert.equal(otherDay({ at: new Date(2025, 11, 31, 16, 0).toISOString() }, new Date(2026, 0, 1, 8, 0)), '어제(12/31)');
+  assert.equal(when(at(16, 10), run, at(18, 0)), '16:10'); assert.equal(when(at(16, 10), run, next), '1/12 16:10'); assert.equal(when(next, run, next), '1/13 00:05');
+  assert.match(textOf(press(run, 'end', undefined, 16, 30), next), /· 1\/12 16:30 끝 ·.*\n인계함 1명: 누리 1\/12 16:10$/);
+});
+test('two taps are one only on the same button, or on the same spot where another button has come', () => {
+  const tap = (act, id, ms, x = 100, y = 100) => ({ act, id, at: ms, x, y }), row = 60, one = (a, b) => sameTap(a, b);
+  assert.equal(one(null, tap('in', '1', 0)), false);
+  assert.ok(one(tap('in', '1', 0), tap('in', '1', 300)), 'the same button'); assert.ok(one(tap('in', '1', 0), tap('look', '1', 300)), 'the child that slid under the thumb');
+  assert.ok(one(tap('in', '1', 0), tap('out', '1', 300, 220)), 'nobody gets in and out within one tap'); assert.ok(one(tap('undo', '4', 0), tap('undo', '3', 300)), 'the next undo under the thumb');
+  assert.ok(one(tap('absent', '1', 0, 100, 600), tap('end', undefined, 300, 104, 604)), 'the end that came under the thumb');
+  assert.ok(!one(tap('undo', '4', 0, 100, 600), tap('in', '2', 450, 100, 200)), 'another child after an undo'); assert.ok(!one(tap('out', '1', 0, 300, 200), tap('undo', '2', 250, 100, 600)), 'an undo after the press');
+  assert.ok(!one(tap('in', '1', 0, 100, 100), tap('in', '2', 200, 100, 110)), 'two children, thumb near the edge between them'); assert.ok(!one(tap('look', '1', 0, 20, 100), tap('in', '1', 300, 180, 100)));
+  assert.ok(!one(tap('in', '1', 0), tap('in', '1', 600, 100, 100 + row)));
+});
+test('the short form of a name is used only where it can be one child alone', () =>
+  assert.deepEqual([...shortNames(['김누리 피아노', '하람 2학년', '하람 미술', '1 가온', '김 다솔', '소담'].map((name, i) => ({ id: i + 1, name }))).values()], ['김누리', '하람 2학년', '하람 미술', '1 가온', '김 다솔', '소담']));
 
 test('what was pressed is kept: a reload after every event shows the same', () => {
   const store = memory(); let run = start(); assert.deepEqual(load(store), { run: null });

@@ -1,0 +1,75 @@
+// The traps a run was once caught in, each in a real browser: what stands on the screen when it matters, and where. By hand: it needs Playwright.
+// PLAYWRIGHT=<folder of the package playwright> node web/test/run.traps.mjs [folder for pictures]
+import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path';
+import { HOME, browser, phone, server } from './run.browser.mjs';
+const pictures = process.argv[2], HEAD = '15:50 2호차 하원', NAMES = '김누리 이다솔 박가온 최소담 정은별 강하람 조새론 윤하랑 장한울 임미르 한보람 오슬기 서아라 신나래 권도담 황바다'.split(' ');
+let context, page, bad = 0;
+const open = async at => { const p = await context.newPage(); p.setDefaultTimeout(3000); if (at) await p.clock.setSystemTime(new Date(at + ':00+09:00')); await p.goto(HOME); return p; };
+const shot = async name => { if (pictures) { await page.waitForTimeout(260); fs.mkdirSync(pictures, { recursive: true }); await page.screenshot({ path: path.join(pictures, name + '.png') }); } };
+const calm = () => page.waitForTimeout(650), tap = (name, p = page) => p.getByRole('button', { name, exact: typeof name === 'string' }).tap();
+const fill = async (text, count) => { await page.getByLabel('어느 차예요?').fill(HEAD); await page.getByLabel(/^아이들/).fill(text); await page.getByLabel(/^모두 몇/).fill(String(count)); };
+const start = async names => { await fill(names.join('\n'), names.length); for (const b of await page.locator('.ask button').all()) { await b.tap(); await calm(); } await tap('출발'); await calm(); };
+const all = async (word, names) => { for (const n of names) await tap(n + ' ' + word); await calm(); };
+const status = () => page.getByRole('status').textContent(), header = () => page.locator('header').innerText(), places = s => page.locator('.child.' + s + ' span').allTextContents();
+const uncut = async () => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('button, small, h1 *, .other, [role=status]')].filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map(e => e.textContent)), [], 'no word is cut');
+const trap = async (name, size, run) => { context = await phone(...size); page = null; try { await run(); console.log('ok   ' + name); } catch (e) { bad++; console.log('FAIL ' + name + ': ' + String(e.message).split('\n')[0]); } await context.close(); };
+const SMALL = [360, 640];
+
+await trap('an open run of yesterday says so', SMALL, async () => {
+  page = await open('2026-12-28T15:48'); await start(NAMES.slice(0, 5)); await all('태우기', NAMES.slice(0, 5)); await page.clock.setSystemTime(new Date('2026-12-28T16:10:00+09:00')); await all('인계하기', NAMES.slice(0, 3)); await page.close();
+  page = await open('2026-12-29T15:45'); await shot('yesterday-open'); assert.match(await header(), /어제\(12\/28\) 운행이에요. 아직 안 끝났어요/); assert.match(await status(), /어제\(12\/28\)/);
+  assert.deepEqual(await page.locator('.child.out small').allTextContents(), Array(3).fill('12/28 16:10')); await uncut();
+  await tap('최소담 인계하기'); await calm(); assert.match(await status(), /12\/29 15:45 최소담/); assert.match(await header(), /아직 안 끝났어요/);
+});
+await trap('a screen that was left on overnight says so when she looks again', SMALL, async () => {
+  page = await open('2026-12-28T15:48'); await start(['누리']); await tap('누리 태우기'); await page.clock.setSystemTime(new Date('2026-12-29T07:30:00+09:00')); await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  assert.match(await header(), /어제\(12\/28\)/); assert.deepEqual(await places('in'), ['누리']);
+});
+await trap('an ended run of yesterday offers a new one first', SMALL, async () => {
+  page = await open('2026-12-28T15:48'); await start(['누리', '다솔']); await all('태우기', ['누리', '다솔']); await all('인계하기', ['누리', '다솔']); await tap(/운행 끝/); await calm(); await page.close();
+  page = await open('2026-12-29T15:45'); await shot('yesterday-ended'); assert.match(await header(), /어제\(12\/28\) 운행이에요. 끝났어요/); assert.match(await page.locator('.tail').innerText(), /12\/28 15:48/); await uncut();
+  assert.equal(await page.locator('footer button').first().textContent(), '새 운행 적기'); await tap('새 운행 적기'); await page.getByLabel(/^아이들/).waitFor();
+});
+for (const [size, n] of [[SMALL, 5], [SMALL, 8], [[360, 700], 9], [[412, 780], 7], [SMALL, 14]]) await trap('all handed over: back seats and end under the thumb, ' + size.join('x') + ', ' + n + ' children', size, async () => {
+  page = await open(); const kids = NAMES.slice(0, n), [last, ...ride] = [...kids].reverse(); await start(kids); await page.locator('.child', { hasText: last }).tap(); await tap('오늘 안 타요'); await calm(); await all('태우기', ride); await all('인계하기', ride); await shot('due-' + n);
+  assert.equal(await status(), '모두 내렸어요. 뒷자리를 봐 주세요'); const at = await page.getByRole('button', { name: /운행 끝/ }).boundingBox(), undo = await page.getByRole('button', { name: new RegExp(ride.at(-1) + ' 인계 되돌리기') }).boundingBox();
+  assert.ok(at.y > size[1] - 110 && at.y + at.height <= size[1], 'the end stands whole in the thumb area'); assert.ok(at.width > undo.width * 1.3, 'the undo beside it is smaller'); assert.match(await page.locator('footer').innerText(), new RegExp('정말 안 탄 아이들인가요\\?\\s+' + last)); await uncut();
+  await tap(/인계 되돌리기/); assert.deepEqual(await places('in'), [ride.at(-1)]); assert.equal(await page.getByRole('button', { name: /운행 끝/ }).isDisabled(), true);
+});
+await trap('the end never slides under a thumb that goes on tapping, and no lane slides', SMALL, async () => {
+  page = await open(); const kids = NAMES.slice(0, 9); await start(kids); await all('태우기', kids.slice(0, 8)); await all('인계하기', kids.slice(0, 8)); await page.locator('.road').evaluate(e => { e.scrollTop = 1e4; }); await page.waitForTimeout(100);
+  const top = () => page.locator('ol').evaluate(e => e.getBoundingClientRect().top); await page.locator('.child', { hasText: kids[8] }).tap(); const was = await top(), b = await page.getByRole('button', { name: '오늘 안 타요' }).boundingBox();
+  for (let i = 0; i < 6; i++) { await page.touchscreen.tap(b.x + 60, b.y + 25); await page.waitForTimeout(200); }
+  assert.equal(await page.locator('main.over').count(), 0, 'not ended by six taps'); assert.deepEqual(await places('absent'), [kids[8]]); assert.equal(await top(), was); await calm(); await tap(/운행 끝/); assert.equal(await page.locator('main.over').count(), 1);
+});
+await trap('two children on one line: asked, not guessed, and the count does not lead to yes', SMALL, async () => {
+  page = await open(); await fill('누리 다솔\n가온\n소담', 4); await shot('ask'); assert.match(await page.locator('#read').innerText(), /누리\s+다솔\s+한 명 맞아요\?/); await tap('출발'); assert.equal(await page.locator('.road').count(), 0); await calm();
+  await page.getByLabel(/^모두 몇/).fill('3'); await tap('출발'); assert.equal(await page.locator('.road').count(), 0, 'the number of lines does not start it'); await calm();
+  await page.getByLabel(/^모두 몇/).fill('4'); await tap('누리 다솔, 한 명 맞아요'); await tap('출발'); assert.match(await status(), /한 줄에 두 명이 있거나, 제목 줄/); assert.doesNotMatch(await status(), /\d/); await shot('count'); await uncut(); await calm();
+  await fill('2호차 하원\n누리\n가온\n소담', 4); await tap('출발'); assert.equal(await page.locator('.road').count(), 0, 'a heading is asked about'); await calm(); await fill('1.누리 2.다솔 3.가온', 1); assert.equal(await page.locator('#read .wrong').count(), 1);
+});
+await trap('+ 아이: a line with a gap is asked about, two pasted lines are refused', SMALL, async () => {
+  page = await open(); await start(['누리']); const line = page.getByLabel('더 탈 아이 이름'), kids = () => page.locator('.child').count(); await tap('+ 아이');
+  await page.evaluate(() => navigator.clipboard.writeText('가온\n소담')); await line.focus(); await page.keyboard.press('Control+V'); assert.match(await status(), /한 번에 한 명/); assert.equal(await line.inputValue(), '');
+  await line.fill('가온 소담'); await tap('넣기'); assert.match(await status(), /‘가온 소담’, 한 명 맞아요\?/); assert.equal(await kids(), 1); await shot('add-ask'); await line.press('Enter'); assert.equal(await kids(), 1);
+  await line.fill('가온'); await calm(); await tap('넣기'); assert.equal(await kids(), 2); await calm(); await tap('+ 아이'); await line.fill('하람 2학년'); await tap('넣기'); await calm(); await tap('한 명 맞아요'); assert.equal(await kids(), 3);
+});
+for (const [name, size, kids] of [['16', SMALL, NAMES], ['16 on 390x664', [390, 664], NAMES], ['14 with an added word', SMALL, NAMES.slice(0, 14).map((n, i) => n + ' ' + ['피아노', '미술'][i % 2])]]) await trap('the strip names or counts everybody outside the screen: ' + name, size, async () => {
+  page = await open(); await start(kids); await all('태우기', kids);
+  for (const y of [0, 1e4]) {
+    await page.locator('.road').evaluate((e, to) => { e.scrollTop = to; }, y); await page.waitForTimeout(150); await shot('strip-' + kids.length + '-' + size[0] + (y ? '-below' : ''));
+    const s = await page.evaluate(() => { const nav = document.querySelector('nav').getBoundingClientRect(), road = document.querySelector('.road').getBoundingClientRect(), items = [...document.querySelectorAll('nav > *')]; return { cut: items.filter(e => { const b = e.getBoundingClientRect(); return b.top < nav.top || b.bottom > nav.bottom || b.right > nav.right || e.scrollWidth > e.clientWidth; }).map(e => e.textContent), said: items.map(e => e.textContent), out: [...document.querySelectorAll('.child')].filter(e => { const b = e.getBoundingClientRect(); return b.top < road.top - 12 || b.bottom > road.bottom + 12; }).map(e => e.firstChild.textContent.split(' ')[0]) }; });
+    assert.deepEqual(s.cut, []); const rest = s.said.find(t => /^외/.test(t)), named = s.said.filter(t => t !== rest); assert.equal(named.length + (rest ? parseInt(rest.slice(2), 10) : 0), s.out.length); assert.ok(named.every(n => s.out.includes(n)), named.join());
+  }
+});
+await trap('a press on another child right after an undo counts, and so does an undo right after a press', SMALL, async () => {
+  page = await open(); await start(['누리', '다솔', '가온']); await tap('누리 태우기'); await calm(); await tap(/누리 태우기 되돌리기/); await page.waitForTimeout(250); await tap('다솔 태우기'); assert.deepEqual(await places('in'), ['다솔']);
+  await calm(); await tap('다솔 인계하기'); await page.waitForTimeout(150); await tap(/다솔 인계 되돌리기/); assert.deepEqual(await places('in'), ['다솔']);
+});
+await trap('a window that missed the news never writes over an open run', SMALL, async () => {
+  page = await open(); await start(['누리']); await tap('누리 태우기'); await calm(); await tap('누리 인계하기'); await calm(); await page.locator('.road').evaluate(e => { e.scrollTop = 1e4; }); await tap(/운행 끝/); await calm();
+  const deaf = page; await deaf.evaluate(() => addEventListener('storage', e => e.stopImmediatePropagation(), true)); await deaf.evaluate(() => addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true));
+  await deaf.evaluate(() => { const run = JSON.parse(localStorage['studio-run']); localStorage['studio-run'] = JSON.stringify({ ...run, kids: [{ id: 1, name: '다솔', note: '' }], events: [{ n: 1, at: run.at, kind: 'in', id: 1 }] }); });
+  await tap('새 운행 적기'); assert.deepEqual(await places('in'), ['다솔']);
+});
+await browser.close(); server.close(); server.closeAllConnections(); console.log(bad ? bad + ' caught' : 'no trap left'); process.exitCode = bad ? 1 : 0;
