@@ -7,6 +7,8 @@ const TUESDAY = '2027-01-05', NEXT = '2027-01-12', at = new Date('2027-01-05T14:
 const open = (text = TEXT) => L.paste(L.empty(TUESDAY), L.parse(text).runs);
 const run = (day, head) => day.runs.find(r => r.head === head), kid = (day, front) => +Object.keys(day.kids).find(id => L.front(day.kids[id].text) === front);
 const send = day => L.told(L.copied(day, L.toSend(day).ids, at), true), text = day => L.textOf(day, L.toSend(day).ids);
+// a text goes in as she would put it in: every question gets the answer that say() picks
+const put = (day, text, say = () => assert.fail('asks')) => { const { runs } = L.parse(text), answers = {}; for (let a; (a = L.weigh(day, runs, answers).asks.find(a => !a.answer));) { assert.equal(L.paste(day, runs, answers), null, 'nothing goes in before she decided'); answers[a.key] = say(a).value; } return L.paste(day, runs, answers); };
 const memory = (start = {}) => { const m = new Map(Object.entries(start)); return { m, getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), keys: () => [...m.keys()] }; };
 
 test('her text comes back as she wrote it, whatever the spaces in her headings', () => {
@@ -14,8 +16,8 @@ test('her text comes back as she wrote it, whatever the spaces in her headings',
 });
 test('a line nobody can place is named, never dropped; what KakaoTalk or this page put around her lines is left out', () => {
   assert.deepEqual(L.parse('안녕하세요\n4시 1호차\n누리').stray, ['안녕하세요']);
-  assert.deepEqual(L.parse('[학원] [오후 3:10] 4시 1호차\n누리\n[기사님] [오후 3:11] 네'), { runs: [{ head: '4시 1호차', lines: ['누리'] }], stray: ['네'], changed: [] });
-  const day = send(open()), again = L.parse(text(L.off(day, kid(day, '누리')))); assert.deepEqual(again, { runs: [{ head: '4시30분 1호차', lines: ['다솔(태권도)', '가온 소담(203동할머니)'], away: ['누리(101동엄마)'] }], stray: [], changed: [{ head: '4시30분 1호차', away: ['누리(101동엄마)'], list: true }] });
+  assert.deepEqual(L.parse('[학원] [오후 3:10] 4시 1호차\n누리\n[기사님] [오후 3:11] 네'), { runs: [{ head: '4시 1호차', lines: ['누리'] }], stray: ['네'], cut: [] });
+  const day = send(open()), again = L.parse(text(L.off(day, kid(day, '누리')))); assert.deepEqual(again, { runs: [{ head: '4시30분 1호차', lines: ['다솔(태권도)', '가온 소담(203동할머니)'], top: { away: ['누리(101동엄마)'], more: [], other: [] } }], stray: [], cut: [] });
 });
 test('the time of a heading is read and changed in her form', () => {
   assert.deepEqual(['4시30분 1호차', '12시50분 1호차', '1시반 2호차', '11시 1호차', '1호차'].map(L.minutes), [990, 770, 810, 660, null]);
@@ -52,7 +54,7 @@ test('no child gets lost without a word', () => {
   assert.equal(L.lost(L.off(L.move(none, kid(none, '하람'), run(day, '5시 1호차').id), kid(none, '새론'))).length, 0);
   const other = L.edit(day, kid(day, '누리'), '별하(101동엄마)', true); assert.deepEqual(L.lost(other).map(id => other.kids[id].text), ['누리(101동엄마)']); assert.match(L.textOf(other, [1]), /^4시30분 1호차\n별하/);
   const fewer = L.edit(day, kid(day, '가온 소담'), '가온(203동할머니)', true); assert.deepEqual(L.lost(fewer).map(id => fewer.kids[id].text), ['소담(203동할머니)']);
-  const again = L.paste(day, L.parse('4시30분 1호차\n누리(102동)\n별하').runs); assert.deepEqual(L.lost(again).map(id => again.kids[id].text), ['다솔(태권도)', '가온 소담(203동할머니)']); assert.equal(again.runs.length, 3);
+  const again = put(day, '4시30분 1호차\n누리(102동)\n별하', a => a.options.find(o => !o.here)); assert.deepEqual(L.lost(again).map(id => again.kids[id].text), ['다솔(태권도)', '가온 소담(203동할머니)']); assert.equal(again.runs.length, 3);
   const back = L.add(again, run(day, '5시 1호차').id, '다솔(태권도)'); assert.equal(L.lost(back).length, 1, 'the same line typed again is the same child');
 });
 test('a child who took a place on a shared line stays when the other one rides again', () => {
@@ -118,7 +120,7 @@ test('the whole of a van goes together; a child on two vans is asked about; a pa
 });
 test('a late change says so; a heading that cannot be read never gives its children to the van above', () => {
   const day = send(open()), late = L.copied(L.off(day, kid(day, '누리')), [1], new Date('2027-01-05T16:20:00')).copied.text; assert.match(late, /^\[늦게 바뀜\] 4시30분 1호차\n/); assert.deepEqual(L.parse(late).stray, []); assert.equal(L.parse(late).runs[0].lines.length, 2);
-  assert.deepEqual(L.parse('4시 1호차\n누리\n네시반 1호차\n다솔'), { runs: [{ head: '4시 1호차', lines: ['누리'] }], stray: ['네시반 1호차', '다솔'], changed: [] }); assert.equal(L.minutes('4:30 1호차'), 990); assert.equal(L.retimed('4:30 1호차', 1025), '5:05 1호차');
+  assert.deepEqual(L.parse('4시 1호차\n누리\n네시반 1호차\n다솔'), { runs: [{ head: '4시 1호차', lines: ['누리'] }], stray: ['네시반 1호차', '다솔'], cut: [] }); assert.equal(L.minutes('4:30 1호차'), 990); assert.equal(L.retimed('4:30 1호차', 1025), '5:05 1호차');
 });
 test('a record that cannot be read is said to be there; a save counts only when the store gives it back', () => {
   const day = open(), store = memory(); assert.deepEqual(L.load(store, TUESDAY), { day: null }); assert.ok(L.save(store, day)); assert.deepEqual(L.load(store, TUESDAY).day, day); assert.deepEqual(L.earlier(store, NEXT), [TUESDAY]); assert.deepEqual(L.earlier(store, TUESDAY), []);
@@ -136,16 +138,61 @@ test('a phone that lost everything gets the lists back from the chat: the last t
   let day = send(open()); day = send(L.off(day, kid(day, '누리'))); day = L.move(day, kid(day, '하람'), run(day, '5시 1호차').id); const last = L.textOf(day, day.runs.map(r => r.id)), again = L.paste(L.empty(TUESDAY), L.parse(last).runs);
   assert.match(last, /^\[바뀜\]/); assert.deepEqual(L.parse(last).stray, []); assert.equal(text(again), L.textOf(send(day), day.runs.map(r => r.id)));
 });
-test('who was taken out for one day comes back out of a correction, and a van that did not go is named', () => {
-  const first = send(open()), all = d => d.runs.map(r => r.id), now = d => Object.values(d.kids).filter(k => k.state === 'lost').map(k => k.text), back = t => L.paste(L.empty(TUESDAY), L.parse(t).runs), week = d => text(L.start(L.empty(NEXT), d));
-  let day = L.off(first, kid(first, '다솔')); const one = text(day); let got = back(one); assert.deepEqual(L.parse(one).changed, [{ head: '4시30분 1호차', away: ['다솔(태권도)'], list: true }]);
-  assert.deepEqual(now(got), ['다솔(태권도)'], 'she is asked'); assert.doesNotMatch(L.textOf(got, all(got)), /다솔/); assert.match(week(got), /\n다솔\(태권도\)$/, 'and the usual list has the child whatever she says today');
-  day = L.stop(send(day), run(day, '5시 1호차').id, true); assert.deepEqual(L.parse(text(day)), { runs: [], stray: [], changed: [{ head: '5시 1호차', away: [], list: false }] });
-  day = L.off(send(day), kid(day, '누리')); const two = text(day); assert.doesNotMatch(two, /다솔/, 'the last correction names only what is new in it');
-  for (const [texts, asked] of [[[TEXT, one, two], ['누리(101동엄마)', '다솔(태권도)']], [[two, one, TEXT], ['다솔(태권도)']]]) { const p = L.parse(texts.join('\n')); assert.deepEqual(p.changed, []); got = back(texts.join('\n')); assert.deepEqual(now(got).sort(), asked); assert.equal(week(got), TEXT, 'with the first text of that day the usual lists are whole, whatever was pasted first'); }
-  const moved = L.move(first, kid(first, '하람'), run(first, '5시 1호차').id); assert.deepEqual(now(back(text(moved))), [], 'moved, and in the text of the other van'); assert.deepEqual(now(back(text(moved).split('\n\n').filter(b => /4시30분/.test(b.split('\n')[0])).join('\n\n'))), ['하람(정문)'], 'the text of the other van is not there');
-  const twice = send(L.add(first, run(first, '5시 1호차').id, '누리(101동엄마)')); assert.equal(now(back(L.textOf(L.off(twice, kid(twice, '누리')), all(twice)))).length, 1, 'the same line on another van does not hide who was taken out here');
-  assert.deepEqual(L.parse('❌ 빠짐: 누리').stray, ['누리']); assert.deepEqual(L.lost(L.paste(first, L.parse(one).runs)).map(id => first.kids[id].text), ['다솔(태권도)'], 'on a day that has the van: asked once');
+// ---- the way back. One day with everything in it, sent text by text; last a list that she wrote in the chat by hand, copied from the text before with its last line
+const PLAYED = (() => {
+  const chat = [], first = '4시 1호차\n누리(101동엄마)\n다솔(태권도)\n가온 소담(203동할머니)\n\n4시 2호차\n하람(정문)\n새론(105동)\n\n5시 1호차\n이든(공부방)\n라온(놀이터)\n\n5시 2호차\n마루(201동)';
+  let day = open(first), minute = 0; const say = d => { d = L.copied(d, L.toSend(d).ids, new Date(2027, 0, 5, 14, minute += 7)); chat.push(d.copied.text); day = L.told(d, true); };
+  say(day); say(L.off(day, kid(day, '누리'))); say(L.move(day, kid(day, '하람'), run(day, '5시 1호차').id)); say(L.off(day, kid(day, '가온 소담'), ['소담'])); say(L.stop(day, run(day, '5시 2호차').id, true));
+  chat.push('5시 1호차\n이든(공부방)\n하람(정문)\n별하(정문)\n\n' + chat[2].split('\n').at(-1));
+  return { first, chat, last: { '4시 1호차': '다솔(태권도), 가온(203동할머니)', '4시 2호차': '새론(105동)', '5시 1호차': '이든(공부방), 하람(정문), 별하(정문)', '5시 2호차': 'off' } };
+})();
+const hangs = day => Object.fromEntries(L.sorted(day).map(r => [r.head, r.off ? 'off' : r.kids.filter(id => day.kids[id].state === 'on').map(id => day.kids[id].text).join(', ')]));
+const orders = a => a.length < 2 ? [a] : a.flatMap((x, i) => orders(a.toSpliced(i, 1)).map(o => [x, ...o]));
+// she looks into the chat and says what is so there in the end; asked too early, before that text is in, she says what she sees
+const truth = last => a => a.options.find(o => a.head ? (o.off ? 'off' : o.lines.join(', ')) === last[o.head] : last[o.head]?.includes(a.name)) ?? a.options[0];
+test('whatever order the texts of a day come back in, at once or one by one, the last word of the chat wins or she is asked', () => {
+  const { chat, last, first } = PLAYED; let asked = 0;
+  for (const order of orders(chat)) for (const parts of [[order.join('\n')], order]) {
+    let day = L.empty(TUESDAY); for (const p of parts) day = put(day, p, a => { if (parts.length === 1) { asked++; assert.equal(a.head, '5시 1호차', 'only the list by hand has no time'); } return truth(last)(a); });
+    assert.deepEqual(hangs(day), last); assert.deepEqual(L.lost(day).map(id => day.kids[id].text).sort(), ['누리(101동엄마)', '라온(놀이터)', '마루(201동)', '소담(203동할머니)'], 'whoever rides nowhere waits for her');
+    assert.deepEqual(text(L.start(L.empty(NEXT), day)).split('\n\n').sort(), first.split('\n\n').sort(), 'the usual lists are the first ones, nobody twice');
+  }
+  assert.equal(asked, 720, 'one question in each order'); for (const order of orders(chat.slice(0, 5))) put(L.empty(TUESDAY), order.join('\n'));      // without the list by hand: no question at all
+});
+test('of some of the texts the newest wins too, and nobody hangs on two vans without a question', () => {
+  const { chat } = PLAYED, heads = Object.keys(PLAYED.last);
+  for (let some = 1; some < 32; some++) for (const turn of [a => a, a => a.toReversed()]) {
+    const texts = chat.slice(0, 5).filter((_, i) => some >> i & 1), twice = [], day = put(L.empty(TUESDAY), turn(texts).join('\n\n'), a => { twice.push(a.name); return a.options.find(o => o.value === 'all'); }), is = hangs(day);
+    for (const head of heads) { const newest = texts.flatMap(t => L.parse(t).runs).filter(r => r.head === head).at(-1); assert.equal(is[head], newest && (newest.off ? 'off' : newest.lines.join(', '))); }
+    const all = Object.values(is).join(', ').split(', '); assert.deepEqual(all.filter((k, i) => k !== 'off' && k && all.indexOf(k) !== i).map(L.front), twice.filter(Boolean));
+  }
+});
+test('the review: a van that does not go, two corrections of one van, a list by hand after a correction, a shared line', () => {
+  const first = send(open()), back = (t, say) => put(L.empty(TUESDAY), t, say), newest = a => a.options.find(o => o.stamp) ?? assert.fail(); let day = first; const say = d => { d = L.copied(d, L.toSend(d).ids, at); day = L.told(d, true); return d.copied.text; }, now = d => L.lost(d).map(id => d.kids[id].text).sort();
+  const one = say(L.stop(day, run(day, '5시 1호차').id, true)), two = say(L.off(day, kid(day, '다솔'))), three = say(L.off(day, kid(day, '누리'))); assert.doesNotMatch(three, /다솔/, 'a correction names only what is new in it');
+  // texts of before, without a time: she is asked, and the word of the correction holds
+  for (const t of [one.replace(/\n\n✏️.*/, '') + '\n' + TEXT, TEXT + '\n' + one]) assert.equal(hangs(back(t, a => { assert.equal(a.head, '5시 1호차'); return a.options.find(o => o.off); }))['5시 1호차'], 'off');
+  for (const texts of orders([TEXT, two, three])) { const got = back(texts.join('\n'), newest); assert.equal(hangs(got)['4시30분 1호차'], '가온 소담(203동할머니)', 'the older correction never wins'); assert.deepEqual(now(got), ['누리(101동엄마)', '다솔(태권도)']); assert.equal(text(L.start(L.empty(NEXT), got)), TEXT); }
+  const got = back(two); assert.deepEqual(now(got), ['다솔(태권도)']); assert.match(text(L.start(L.empty(NEXT), got)), /\n다솔\(태권도\)$/, 'out of a correction alone the usual list has the child too'); assert.ok(got.runs[0].first.top, 'and the page asks for the first text');
+  const none = back(one); assert.deepEqual(hangs(none), { '5시 1호차': 'off' }); assert.equal(hangs(put(none, L.copied(open(), [1, 2, 3, 4, 5, 6, 7, 8, 9], new Date(2027, 0, 5, 13, 0)).copied.text))['5시 1호차'], 'off', 'the first text comes later, and is older');
+  // by hand after a correction: she says which one is later, whatever she put in first
+  const hand = '4시30분 1호차\n가온 소담(203동할머니)\n다솔(태권도)'; for (const parts of [[three, hand], [hand, three], [hand + '\n' + three]]) { let d = L.empty(TUESDAY), asked = 0; for (const p of parts) d = put(d, p, a => { asked++; return a.options.find(o => o.lines.length === 2); }); assert.equal(asked, 1); assert.equal(hangs(d)['4시30분 1호차'], '가온 소담(203동할머니), 다솔(태권도)'); }
+  const half = send(L.off(first, kid(first, '가온 소담'), ['소담'])), top = L.textOf(L.off(first, kid(first, '가온 소담'), ['소담']), [1]); assert.ok(half); assert.equal(text(L.start(L.empty(NEXT), back(TEXT + '\n' + top, a => a.options.find(o => /^가온\(/.test(o.lines.at(-1)))))), TEXT, 'nobody stands in the usual list twice');
+  const twice = send(L.add(first, run(first, '5시 1호차').id, '누리(101동엄마)')); assert.equal(now(back(L.textOf(L.off(twice, kid(twice, '누리')), twice.runs.map(r => r.id)))).length, 1, 'the same line on another van does not hide who was taken out here'); assert.deepEqual(L.parse('❌ 빠짐: 누리').stray, ['누리']);
+});
+test('a text says when it was written, and not after it was changed by hand', () => {
+  const copy = (d, h, m) => L.copied(d, d.runs.map(r => r.id), new Date(2027, 0, 5, h, m)), a = copy(open(), 14, 5), b = copy(L.told(a, false), 14, 5), when = t => L.parse(t).runs.map(r => r.at);
+  assert.match(a.copied.text, /\n이든\(공부방\)\n\n✏️ 1\/5 오후 2:05에 쓴 글 \(\w{3}\)$/); assert.match(b.copied.text, /오후 2:06에/, 'no two texts have one time'); assert.ok(when(a.copied.text)[0] < when(b.copied.text)[0]); assert.match(copy(open(), 11, 30).copied.text, /오전 11:30에/);
+  for (const t of [a.copied.text.replace('다솔', '다온'), a.copied.text.replace('\n새론(105동)', ''), a.copied.text.replace('2:05', '2:15')]) assert.deepEqual(when(t), [undefined, undefined, undefined], 'changed by hand');
+  assert.deepEqual(when(a.copied.text.replaceAll('\n\n', '\n').replace('✏️', '✏') + b.copied.text).map(Boolean), [true, true, true, true, true, true], 'without empty lines, one glued to the other'); assert.deepEqual(when('5시 2호차\n마루\n' + a.copied.text).map(Boolean), [false, true, true, true], 'what she wrote above it has no time');
+  assert.deepEqual(L.parse('4시 1호차\n누리(정문)[바뀜] 5시 1호차\n⛔ 오늘 안 가요').runs.map(r => [r.head, r.lines.length, !!r.off]), [['4시 1호차', 1, false], ['5시 1호차', 0, true]]); assert.deepEqual(L.parse('[바뀜] 5시 1호차\n❌ 빠짐: 누리').cut, ['5시 1호차']);
+  const old = L.copied(open(), [1, 2, 3, 4, 5, 6, 7, 8, 9], new Date(2026, 11, 29, 17, 0)).copied.text, today = L.copied(L.off(open(), kid(open(), '누리')), [1, 2, 3, 4, 5, 6, 7, 8, 9], at).copied.text; assert.doesNotMatch(hangs(put(L.empty(TUESDAY), today + '\n' + old))['4시30분 1호차'], /누리/, 'a text of last year is older');
+});
+test('a van at another time is the same van; a child on two vans that no text shows together is asked about', () => {
+  let day = send(open()); const first = L.copied(open(), [1, 2, 3, 4, 5, 6, 7, 8, 9], new Date(2027, 0, 5, 13, 0)).copied.text, later = L.copied(L.head(day, run(day, '5시 1호차').id, '5시10분 1호차'), [run(day, '5시 1호차').id], at).copied.text;
+  for (const parts of [[first, later], [later, first], [later + '\n' + first]]) { let d = L.empty(TUESDAY); for (const p of parts) d = put(d, p); assert.equal(hangs(d)['5시10분 1호차'], '이든(공부방)'); assert.equal(d.runs.length, 3); assert.equal(text(L.start(L.empty(NEXT), d)), TEXT); }
+  const two = '4시 1호차\n누리(정문)\n다솔\n\n5시 1호차\n누리(정문)'; assert.deepEqual(hangs(put(L.empty(TUESDAY), two, a => a.options.find(o => o.head === '5시 1호차'))), { '4시 1호차': '다솔', '5시 1호차': '누리(정문)' }); assert.deepEqual(Object.values(hangs(put(L.empty(TUESDAY), two, a => a.options.at(-1)))), ['누리(정문), 다솔', '누리(정문)']);
+  const both = put(L.empty(TUESDAY), two, a => a.options.at(-1)); put(L.empty(TUESDAY), L.copied(both, both.runs.map(r => r.id), at).copied.text); day = put(open(), '4시30분 1호차\n누리(101동엄마)', a => a.options.find(o => o.here)); assert.equal(L.lost(day).length, 0, 'what hangs here can be the later one');
 });
 test('two texts pasted without a line break are two vans; the answer that a text was sent today can be taken back', () => {
   assert.deepEqual(L.parse('4시 1호차\n가온(정문)5시 2호차\n마루(201동)').runs, [{ head: '4시 1호차', lines: ['가온(정문)'] }, { head: '5시 2호차', lines: ['마루(201동)'] }]); assert.equal(L.parse('4시 1호차\n가온(정문) 5시 2호차').runs[0].lines.length, 1, 'a note behind a gap stays a note');

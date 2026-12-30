@@ -7,8 +7,8 @@ const page = document.getElementById('page');
 const store = { getItem: k => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v), keys: () => Object.keys(localStorage) };
 const today = () => L.dateOf(new Date());
 const here = D.place(navigator.userAgent, navigator.standalone === true || matchMedia('(display-mode: standalone)').matches);
-// dock: what the thumb holds, { is: one of DOCK, ... }; goal: the van to show after a move; view: 'day' | 'start' | 'other' | 'paste'; old: the day to start from; picked: what of that day holds again
-const ui = { view: 'day', dock: null, say: null, look: '', old: null, picked: [], goal: null };
+// dock: what the thumb holds, { is: one of DOCK, ... }; goal: the van to show after a move; view: 'day' | 'start' | 'other' | 'paste'; old: the day to start from; picked: what of that day holds again; answers: her taps on the questions of a pasted text
+const ui = { view: 'day', dock: null, say: null, look: '', old: null, picked: [], goal: null, answers: {} };
 let day = L.empty(today()), broken = false, tilts = new Map(), install = null;               // install: the phone offers to put the page on the home screen
 
 // ---- the words
@@ -162,17 +162,28 @@ const drafted = () => { try { const [date, ...lines] = (localStorage.getItem(L.D
 function drawPaste() {
   page.className = 'start';
     const name = DAYS[L.weekday(today())], first = !day.runs.length && !ui.old, last = first && L.earlier(store, today()).find(d => L.load(store, d).day?.base.length);
-  page.replaceChildren(head(first ? '오늘은 ' + short(today()) : '채팅 글 넣기'), h('div', { class: 'form' }, lines(), first && !broken && h('p', { class: 'lead' }, last ? [h('b', {}, name + '은 처음이에요'), DAYS[L.weekday(last)] + ' 명단은 그대로 있어요'] : [h('b', {}, '여기서 명단을 고치고, 글을 복사해 채팅에 보내요'), [0, 6].includes(L.weekday(today())) ? '오늘 차가 없으면 차가 다니는 날 열어 주세요' : '이름은 이 폰에만 있어요']), h('label', {}, h('b', {}, first ? name + ' 차마다 마지막에 보낸 글을 채팅에서 복사해 넣어 주세요' : '채팅에서 복사한 글을 넣어 주세요'), h('small', {}, '여러 차를 한꺼번에 넣어도 돼요.' + (first ? ' 다음 ' + name + '에는 이 명단에서 시작해요.' : '')),
-    h('textarea', { id: 'text', rows: 7, value: drafted(), placeholder: EXAMPLE, autocomplete: 'off', spellcheck: 'false' })), h('div', { id: 'read' }), h('ol')), foot([main('paste', null, '이대로 넣기'), last && button('view', 'other', '', '다른 날 명단'), !first && button('view', 'day', '', '돌아가기')]));
+  page.replaceChildren(head(first ? '오늘은 ' + short(today()) : '채팅 글 넣기'), h('div', { class: 'form' }, lines(), first && !broken && h('p', { class: 'lead' }, last ? [h('b', {}, name + '은 처음이에요'), DAYS[L.weekday(last)] + ' 명단은 그대로 있어요'] : [h('b', {}, '여기서 명단을 고치고, 글을 복사해 채팅에 보내요'), [0, 6].includes(L.weekday(today())) ? '오늘 차가 없으면 차가 다니는 날 열어 주세요' : '이름은 이 폰에만 있어요']), h('label', {}, h('b', {}, first ? name + ' 차마다 마지막에 보낸 글을 채팅에서 복사해 넣어 주세요' : '채팅에서 복사한 글을 넣어 주세요'), h('small', {}, '여러 글을 아무 순서로나 넣어도 돼요.' + (first ? ' 다음 ' + name + '에는 이 명단에서 시작해요.' : '')),
+    h('textarea', { id: 'text', rows: 7, value: drafted(), placeholder: EXAMPLE, autocomplete: 'off', spellcheck: 'false' })), h('div', { id: 'read' }), h('ol'), h('div', { id: 'fallen' })), foot([main('paste', null, '이대로 넣기'), last && button('view', 'other', '', '다른 날 명단'), !first && button('view', 'day', '', '돌아가기')]));
   drawRead();
 }
+// one question of weigh(): slips to choose from. Of two lists the names that stand not in all of them are marked, because they are what she has to look for
+function question({ key, head, name, options, answer }) {
+  const names = o => o.off ? ['오늘 안 가요'] : o.lines.length ? o.lines.map(L.front) : ['타는 아이 없어요'], every = n => options.every(o => names(o).includes(n)), told = head && new Set(options.map(o => names(o).join())).size < options.length;
+  const slip = o => head ? [h('b', {}, (told ? o.lines : names(o)).map((n, i) => [i > 0 && ', ', every(n) || told ? n : h('mark', {}, n)])), h('small', {}, (o.head === head ? '' : o.head + ' · ') + (o.here ? '지금 이 화면' : o.stamp ? L.wrote(o.stamp) : '언제 쓴 글인지 몰라요'))]
+    : [h('b', {}, o.head ?? (options.length > 3 ? '모두 타요' : '둘 다 타요')), h('small', {}, o.line ?? '두 번 타거나, 이름만 같아요')];
+  return h('section', { class: 'ask' }, h('h2', {}, head ? head + ', 어느 글이 나중이에요?' : name + ', 어느 차에 타요?'), options.map(o => { const b = button('answer', { key, value: o.value }, '', slip(o)); b.setAttribute('aria-pressed', o.value === answer); return b; }));
+}
 function drawRead() {
-  const { runs, stray, changed } = L.parse(typed()), b = page.querySelector('[data-do="paste"]'); b.disabled = !runs.length; b.textContent = stray.length && runs.length ? '노란 줄은 빼고 넣기' : '이대로 넣기';
+  const { runs, stray, cut } = L.parse(typed()), { asks, open } = L.weigh(day, runs, ui.answers), b = page.querySelector('[data-do="paste"]'); b.disabled = !runs.length || open; b.textContent = open ? '노란 칸에서 골라 주세요' : (stray.length || cut.length) && runs.length ? '노란 줄은 빼고 넣기' : '이대로 넣기';
+  const as = L.paste(runs.length ? day : L.empty(today()), typed().trim() ? runs : L.parse(EXAMPLE).runs, ui.answers, true), shown = as ? L.sorted({ runs: runs.length ? L.touched(as, runs) : as.runs }) : [], late = shown.filter(r => !as.from && (r.first?.top || r.first?.off)), fell = as ? L.lost(as) : [];
   page.querySelector('#read').replaceChildren(...[
     stray.length > 0 && h('p', { class: 'warn' }, h('b', {}, '어느 차인지 모르는 줄이에요. 위에 ‘4시30분 1호차’처럼 적어 주세요'), stray.map(s => h('span', {}, s))),
-    changed.length > 0 && h('p', { class: 'warn' }, h('b', {}, '바뀐 글이에요. 그날 이 차에 먼저 보낸 글이 있으면 함께 넣어 주세요'), changed.flatMap(c => [...c.away.map(a => c.head + '에서 빠졌어요: ' + a), ...(c.list ? [] : [c.head + ': 이 글에는 명단이 없어요'])]).map(s => h('span', {}, s))),
-  ].filter(Boolean));
-  const as = L.paste(L.empty(today()), typed().trim() ? runs : L.parse(EXAMPLE).runs); page.querySelector('.form ol').inert = true; page.querySelector('.form ol').className = runs.length ? '' : 'ghost'; page.querySelector('.form ol').replaceChildren(...(as ? L.sorted(as).map(r => hang(r, as)) : []));
+    cut.length > 0 && h('p', { class: 'warn' }, h('b', {}, '글이 잘렸어요. 전체를 복사해 주세요'), cut.map(s => h('span', {}, s))),
+    asks.map(question),
+    late.length > 0 && h('p', { class: 'warn' }, h('b', {}, '오늘 먼저 보낸 글도 함께 넣어 주세요'), h('span', {}, late.map(r => r.head).join(', ') + ', 바뀐 글만 있어요')),
+  ].flat().filter(Boolean));
+  const list = page.querySelector('.form ol'); list.inert = true; list.className = runs.length ? '' : 'ghost'; list.replaceChildren(...shown.map(r => hang(r, as)));
+  page.querySelector('#fallen').replaceChildren(...(runs.length && fell.length ? [h('section', { class: 'floor' }, h('p', {}, '어느 차에도 없어요. 넣은 다음 정해 주세요'), h('div', {}, fell.map(id => h('b', { class: 'fell cut' + id % 5 }, L.front(as.kids[id].text)))))] : []));
 }
 const EXAMPLE = '4시30분 1호차\n누리(101동엄마)\n다솔(태권도)\n가온(정문)', EXAMPLE_DAY = () => L.paste(L.empty(today()), L.parse(EXAMPLE).runs);
 const VIEW = { day: drawDay, start: drawStart, other: drawOther, paste: drawPaste };
@@ -221,10 +232,17 @@ const ACTS = {
   address: async () => { const at = location.origin + location.pathname; try { await navigator.clipboard.writeText(at); say('주소를 복사했어요. ' + (D.iphone(navigator.userAgent) ? '사파리' : '인터넷 앱') + ' 주소 칸에 붙여 넣으세요'); draw(); } catch { byHand(at); } }, stay: () => { ui.stay = true; say(); draw(); },
   home: () => { install?.prompt(); install = null; draw(); },
   told: yes => press(d => L.told(d, yes)), heard: ids => press(d => L.heard(d, ids)), untold: () => press(L.untold),
-  view: v => { ui.view = v; ui.dock = null; say(); draw(); }, old: d => { ui.old = d; ui.picked = []; ACTS.view('day'); }, jump,
+  answer: ({ key, value }) => { ui.answers = { ...ui.answers, [key]: value }; drawRead(); },
+  view: v => { ui.view = v; ui.dock = null; ui.answers = {}; say(); draw(); }, old: d => { ui.old = d; ui.picked = []; ACTS.view('day'); }, jump,
   pick: key => { ui.picked = ui.picked.includes(key) ? ui.picked.filter(k => k !== key) : [...ui.picked, key]; say(); draw(); },
   start: () => press(d => { const old = L.load(store, ui.old).day; return old && L.start(d, old, ui.picked); }, () => { ui.view = 'day'; tidyUp(); }),
-  paste: () => { const { runs } = L.parse(typed()), heads = new Set(runs.map(r => r.head)); press(d => L.paste(d, runs), () => { ui.view = 'day'; draft(''); tidyUp(); ui.dock = { is: 'heard', ids: day.runs.filter(r => heads.has(r.head) && L.status(day, r) !== 'same').map(r => r.id) }; if (!ui.dock.ids.length) ui.dock = null; }); },
+  paste: () => {
+    const { runs } = L.parse(typed()), before = JSON.stringify(L.sorted(day).map(r => L.textOf(day, [r.id]))), known = day.runs.length;
+    press(d => L.paste(d, runs, ui.answers), () => {
+      Object.assign(ui, { view: 'day', answers: {} }); draft(''); tidyUp(); const ids = L.touched(day, runs).filter(r => L.pasted(day, r) && L.status(day, r) !== 'same').map(r => r.id); if (ids.length) ui.dock = { is: 'heard', ids };
+      if (known && before === JSON.stringify(L.sorted(day).map(r => L.textOf(day, [r.id])))) say('명단은 그대로예요. 이미 들어 있는 글이에요');
+    });
+  },
 };
 function fall(e, box) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -248,7 +266,7 @@ page.addEventListener('click', e => {
 page.addEventListener('paste', e => {                                          // one text behind the other: each begins on a line of its own. A piece of a line goes where she put the finger
   const box = e.target, text = e.clipboardData?.getData('text'); if (box.id !== 'text' || !text || !(/\n/.test(text.trim()) || L.isHead(text.trim()))) return; e.preventDefault();
   const { value, selectionStart: from, selectionEnd: to } = box, before = from && value[from - 1] !== '\n' ? '\n' : '', after = to < value.length && value[to] !== '\n' ? '\n' : '';
-  box.setRangeText(before + text + after, from, to, 'end'); box.dispatchEvent(new Event('input', { bubbles: true }));
+  box.setRangeText(before + text + after, from, to, 'end'); box.dispatchEvent(new Event('input', { bubbles: true })); page.querySelector('.ask')?.scrollIntoView({ block: 'nearest' });
 });
 page.addEventListener('input', e => { if (e.target.id === 'text') { draft(typed()); drawRead(); } else if (e.target.id === 'line') { ui.dock.line = e.target.value; known(); } });
 page.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'line' && !e.isComposing) { e.preventDefault(); page.querySelector('footer .main').click(); } });
