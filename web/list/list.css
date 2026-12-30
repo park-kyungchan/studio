@@ -25,7 +25,7 @@ ol { position: relative; } .run:first-child::before { content: ""; position: abs
 .van { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 50px; padding: 2px 52px 4px 16px; color: var(--paper); background: linear-gradient(103deg, #0000 7px, #ffffffd9 7.5px) right 9px top 9px / 34px 18px no-repeat, var(--van); border-radius: 12px 30px 9px 9px; filter: drop-shadow(var(--sun) 12px 0 var(--shade)); }
 .van::after { content: ""; position: absolute; left: 0; right: 0; bottom: -9px; height: 20px; background: radial-gradient(circle at 17% 50%, #c9ced3 0 3px, var(--ink) 3.5px 9px, #0000 9.5px), radial-gradient(circle at 83% 50%, #c9ced3 0 3px, var(--ink) 3.5px 9px, #0000 9.5px); }
 .van b { font-size: var(--t-van); font-weight: 800; letter-spacing: -.02em; } .van span { font-size: .875rem; font-weight: 700; white-space: nowrap; }
-.new .van, .none .van { color: var(--ink); background-color: var(--paper); box-shadow: inset 0 0 0 3px var(--van); background-image: linear-gradient(103deg, #0000 7px, var(--van) 7.5px); }
+.new .van { color: var(--ink); background-color: var(--paper); box-shadow: inset 0 0 0 3px var(--van); background-image: linear-gradient(103deg, #0000 7px, var(--van) 7.5px); }
 .off .van { color: var(--ink); background: none; box-shadow: inset 0 0 0 2px var(--van); filter: none; opacity: .75; } .off .van b { text-decoration: line-through 2px; }
 .past { opacity: .6; } .ghost { opacity: .45; }
 .changed .van span { background: var(--loud); color: var(--ink); border-radius: 6px; padding: 2px 7px; }

@@ -1,10 +1,10 @@
 // The van lists of one day. Pure: no screen, no clock of its own. README.md beside this file says how to extend it.
-// day = { v: 1, date, from, next, kids: { id: { text, state, of?, then? } }, runs: [{ id, head, off, kids: [id] }], base, sent, copied, before, past }
+// day = { v: 1, date, from, next, kids: { id: { text, state, of?, then? } }, runs: [{ id, head, off, kids: [id] }], base, chat, copied, pasted, before, past }
 //   kids    one line as she wrote it. state: 'on' | 'off' (does not ride today; then: rode only on the day this one started from) | 'lost' (fell out of a list, she has not decided). Every kid stands in exactly one run, whatever its state
 //   base    the lists before the changes of today: [{ id, head, kids: [[id, text]] }]. The next same weekday starts from these; who only stays away stands in them too
-//   sent    { run id: snap() } what the chat says, because she said that she sent it, letter for letter as it stands there; copied: the text on the clipboard of which she has not said it yet
-//   pasted  { vans: [run id], runs: { run id: snap() } } of the text she put in last: the vans it speaks of, and what it says there, as long as she has not said whether the chat has it
-//   clock   the time of the newest text; marks, and word, first and was of a run: see weigh()
+//   chat    { run id: [snap() | null] } every text that may be the newest one of that van in the chat, letter for letter; null: one that this page has not seen, or none at all. A van without an entry has [null]. All that the page says about the chat comes from here, see may()
+//   copied  { text, clock, runs }, pasted { vans, runs }: a text of which she has not said yet whether the chat has it. runs: { run id: { last: [snap()], all: [snap()] } }, what "it is the last one there" means, mostly one text, and all that she put in; vans: the vans it speaks of
+//   clock   the time of the newest text; word, first and was of a run: see weigh()
 export const KEY = 'studio-list/', DRAFT = 'studio-list-draft', BROKEN = 'studio-list-broken/';
 
 // ---- her text: a line with a time and a van is a heading, every other line is one kid, nothing is dropped without being named
@@ -65,14 +65,14 @@ const only = (text, some) => some.length === words(text).length ? text : without
 export const missing = (old, now) => words(old).filter(w => !words(now).includes(w));
 
 // ---- the day and what can be done to it: every act gives a new day, or null when it is not possible
-export const empty = date => ({ v: 1, date, from: null, next: 1, kids: {}, runs: [], base: [], sent: {}, copied: null, before: null, past: [] });
+export const empty = date => ({ v: 1, date, from: null, next: 1, kids: {}, runs: [], base: [], chat: {}, copied: null, before: null, past: [] });
 const LISTS = ['from', 'kids', 'runs', 'base'], STEPS = 30;
 const change = (day, label, act) => {
   const d = structuredClone(day); if (act(d) === false) return null;
   return { ...d, before: null, past: [...day.past.slice(1 - STEPS), { label, ...Object.fromEntries(LISTS.map(k => [k, day[k]])) }] };
 };
 // What was sent stays sent: an undo changes the lists and never what the chat says. A run that the chat knows cannot vanish. -> the label, or null
-export const undoable = day => { const last = day.past.at(-1); return last && !asking(day).length && Object.keys({ ...day.sent, ...day.marks, ...day.copied?.runs }).every(id => last.runs.some(r => r.id === +id)) ? last.label : null; };
+export const undoable = day => { const last = day.past.at(-1); return last && !asking(day).length && Object.keys({ ...day.chat, ...day.copied?.runs }).every(id => last.runs.some(r => r.id === +id)) ? last.label : null; };
 export const undo = day => { if (undoable(day) == null) return null; const { label, ...lists } = day.past.at(-1); return { ...day, ...lists, before: null, past: day.past.slice(0, -1) }; };
 
 export const holder = (day, id) => day.runs.find(r => r.kids.includes(id));
@@ -92,7 +92,7 @@ const called = (day, id, some) => some?.length ? some.join(' ') : front(day.kids
 export const off = (day, id, some) => change(day, called(day, id, some) + ' 안 타요', d => { d.kids[apart(d, id, some)].state = 'off'; });
 // The two become one line again only when neither half has changed since and the chat does not have them on two lines
 export const on = (day, id) => change(day, called(day, id) + ' 다시 타요', d => {
-  const { of, text } = d.kids[id], first = d.kids[of?.id], told = Object.values({ ...d.sent, ...d.copied?.runs }).concat(Object.values(d.pasted?.runs ?? {})).some(s => s.kids.some(k => k[0] === id));
+  const { of, text } = d.kids[id], first = d.kids[of?.id], told = d.runs.flatMap(r => may(d, r)).some(s => s?.kids.some(k => k[0] === id));
   if (!told && first?.state === 'on' && first.text === of.rest && of.rest === without(of.was, words(text)) && text === without(of.was, words(of.rest)) && holder(d, id) === holder(d, of.id)) { first.text = of.was; const r = holder(d, id); r.kids = r.kids.filter(k => k !== id); delete d.kids[id]; } else ride(d, id);
 });
 export const move = (day, id, run, before, some) => change(day, called(day, id, some) + ' 옮기기', d => { const one = apart(d, id, some); if (before === one) return false; ride(d, one); put(d, one, run, before); });
@@ -114,11 +114,12 @@ export const head = (day, id, text) => isHead(clean(text)) ? change(day, '차 �
 export const stop = (day, id, off) => change(day, day.runs.find(r => r.id === id).head + (off ? ' 안 가요' : ' 다시 가요'), d => { d.runs.find(r => r.id === id).off = off; });
 
 // ---- the chat is the copy. The newest text of a van is its list, letter for letter. The page asks (weigh) when it cannot know which one that is, and when a name stands on two vans that no single text shows together
-//   run.word   { at, timed, text }: the newest text she pasted for this van; at 0: nobody knows when it was written. day.marks[id]: the same of the newest text of which she said that the chat has it; own: it was sent from here
+//   run.word   { at, timed, text }: the text that the list here comes from, if she pasted it; at 0: nobody knows when it was written. It says nothing about the chat
 //   run.first  { at, top?, lines }: the oldest one, which the usual list comes from. run.was: the headings it had before
-const content = ({ head, off, lines }) => off ? 'off' : JSON.stringify([minutes(head) == null ? head : minutes(head) + '|' + van(head), ...lines]), says = s => content({ ...s, lines: s.kids.map(k => k[1]) });
+const named = head => minutes(head) == null ? head : minutes(head) + '|' + head.replace(TIME, '').replace(/\s/g, '');                     // 4:30 1호차 is 4시30분 1호차
+const content = ({ head, off, lines }) => off ? 'off' : JSON.stringify([named(head), ...lines]), says = s => content({ ...s, lines: s.kids.map(k => k[1]) }), agree = (a, b) => says(a) === says(b);
 const listed = (day, run) => ({ head: run.head, off: run.off, lines: riders(day, run).map(id => day.kids[id].text) });
-const standing = (day, run) => { const is = listed(day, run), w = [run.word, day.marks?.[run.id]].filter(Boolean).sort((a, b) => b.at - a.at)[0]; return { ...is, here: true, stamp: w?.at ?? 0, sure: !!w?.timed && w.text === content(is) }; };
+const standing = (day, run) => { const is = listed(day, run), w = [run.word, ...chat(day, run).map(s => s?.at && { at: s.at, timed: true, text: says(s) })].filter(Boolean).sort((a, b) => b.at - a.at)[0]; return { ...is, here: true, stamp: w?.at ?? 0, sure: !!w?.timed && w.text === content(is) }; };
 const has = (line, w) => words(line).includes(w), akin = (a, b) => tail(a) === tail(b) && words(a).some(w => has(b, w));
 // each van with its texts, the oldest first: the van that has the heading a text names as the one before, or its heading, or had one of them. Two lists of one text are two vans, whatever their headings were
 //   gone  a run that a text shows to be this van at an earlier time, while a later text of it hangs here already
@@ -159,13 +160,13 @@ export const paste = (day, texts, answers, rough) => { const { vans, open } = we
   for (const v of mine) {                                                      // first everybody leaves, then everybody gets a place: a child that was moved is the same child
     const was = v.run && standing(day, v.run), kept = v.is.here && !v.is.loose, same = !v.gone && (v.is.here || !!was && content(was) === v.is.value); let run = d.runs.find(r => r.id === v.run?.id);
     if (!run) d.runs.push(run = { id: d.next++, head: v.is.head, off: false, kids: [] }); v.run = run; d.pasted.vans.push(run.id);
+    v.kept = kept; v.knew = chat(day, run);
     if (v.gone) {
       const { id, kids, first } = d.runs.find(r => r.id === v.gone.id), base = d.base.find(r => r.id === id); run.kids.push(...kids); d.runs = d.runs.filter(r => r.id !== id); if (first) run.first = first;
-      if (base) d.base = [...d.base.filter(r => r !== base && r.id !== run.id), { ...base, id: run.id }]; delete d.sent[id]; delete d.marks?.[id];
+      if (base) d.base = [...d.base.filter(r => r !== base && r.id !== run.id), { ...base, id: run.id }]; v.knew = was ? joined(v.knew, chat(day, v.gone)) : chat(day, v.gone); delete d.chat[id];
     }
-    if (!kept) { run.word = { at: v.last, timed: !!v.is.stamp && !v.is.loose, text: v.is.value }; d.pasted.runs[run.id] = null; } else if (v.last > was.stamp) run.word = { at: v.last, timed: false, text: run.word?.text ?? '' };
-    // she keeps what she changed here: which of the other texts is the last one in the chat nobody knows, so the van counts as not sent
-    if (kept && status(day, run) === 'changed' && v.all.some(o => !o.here && o.value !== says(day.sent[run.id]))) delete d.sent[run.id];
+    if (run.first && !run.first.at && !run.first.top && v.knew.some(s => s?.at > (run.word?.at ?? 0))) delete run.first;           // a text went out from here: she began the day with this list
+    if (!kept) run.word = { at: v.last, timed: !!v.is.stamp && !v.is.loose, text: v.is.value }; else if (v.last > was.stamp) run.word = { at: v.last, timed: false, text: run.word?.text ?? '' };
     if (was && !was.stamp && v.last && same && run.first && !run.first.top) run.first.at = v.last + .5;           // her list without a time is later than a text of this page: it is not the first of the day
     if (!same) Object.assign(run, { head: v.is.head, off: !!v.is.off }); run.was = [...new Set(v.was)].filter(h => h !== run.head); if (same || run.off) continue;
     const old = run.kids.slice(), find = ok => { const i = old.findIndex(id => ok(d.kids[id].text)); return i < 0 ? null : old.splice(i, 1)[0]; }, row = v.lines.map(l => [l, find(o => o === l)]);
@@ -189,14 +190,19 @@ export const paste = (day, texts, answers, rough) => { const { vans, open } = we
   if (!d.from) usual(d, mine);
   const inUse = id => d.base.some(r => r.kids.some(k => k[0] === id));         // who lies on the floor and rides on another van as somebody new, or lies there twice, is one child
   for (const id of lost(d)) if (d.kids[id]) { const one = kids().find(k => k !== id && d.kids[k].text === d.kids[id].text && !inUse(k) && (d.kids[k].state === 'on' && !holder(d, k).off || d.kids[k].state === 'lost' && holder(d, k) === holder(d, id))); if (!one) continue; for (const r of d.base) for (const k of r.kids) if (k[0] === id) k[0] = one; for (const r of d.runs) r.kids = r.kids.filter(k => k !== id); delete d.kids[id]; }
-  for (const id of Object.keys(d.pasted.runs)) { const is = snap(d, d.runs.find(r => r.id === +id)); if (d.sent[id] && says(d.sent[id]) === says(is)) { d.sent[id] = is; delete d.pasted.runs[id]; } else d.pasted.runs[id] = is; }
+  // a text of which nobody knows whether the chat has it, and since when, may be the newest one there. She is asked, unless the chat said so before; when she keeps what hangs here, it is only remembered
+  for (const { run, texts, is, all, kept, knew } of mine) {
+    const times = texts.filter(t => content(t) === is.value).map(t => t.stamp), put = { ...snap(d, run), at: times.includes(0) ? 0 : Math.max(0, ...times) }, more = (kept ? all.filter(o => !o.here) : texts).map(t => traced(d, run, t)), known = knew.every(s => s && agree(s, put));
+    const set = !known ? kept ? union([...knew, ...more]) : knew : kept ? knew : [put]; if (set.some(Boolean)) d.chat[run.id] = set; 
+    if (!known && !kept) d.pasted.runs[run.id] = { last: put.at || all.length > 1 ? [put] : union([put, ...more]), all: [put, ...more] };          // a list by hand and an older text of this page: she was not asked which one is later, so "the last one" can be either
+  }
   for (const v of vans) for (const w of v.not) { const run = d.runs.find(r => r.id === v.run.id); for (const id of riders(d, run)) if (has(d.kids[id].text, w)) d.kids[apart(d, id, [w])].state = 'off'; }
 }); };
 // The usual list comes from the oldest text of the day. Out of a correction it is only what its top tells: a child who stands in the usual list of another van too was moved, not doubled
 function usual(d, vans) {
   const next = [];
   for (const { run, texts, last, is } of vans) {
-    const age = t => t.stamp || (is.value === content(t) && last ? last + .5 : 0), had = d.base.find(r => r.id === run.id); if (had && (!run.first || (!run.first.at && !run.first.top && d.marks?.[run.id]?.own))) continue;     // she began the day here with it
+    const age = t => t.stamp || (is.value === content(t) && last ? last + .5 : 0), had = d.base.find(r => r.id === run.id); if (had && !run.first) continue;     // she began the day here with it
     // the oldest text of this page if it is a whole list, else a list of hers that nobody knows the time of, else what the oldest correction tells
     const all = [...(had ? [{ ...run.first, had }] : []), ...texts.map(t => ({ ...before(t), off: !!t.off, top: !!t.top, at: age(t), picked: texts.length > 1 && is.value === content(t) }))].sort((a, b) => a.off - b.off || !a.at - !b.at || a.at - b.at || !!a.picked - !!b.picked);
     const t = all[0].top || !all[0].at ? all.find(t => !t.top && !t.at) ?? all[0] : all[0]; if (t.had) continue;
@@ -222,16 +228,31 @@ export const sorted = day => [...day.runs].sort((a, b) => (minutes(a.head) ?? 0)
 const riders = (day, run) => run.off ? [] : run.kids.filter(id => day.kids[id].state === 'on');
 const whole = (day, run) => ({ id: run.id, head: run.head, kids: run.kids.filter(id => !day.kids[id].then).map(id => [id, day.kids[id].text]) });
 const snap = (day, run) => ({ head: run.head, off: run.off, kids: riders(day, run).map(id => [id, day.kids[id].text]) });
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), agree = (a, b) => (a.off && b.off) || (!a.off === !b.off && a.head === b.head && same(a.kids.map(k => k[1]), b.kids.map(k => k[1])));      // by the words, as the chat would: a line written anew has a new id
-// 'new' (the chat has no text of it), 'same', 'changed', 'none' (does not go, and nobody was told of it)
-export const status = (day, run) => { const s = day.sent[run.id]; return !s ? run.off ? 'none' : 'new' : agree(s, snap(day, run)) ? 'same' : 'changed'; };
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// a pasted text as the chat has it, with the children that hang here behind its lines
+const traced = (d, run, { head, off, lines, stamp, loose }) => {
+  const left = new Set([...run.kids, ...Object.keys(d.kids).map(Number)]), take = (ids, ok) => { const id = ids.find(id => left.has(id) && ok(d.kids[id].text)); left.delete(id); return id; }, row = lines.map(l => [take([...left], t => t === l), l]);
+  return { head, off: !!off, at: loose ? 0 : stamp, kids: row.map(([id, l], i) => [id ?? take(run.kids, t => akin(t, l)) ?? -1 - i, l]) };
+};
+// ---- what the chat may hold: one set for each van, and everything else follows from it. She says "sent": exactly that text; "not yet": the set as it was; "not all" or "later ones too": all of them, and one nobody has seen
+const chat = (day, run) => day.chat[run.id] ?? [null], union = set => set.filter((s, i) => i === set.findIndex(o => o === s || (o && s && o.head === s.head && agree(o, s))));
+export const may = (day, run) => [...chat(day, run), ...(day.copied?.runs[run.id]?.all ?? []), ...(day.pasted?.runs[run.id]?.all ?? [])];                 // while a question is open the chat may have that text too
+const joined = (a, b) => { const left = (a, b) => a.filter(s => s ? !s.at || !b.every(o => o?.at > s.at) : b.includes(null)); return union([...left(a, b), ...left(b, a)]); };        // two vans are one: the newest of both. What one side has not seen the other knows
+// 'same': whatever text it is, it says what hangs here. 'changed': one of them says something else. 'new': the page knows of none
+export const status = (day, run) => { const now = snap(day, run), known = chat(day, run); return may(day, run).every(s => s && agree(s, now)) ? 'same' : known.some(Boolean) ? 'changed' : 'new'; };
 export const toSend = day => { const of = s => sorted(day).filter(r => status(day, r) === s).map(r => r.id), changed = of('changed'); return changed.length ? { changed: true, ids: changed } : { changed: false, ids: of('new') }; };
 const cameOff = (day, id) => Object.keys(day.kids).map(Number).filter(k => { for (let { of } = day.kids[k]; of; of = day.kids[of.id]?.of) if (of.id === id) return true; return false; });
-// what stands on top: whoever was taken out, was added or reads otherwise since the text she last sent
+// what stands on top: whoever was taken out, was added or reads otherwise than in a text that the chat may have
 export const LATE = 20;                                                        // minutes before the departure
+const heads = (day, run) => { const all = [...new Set(chat(day, run).filter(Boolean).map(s => s.head))].sort((a, b) => (b === run.head) - (a === run.head)); return all.length ? all : [run.head]; };       // the headings by which the chat may know a van
+const clocked = (from, to) => '⏰ 시각: ' + from + ' → ' + to;
 export function top(day, run, now) {
-  const s = day.sent[run.id], n = snap(day, run); if (!s || agree(s, n)) return [];
-  const left = now ? minutesTo(run, now) : null, mark = left != null && left < LATE ? '[늦게 바뀜] ' : '[바뀜] '; if (n.off) return [mark + s.head, '⛔ 오늘 안 가요'];
+  const n = snap(day, run), left = now ? minutesTo(run, now) : null, mark = left != null && left < LATE ? '[늦게 바뀜] ' : '[바뀜] ', [head, ...others] = heads(day, run); if (n.off) return [mark + head, ...others.map(h => clocked(h, head)), '⛔ 오늘 안 가요'];
+  if (status(day, run) !== 'changed') return []; const says = [...new Set(chat(day, run).flatMap(s => s ? unlike(day, run, s, n) : []))];
+  return [mark + n.head, ...(says.length ? says : [chat(day, run).includes(null) ? '✏️ 이 명단으로 봐 주세요' : '✏️ 줄만 나누거나 합쳤어요. 타는 아이는 같아요'])];
+}
+function unlike(day, run, s, n) {
+  if (agree(s, n)) return [];
   const was = new Map(s.kids), is = new Map(n.kids), out = [], more = [], other = [], parted = new Set(), order = [];
   const gone = (text, some, id) => { const to = day.kids[id]?.state === 'on' && holder(day, id); out.push('❌ 빠짐: ' + only(text, some) + (to && !to.off && to !== run ? ' → ' + to.head : '')); };
   const reads = (old, now) => {                                                // one line, then and now
@@ -251,8 +272,7 @@ export function top(day, run, now) {
   for (const [id, text] of is) if (!was.has(id) && !parted.has(id)) more.push('⭕ 추가: ' + text);
   for (const line of [...more]) { const i = out.indexOf(line.replace('⭕ 추가', '❌ 빠짐')); if (i >= 0) { out.splice(i, 1); more.splice(more.indexOf(line), 1); } }       // the same words and place, only on another line
   const names = v => v.kids.flatMap(([, text]) => words(text)), once = (w, v) => names(v).filter(x => x === w).length === 1, row = (a, b) => names(a).filter(w => once(w, a) && once(w, b));      // a line put in anew has a new id: the names tell the order too
-  const says = [...(s.off ? ['⭕ 다시 가요'] : []), ...(s.head !== n.head ? ['⏰ 시각: ' + s.head + ' → ' + n.head] : []), ...out, ...more, ...other, ...(same(order, [...is.keys()].filter(id => was.has(id) || parted.has(id))) && same(row(s, n), row(n, s)) ? [] : ['↕️ 순서가 바뀌었어요'])];
-  return [mark + n.head, ...(says.length ? says : ['✏️ 줄만 나누거나 합쳤어요. 타는 아이는 같아요'])];
+  return [...(s.off ? ['⭕ 다시 가요'] : []), ...(named(s.head) !== named(n.head) ? [clocked(s.head, n.head)] : []), ...out, ...more, ...other, ...(same(order, [...is.keys()].filter(id => was.has(id) || parted.has(id))) && same(row(s, n), row(n, s)) ? [] : ['↕️ 순서가 바뀌었어요'])];
 }
 export function textOf(day, ids, now) {
   const runs = sorted(day).filter(r => ids.includes(r.id)), tops = runs.map(r => top(day, r, now)).filter(t => t.length);
@@ -262,15 +282,13 @@ export function textOf(day, ids, now) {
 export const copied = (day, ids, now) => {
   if (asking(day).length) return null;
   const clock = Math.max(moment(now.getMonth() + 1, now.getDate(), now.getHours() * 60 + now.getMinutes()) + YEAR, (day.clock ?? 0) + 1);
-  return { ...day, before: null, clock, copied: { at: now.toISOString(), clock, text: signed(textOf(day, ids, now), clock), runs: Object.fromEntries(day.runs.filter(r => ids.includes(r.id)).map(r => [r.id, { ...snap(day, r), ...(r.off && day.sent[r.id] && { head: day.sent[r.id].head }) }])) } };
+  return { ...day, before: null, clock, copied: { at: now.toISOString(), clock, text: signed(textOf(day, ids, now), clock), runs: Object.fromEntries(day.runs.filter(r => ids.includes(r.id)).map(r => { const s = { ...snap(day, r), head: r.off ? heads(day, r)[0] : r.head, at: clock }; return [r.id, { last: [s], all: [s] }]; })) } };
 };
-export const told = (day, yes) => day.copied && { ...day, copied: null, before: yes ? { sent: day.sent, marks: day.marks ?? {}, copied: day.copied } : null, ...(yes && known(day, day.copied.runs, () => ({ at: day.copied.clock, timed: true, own: true }))) };
-// she pasted what stands in the chat already: the text, not what hangs here since
-// Not all of several: which of them the chat has nobody knows, so those vans count as not sent
+// she pasted a text: the vans of which she has to say whether the chat has it
 export const asking = day => Object.keys(day.pasted?.runs ?? {}).map(Number);
-export const heard = (day, yes) => ({ ...day, pasted: null, before: yes ? { sent: day.sent, marks: day.marks ?? {}, copied: null, pasted: day.pasted } : null, ...(yes ? known(day, day.pasted.runs, id => ({ ...day.runs.find(r => r.id === +id).word, own: day.marks?.[id]?.own }))
-  : asking(day).length > 1 && { sent: Object.fromEntries(Object.entries(day.sent).filter(([id]) => !day.pasted.runs[id])) }) });
-const known = (day, runs, mark) => ({ sent: { ...day.sent, ...runs }, marks: { ...day.marks, ...Object.fromEntries(Object.entries(runs).map(([id, s]) => [id, { ...mark(id), text: says(s) }])) } });
+// her word on the open text. true: it is the last one there; false: it is not there; 'part': there is a later one, or only some of them are there
+const word = (day, of, yes) => day[of] && { ...day, [of]: null, before: yes ? { chat: day.chat, [of]: day[of] } : null, chat: !yes ? day.chat : { ...day.chat, ...Object.fromEntries(Object.entries(day[of].runs).map(([id, { last, all }]) => [id, yes === true ? last : union([null, ...(day.chat[id] ?? []), ...all])])) } };
+export const told = (day, yes) => word(day, 'copied', yes), heard = (day, yes) => word(day, 'pasted', yes);
 export const untold = day => day.before && { ...day, ...day.before, before: null };
 export const minutesTo = (run, now) => { const at = minutes(run.head); return at == null ? null : at - now.getHours() * 60 - now.getMinutes(); };
 
@@ -322,10 +340,12 @@ export const start = (day, old, chosen = []) => change(day, '명단으로 시작
 // ---- what the phone keeps: one record for each day, so that a broken one takes no other with it
 export const dateOf = now => now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
 const STATES = ['on', 'off', 'lost'], ids = d => d.runs.flatMap(r => r.kids);
-const sound = (d, date) => d?.v === 1 && d.date === date && [d.runs, d.base, d.past].every(Array.isArray) && Number.isInteger(d.next) && !!d.sent && Object.values(d.kids).every(k => typeof k.text === 'string' && STATES.includes(k.state))
+const sound = (d, date) => d?.v === 1 && d.date === date && [d.runs, d.base, d.past].every(Array.isArray) && Number.isInteger(d.next) && !!d.chat && Object.values(d.kids).every(k => typeof k.text === 'string' && STATES.includes(k.state))
   && d.runs.every(r => typeof r.head === 'string') && new Set(ids(d)).size === ids(d).length && ids(d).length === Object.keys(d.kids).length && ids(d).every(id => d.kids[id]);
+// a record of the time when the page kept one text for each van (`sent`)
+const renewed = d => { if (!d?.sent) return d; const { sent, marks, pasted, ...rest } = d, each = (o, to) => Object.fromEntries(Object.entries(o).map(([id, s]) => [id, to(s)])); return { ...rest, chat: each(sent, s => [s]), before: null, copied: d.copied && { ...d.copied, runs: each(d.copied.runs, s => ({ last: [s], all: [s] })) } }; };
 // -> { day } (null: nothing kept) or { broken: true }: something is there and nobody may take it for "nothing"
-export function load(store, date) { try { const s = store.getItem(KEY + date); if (s == null) return { day: null }; const day = JSON.parse(s); return sound(day, date) ? { day } : { broken: true }; } catch { return { broken: true }; } }
+export function load(store, date) { try { const s = store.getItem(KEY + date); if (s == null) return { day: null }; const day = renewed(JSON.parse(s)); return sound(day, date) ? { day } : { broken: true }; } catch { return { broken: true }; } }
 // true only when the store gives back what was written
 export function save(store, day) { try { const s = JSON.stringify(day); store.setItem(KEY + day.date, s); return store.getItem(KEY + day.date) === s; } catch { return false; } }
 // a record nobody can read gets a copy of its own before anything is written in its place; false: it has none, so it stays

@@ -15,7 +15,7 @@ let day = L.empty(today()), broken = false, tilts = new Map(), install = null;  
 const DAYS = '일월화수목금토'.split('').map(d => d + '요일');
 const short = date => +date.slice(5, 7) + '/' + +date.slice(8) + ' ' + DAYS[L.weekday(date)];
 const ago = date => { const n = Math.round((new Date(today() + 'T12:00') - new Date(date + 'T12:00')) / 864e5); return n === 1 ? '어제' : n % 7 ? n + '일 전' : n / 7 + '주 전'; };
-const SAYS = { new: '아직 안 보냄', same: '보냄', changed: '채팅과 달라요', none: '오늘 안 가요' };
+const SAYS = { new: '아직 안 보냄', same: '보냄', changed: '채팅과 달라요' };
 const MOVED = '다른 창에서 바뀌었어요. 화면을 보고 다시 눌러 주세요', UNSAVED = '저장이 안 됐어요. 이번에는 채팅에서 고쳐 주세요', NOT = '지금은 할 수 없어요. 화면을 다시 봐 주세요';
 
 // ---- making elements
@@ -32,20 +32,20 @@ const input = (id, value, label, hint) => h('input', { id, value, 'aria-label': 
 // ---- the mobile
 const COLOUR = { 1: 'one', 2: 'two', 3: 'three' }, colour = run => COLOUR[L.van(run.head)] ?? 'ink';
 const bracket = text => text.slice(text.startsWith(L.front(text)) ? L.front(text).length : 0).trim().replace(/^[(（]([^()（）]*)[)）]$/, '$1');
-function piece(run, id, sent, of = day) {
+function piece(run, id, of = day) {
   const kid = of.kids[id], away = kid.state === 'on' && L.holder(of, id), gone = away ? away !== run : kid.state !== 'on';
-  const look = 'bit cut' + id % 5 + (gone ? ' gone' : sent?.kids.some(k => k[1] === kid.text) ? '' : ' paper') + (ui.dock?.id === id ? ' held' : '');
+  const look = 'bit cut' + id % 5 + (gone ? ' gone' : L.may(of, run).every(s => s?.kids.some(k => k[1] === kid.text)) ? '' : ' paper') + (ui.dock?.id === id ? ' held' : '');
   return button('kid', id, look, h('b', {}, L.front(kid.text)), h('small', {}, away && gone ? '→ ' + away.head : gone ? kid.then ? '지난번만 탔어요' : '안 타요' : bracket(kid.text)));
 }
 const slot = (run, before) => button('here', { run: run.id, before }, 'slot', h('b', {}, '여기'));
 function hang(run, of = day) {
-  const sent = of.sent[run.id], is = L.status(of, run), placing = ui.dock?.is === 'place', shown = run.kids.filter(id => of.kids[id].state !== 'lost' && !(run.off && of.kids[id].state === 'on'));
-  if (is === 'changed') sent.kids.forEach(([id], i) => { if (!run.kids.includes(id) && of.kids[id]?.state === 'on') { const at = i ? shown.indexOf(sent.kids[i - 1][0]) + 1 : 0; shown.splice(at, 0, id); } });         // moved to another van, and the chat still says it here
-  const rides = id => of.kids[id].state === 'on' && L.holder(of, id) === run, at = shown.findIndex(id => !rides(id) || !sent?.kids.some(k => k[0] === id)), left = at < shown.length / 2;
+  const texts = L.may(of, run), is = L.status(of, run), placing = ui.dock?.is === 'place', shown = run.kids.filter(id => of.kids[id].state !== 'lost' && !(run.off && of.kids[id].state === 'on'));
+  if (is === 'changed') for (const s of texts) s?.kids.forEach(([id], i) => { if (!run.kids.includes(id) && !shown.includes(id) && of.kids[id]?.state === 'on') { const at = i ? shown.indexOf(s.kids[i - 1][0]) + 1 : 0; shown.splice(at, 0, id); } });         // moved to another van, and the chat still says it here
+  const rides = id => of.kids[id].state === 'on' && L.holder(of, id) === run, at = shown.findIndex(id => !rides(id) || !texts.every(s => s?.kids.some(k => k[0] === id))), left = at < shown.length / 2;
   const tilt = is !== 'changed' ? 0 : at >= 0 && left === rides(shown[at]) ? -2.6 : 2.6;             // whoever left makes that side lighter, whoever came makes it heavier
   return h('li', { class: 'run ' + colour(run) + ' ' + is + (run.off ? ' off' : '') + (L.minutesTo(run, new Date()) < -10 && of === day ? ' past' : '') + (ui.dock?.is === 'run' && ui.dock.run === run.id ? ' held' : ''), 'data-run': run.id, '--tilt': tilt + 'deg', 'data-tilt': tilt },
-    button('run', run.id, 'van', h('b', {}, run.head), h('span', {}, SAYS[run.off ? 'none' : is])),
-    h('div', { class: 'arm' }, placing ? [shown.filter(id => rides(id) && id !== ui.dock.id).map(id => [slot(run, id), piece(run, id, sent)]), slot(run, null)] : shown.map(id => piece(run, id, sent, of))));
+    button('run', run.id, 'van', h('b', {}, run.head), h('span', {}, run.off ? '오늘 안 가요' : SAYS[is])),
+    h('div', { class: 'arm' }, placing ? [shown.filter(id => rides(id) && id !== ui.dock.id).map(id => [slot(run, id), piece(run, id)]), slot(run, null)] : shown.map(id => piece(run, id, of))));
 }
 
 // ---- the thumb: a line that says what is going on, and what can be pressed now
@@ -71,7 +71,7 @@ const DOCK = {
   allTo: () => [h('h2', {}, '모두 어느 차에 타요?'), vans('together', null, close())],
   run({ run: id, at }) {
     const run = day.runs.find(r => r.id === id), was = L.minutes(run.head), now = at ?? was;
-    if (run.off) return [h('h2', {}, run.head), h('p', {}, '오늘 안 가요'), h('div', {}, main('stop', { id, off: false }, '다시 가요'), close())];
+    if (run.off) return [h('h2', {}, run.head), h('p', {}, '오늘 안 가요'), h('div', {}, main('stop', { id, off: false }, '다시 가요'), !open() && button('copy', [id], '', '이 차 글 복사'), close())];
     return [was == null ? h('h2', {}, run.head) : h('div', { class: 'clock' }, button('later', -5, '', '−5분'), h('h2', {}, L.retimed(run.head, now)), button('later', 5, '', '+5분')),
       now !== was ? h('div', {}, main('retime', { id, at: now }, '이 시각으로 바꾸기'), close()) : [h('div', {}, main('add', id, '아이 넣기'), !open() && main('copy', [id], '이 차 글 복사')), h('div', {}, button('stop', { id, off: true }, '', '오늘 안 가요'), button('edit', { run: id }, '', '고치기'), close())]];
   },
@@ -85,7 +85,7 @@ function dock() {
   const { changed, ids } = L.toSend(day), back = L.undoable(day), c = day.copied, asks = L.asking(day);
   if (ui.dock) return DOCK[ui.dock.is](ui.dock);
   if (c) { const old = L.toSend(L.told(day, true)).changed; return [h('h2', {}, old ? '아까 복사한 글, 보내셨어요?' : '채팅에 보내셨어요?'), old ? h('p', { class: 'warn' }, '방금 바꾼 것은 이 글에 없어요') : late(Object.keys(c.runs).map(Number)), h('pre', {}, c.text), h('div', {}, button('told', false, '', '아직이요'), button('told', true, 'main yes', '보냈어요'))]; }
-  if (asks.length) return asked('넣은 글, 오늘 ' + (asks.length > 1 ? '모두 ' : '') + '채팅에 보내셨어요?', null, [button('heard', true, '', '오늘 보냈어요'), main('heard', false, '아직 안 보냈어요')]);
+  if (asks.length) return asked('넣은 글, 오늘 채팅에 보내셨어요?', null, [button('heard', true, '', (asks.length > 1 ? '모두 ' : '') + '마지막 글이에요'), button('heard', 'part', '', asks.length > 1 ? '아닌 것도 있어요' : '뒤에 또 보냈어요')], [main('heard', false, '아직 안 보냈어요')]);
   const said = !ids.length ? L.lost(day).length ? '아직 차가 없는 아이가 있어요' : '채팅과 똑같아요' : changed ? (ids.length > 1 ? '차 ' + ids.length + '대가' : day.runs.find(r => r.id === ids[0]).head + ',') + ' 채팅과 달라요' : '아직 안 보낸 차가 ' + ids.length + '대예요';
   return [h('h2', { class: changed ? 'loud' : '' }, said), changed && late(ids), h('div', {}, ids.length > 0 && button('copy', ids, changed ? 'main now' : 'main', changed ? '바뀐 글 복사' : '안 보낸 글 복사'), day.before && button('untold', null, '', '‘보냈어요’ 취소'), !ids.length && install && button('home', null, '', '홈 화면에 두기'),
     back && h('button', { type: 'button', 'data-do': 'undo', class: 'undo', 'aria-label': back + ' 되돌리기' }, h('b', {}, '되돌리기'), h('small', {}, back)))];
@@ -241,7 +241,8 @@ const ACTS = {
   paste: () => {
     const { runs } = L.parse(typed()), before = JSON.stringify(L.sorted(day).map(r => L.textOf(day, [r.id]))), known = day.runs.length;
     press(d => L.paste(d, runs, ui.answers), () => {
-      Object.assign(ui, { view: 'day', answers: {} }); draft(''); tidyUp();      if (known && before === JSON.stringify(L.sorted(day).map(r => L.textOf(day, [r.id])))) say('명단은 그대로예요. 이미 들어 있는 글이에요');
+      Object.assign(ui, { view: 'day', answers: {} }); draft(''); tidyUp();
+      if (known && before === JSON.stringify(L.sorted(day).map(r => L.textOf(day, [r.id])))) say('명단은 그대로예요');
     });
   },
 };

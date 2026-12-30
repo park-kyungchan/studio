@@ -35,6 +35,9 @@ await tap(/^누리/); await tap('고치기'); await page.locator('#line').fill('
 // a child on two vans
 await tap(/^5시30분 1호차/); await tap('아이 넣기'); await page.locator('#line').fill('마'); await tap('마루(201동)'); await shot('on-two-vans'); await tap('맨 뒤에'); await tap(/^마루/); await tap('오늘 안 타요'); await shot('there-too'); await tap('거기도 안 타요'); assert.match(await foot(), /5시 2호차, 채팅과 달라요/); for (let i = 0; i < 3; i++) await tap(/되돌리기$/);
 
+// a van does not go, and a list of it that she once wrote by hand is put in: the chat still has to hear that it does not go, and can be told once more
+await tap(/^5시30분 1호차/); await tap('오늘 안 가요'); await tap('+ 차 글 붙여 넣기'); await page.locator('#text').fill('5시30분 1호차\n도담(102동엄마)\n별하(공부방)'); await tap(/지금 이 화면/); await tap('이대로 넣기'); assert.match(await foot(), /5시30분 1호차, 채팅과 달라요/); await shot('none-goes');
+const NONE = '[바뀜] 5시30분 1호차\n⛔ 오늘 안 가요'; await tap('바뀐 글 복사'); assert.equal(await clip(), NONE); await tap('보냈어요'); await tap(/^5시30분 1호차/); await shot('none-goes-van'); await tap('이 차 글 복사'); assert.equal(await clip(), NONE); await tap('보냈어요'); await tap(/^5시30분 1호차/); await tap('다시 가요'); await tap('바뀐 글 복사'); assert.match(await clip(), /⭕ 다시 가요\n[^]*\n\n5시30분 1호차\n도담/); await tap('보냈어요');
 // a thumb that taps twice; another window; a phone that does not save
 const steps = async () => JSON.parse(await kept()).past.length, was = await steps(); await tap('4:00'); await tap(/^누리/); await twice('오늘 안 타요'); assert.equal(await steps(), was + 1); assert.equal(JSON.parse(await kept()).copied, null, 'a double tap copies nothing'); await twice(/되돌리기$/); assert.equal(await steps(), was);
 const other = await open(); await other.evaluate(() => { window.stop(); }); await tap(/^은별/, other); await tap('오늘 안 타요', other); await page.waitForFunction(() => /은별 안 타요/.test(document.querySelector('footer').textContent)); await tap(/되돌리기$/, other); await other.close(); await calm();
@@ -53,4 +56,6 @@ await page.evaluate(() => { localStorage['studio-list/2027-01-12'] = '{'; }); aw
 await page.evaluate(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (window.full && k.startsWith('studio-list-broken/')) throw new Error('full'); return set.call(this, k, v); }; window.full = true; });
 await tap(/명단으로 시작/); assert.match(await page.locator('footer').innerText(), /저장이 안 됐어요/); assert.equal(await page.evaluate(() => { window.full = false; return localStorage['studio-list/2027-01-12']; }), '{', 'no copy, no new list');
 await tap(/명단으로 시작/); assert.equal(await page.evaluate(() => Object.entries(localStorage).filter(([k, v]) => k.startsWith('studio-list-broken/') && v === '{').length), 1);
+// after "there are later ones" nothing hangs straight, and the text says that it is the one to go by
+await tap('+ 차 글 붙여 넣기'); await page.locator('#text').fill('7시 1호차\n가람(정문)'); await tap('이대로 넣기'); await shot('sent-or-not'); await tap('뒤에 또 보냈어요'); await shot('later-ones'); await tap('바뀐 글 복사'); assert.equal(await clip(), '[바뀜] 7시 1호차\n✏️ 이 명단으로 봐 주세요\n\n7시 1호차\n가람(정문)');
 const files = await asked(); assert.deepEqual(faults, []); console.log('walked: ok, ' + shots + ' pictures; asked for ' + Object.entries(files).map(([f, n]) => f + ' ' + n).join(', ') + ', and for nothing else');

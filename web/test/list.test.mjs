@@ -1,6 +1,6 @@
 // node --test web/test/list.test.mjs    Every child here is invented.
 import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path';
-import * as L from '../list/list.js'; import * as D from '../list/door.js'; import { LIST, kept } from '../make/list-kept.mjs';
+import * as L from '../list/list.js'; import * as D from '../list/door.js'; import { LIST, kept } from '../make/list-kept.mjs'; import { play } from './list.days.mjs';
 
 const TEXT = '4시30분 1호차\n누리(101동엄마)\n다솔(태권도)\n가온 소담(203동할머니)\n\n4시30분 2호차\n하람(정문)\n새론(105동)\n\n5시 1호차\n이든(공부방)';
 const TUESDAY = '2027-01-05', NEXT = '2027-01-12', at = new Date('2027-01-05T14:00:00');
@@ -81,19 +81,19 @@ test('whatever is pressed, every child stands in exactly one run and the record 
   const names = d => Object.values(d.kids).flatMap(k => L.words(k.text)), said = ['5시 1호차\n이든(공부방)\n누리(101동엄마)', '4시30분 1호차\n하람(정문)\n가온(203동할머니)\n\n5시 1호차\n별하(정문)']; let seed = 7, day = send(open()), pasted = 0; const pick = a => a[(seed = seed * 48271 % 2147483647) % a.length];
   for (let i = 0; i < 300; i++) {
     const id = pick(Object.keys(day.kids).map(Number)), r = pick(day.runs).id, before = Object.keys(day.kids).length, act = pick(['off', 'one', 'on', 'move', 'add', 'edit', 'swap', 'stop', 'paste', 'paste', 'paste', 'undo', 'send']);
-    const next = { off: () => L.off(day, id), one: () => L.off(day, id, [L.words(day.kids[id].text)[0]]), on: () => L.on(day, id), move: () => L.move(day, id, r, pick(day.runs.find(x => x.id === r).kids.concat(null))), add: () => before < 40 ? L.add(day, r, '새' + i + ' 별' + i + '(정문)') : null, edit: () => L.edit(day, id, '고친' + i, true), swap: () => L.edit(day, id, L.words(day.kids[id].text)[0] + ' 바뀐' + i + '(정문)', true), stop: () => L.stop(day, r, i % 3 === 0), paste: () => put(day, pick(said), a => pick(a.options), pick([true, false])), undo: () => L.undo(day), send: () => { const d = L.toSend(day).ids.length ? L.copied(day, L.toSend(day).ids, at) : null; if (!d) return null; said.push(d.copied.text); return L.told(d, true); } }[act]();
+    const next = { off: () => L.off(day, id), one: () => L.off(day, id, [L.words(day.kids[id].text)[0]]), on: () => L.on(day, id), move: () => L.move(day, id, r, pick(day.runs.find(x => x.id === r).kids.concat(null))), add: () => before < 40 ? L.add(day, r, '새' + i + ' 별' + i + '(정문)') : null, edit: () => L.edit(day, id, '고친' + i, true), swap: () => L.edit(day, id, L.words(day.kids[id].text)[0] + ' 바뀐' + i + '(정문)', true), stop: () => L.stop(day, r, i % 3 === 0), paste: () => put(day, pick(said), a => pick(a.options), pick([true, false, 'part'])), undo: () => L.undo(day), send: () => { const d = L.toSend(day).ids.length ? L.copied(day, L.toSend(day).ids, at) : null; if (!d) return null; said.push(d.copied.text); return L.told(d, true); } }[act]();
     if (!next) continue; if (act === 'paste' && JSON.stringify(hangs(next)) !== JSON.stringify(hangs(day))) pasted++; assert.ok(!L.load(memory({ [L.KEY + TUESDAY]: JSON.stringify(next) }), TUESDAY).broken, act); if (act !== 'undo') assert.deepEqual(names(day).filter(w => !names(next).includes(w)), [], act + ' lost a name'); day = next;
-    for (const r of day.runs.filter(r => L.status(day, r) === 'changed' && !r.off && !day.sent[r.id].off)) {                  // whoever or whatever place is new or gone stands on top
-      const top = L.top(day, r).slice(1).join('\n'), where = kids => kids.flatMap(([, t]) => L.words(t).map(w => w + '|' + t.slice(L.front(t).length))), was = where(day.sent[r.id].kids), is = where(r.kids.filter(k => day.kids[k].state === 'on').map(k => [k, day.kids[k].text]));
+    for (const r of day.runs.filter(r => L.status(day, r) === 'changed' && !r.off)) for (const s of L.may(day, r).filter(s => s && !s.off)) {                  // whoever or whatever place is new or gone stands on top, whichever text the chat has
+      const top = L.top(day, r).slice(1).join('\n'), where = kids => kids.flatMap(([, t]) => L.words(t).map(w => w + '|' + t.slice(L.front(t).length))), now = r.kids.filter(k => day.kids[k].state === 'on').map(k => [k, day.kids[k].text]), was = where(s.kids), is = where(now);
       assert.ok(top, act + ' says nothing'); for (const w of [...was.filter(w => !is.includes(w)), ...is.filter(w => !was.includes(w))]) assert.ok(w.split('|').every(part => top.includes(part)), act + ' hides ' + w + ' in ' + top);
-      const [a, b] = [day.sent[r.id].kids, r.kids.filter(k => day.kids[k].state === 'on').map(k => [k, day.kids[k].text])].map(kids => kids.flatMap(([, t]) => L.words(t))); const once = w => [a, b].every(v => v.filter(x => x === w).length === 1); if (a.filter(once).join() !== b.filter(once).join()) assert.match(top, /순서가 바뀌었어요/, act + ' hides the order');
+      const [a, b] = [s.kids, now].map(kids => kids.flatMap(([, t]) => L.words(t))); const once = w => [a, b].every(v => v.filter(x => x === w).length === 1); if (a.filter(once).join() !== b.filter(once).join()) assert.match(top, /순서가 바뀌었어요/, act + ' hides the order');
     } assert.equal(L.toSend(send(send(day))).ids.length, 0);
     const items = L.onlyThen(day).map(o => o.key), week = L.start(L.empty(NEXT), day, items.filter(() => pick([0, 1]))); assert.ok(!L.load(memory({ [L.KEY + NEXT]: JSON.stringify(week) }), NEXT).broken); assert.ok(day.base.every(r => r.kids.every(k => week.kids[k[0]])), 'nobody of the usual lists is missing next week');
   } assert.ok(pasted > 9, 'the pasted texts change the lists: ' + pasted);
 });
 test('the next week starts from the lists before the changes of that day; what she picks holds again', () => {
   let old = send(open()); old = L.off(old, kid(old, '누리')); old = L.move(old, kid(old, '하람'), run(old, '5시 1호차').id); old = L.add(old, 1, '별하(정문)', kid(old, '다솔')); old = L.head(old, run(old, '5시 1호차').id, '5시10분 1호차');
-  const plain = L.start(L.empty(NEXT), old); assert.equal(text(plain), TEXT); assert.deepEqual(plain.sent, {}); assert.deepEqual(L.onlyThen(plain), []);
+  const plain = L.start(L.empty(NEXT), old); assert.equal(text(plain), TEXT); assert.deepEqual(plain.chat, {}); assert.deepEqual(L.onlyThen(plain), []);
   assert.deepEqual(L.onlyThen(old).map(o => [o.name ?? o.head, o.say]), [['누리(101동엄마)', '안 탔어요'], ['별하(정문)', '추가'], ['5시 1호차', '5시 1호차 → 5시10분 1호차'], ['하람(정문)', '5시10분 1호차에 탔어요']]);
   const some = L.start(L.empty(NEXT), old, L.onlyThen(old).filter(o => !/하람/.test(o.name)).map(o => o.key));
   assert.equal(text(some), '4시30분 1호차\n별하(정문)\n다솔(태권도)\n가온 소담(203동할머니)\n\n4시30분 2호차\n하람(정문)\n새론(105동)\n\n5시10분 1호차\n이든(공부방)');
@@ -140,26 +140,26 @@ test('a phone that lost everything gets the lists back from the chat: the last t
 });
 // She presses, sends, pastes and answers whatever she likes, and now and then the phone loses everything. says: the newest text of each van in the chat, by all that she has said; null: after her answers nobody can know it
 test('a van hangs straight exactly when its list is the newest text that the chat has of it; every child has one place', () => {
-  let seed = 11; const pick = a => a[(seed = seed * 48271 % 2147483647) % a.length], count = { pasted: 0, timed: 0, picked: 0, yes: 0, no: 0, unknown: 0, lost: 0, straight: 0, crooked: 0 };
+  let seed = 11; const pick = a => a[(seed = seed * 48271 % 2147483647) % a.length], count = { pasted: 0, timed: 0, picked: 0, yes: 0, no: 0, part: 0, unknown: 0, lost: 0, straight: 0, crooked: 0 };
   const list = r => r.off ? 'off' : r.lines.join('\n'), lists = d => Object.fromEntries(d.runs.map(r => [r.head, list({ off: r.off, lines: r.kids.filter(id => d.kids[id].state === 'on').map(id => d.kids[id].text) })]));
   const names = d => new Set(Object.values(d.kids).flatMap(k => L.words(k.text))), less = (lines, w) => lines.split('\n').flatMap(l => !L.words(l).includes(w) ? l : L.words(l).length > 1 ? L.words(l).filter(x => x !== w).join(' ') + l.slice(L.front(l).length) : []).join('\n');
   for (let round = 0; round < 60; round++) {
-    let day = open(), chat = [TEXT], says = {}, asked = null, trail = [], seen = {}, firm = {}, steps = [];                  // seen: the time of the newest text of each van that went by the page; an undo forgets it, unless she said that the chat has that text
+    let day = open(), chat = [TEXT], says = {}, asked = null, vague = new Set(), trail = [], seen = {}, firm = {}, steps = [];                  // seen: the time of the newest text of each van that went by the page; an undo forgets it, unless she said that the chat has that text
     const check = act => {
       trail.push(act); const about = () => round + ': ' + trail.slice(-6).join(' > '); assert.ok(!L.load(memory({ [L.KEY + TUESDAY]: JSON.stringify(day) }), TUESDAY).broken, about()); const is = lists(day); assert.equal(Object.keys(is).length, day.runs.length, about());
-      for (const r of day.runs) { const straight = L.status(day, r) === 'same'; count[straight ? 'straight' : 'crooked']++; assert.equal(straight, says[r.head] != null && says[r.head] === is[r.head], about() + '\n' + r.head + ' hangs ' + L.status(day, r) + ', the chat says\n' + says[r.head] + '\nand its list is\n' + is[r.head]); }
+      for (const r of day.runs) { const straight = L.status(day, r) === 'same'; count[straight ? 'straight' : 'crooked']++; assert.equal(straight, says[r.head] != null && says[r.head] === is[r.head] && (asked?.[r.head] ?? is[r.head]) === is[r.head], about() + '\n' + r.head + ' hangs ' + L.status(day, r) + ', the chat says\n' + says[r.head] + '\nand its list is\n' + is[r.head]); }
     };
-    const answer = yes => { assert.deepEqual(L.asking(day).map(id => day.runs.find(r => r.id === id).head).sort(), Object.keys(asked).sort()); if (Object.keys(asked).length) { day = L.heard(day, yes); count[yes ? 'yes' : 'no']++; if (yes) for (const h of Object.keys(asked)) { says[h] = asked[h]; firm[h] = Math.max(firm[h] ?? 0, seen[h] ?? 0); } else if (Object.keys(asked).length > 1) for (const h of Object.keys(asked)) says[h] = null; } asked = null; check('sent: ' + yes); };
+    const answer = yes => { assert.deepEqual(L.asking(day).map(id => day.runs.find(r => r.id === id).head).sort(), Object.keys(asked).sort()); if (Object.keys(asked).length) { day = L.heard(day, yes); count[{ true: 'yes', false: 'no', part: 'part' }[yes]]++; if (yes === true) for (const h of Object.keys(asked)) { says[h] = vague.has(h) ? null : asked[h]; firm[h] = Math.max(firm[h] ?? 0, seen[h] ?? 0); } else if (yes) for (const h of Object.keys(asked)) says[h] = null; } asked = null; check('sent: ' + yes); };
     const paste = () => {
       const by = pick(day.runs.concat({ head: '6시 1호차' })), hand = () => { const lines = (lists(day)[by.head] ?? '').split('\n').filter(l => l && l !== 'off' && pick([0, 1, 1, 1])); for (const l of ['누리(101동엄마)', '하람(정문)', '소담(203동할머니)', '별하(정문)']) if (pick([0, 0, 0, 1]) && !lines.some(x => L.words(x).includes(L.front(l)))) lines.splice(pick([0, lines.length]), 0, l); return by.head + '\n' + lines.join('\n'); };
       const some = pick([[0], [0, 1], [0, 1, 2]]).map(() => pick([0, 0, 1]) ? hand() : pick([0, 0, 1]) ? pick(chat).replace(/\n\n✏️.*$/, '') : pick(chat)), { runs } = L.parse(some.join('\n')), answers = {}; let asks;
       while ((asks = L.weigh(day, runs, answers).asks).some(a => !a.answer)) { const a = asks.find(a => !a.answer); assert.equal(L.paste(day, runs, answers), null); answers[a.key] = pick(a.options).value; }
-      const next = L.paste(day, runs, answers); if (!next) return assert.equal(runs.length, 0); const was = lists(day), now = lists(next), want = { ...was }; asked = {}; steps.push({ ...seen });
+      const next = L.paste(day, runs, answers); if (!next) return assert.equal(runs.length, 0); const was = lists(day), now = lists(next), want = { ...was }; asked = {}; vague = new Set(); steps.push({ ...seen });
       for (const head of new Set(runs.map(r => r.head))) {
         const own = runs.filter(r => r.head === head), top = Math.max(0, ...own.map(r => r.at ?? 0)), newest = own.find(r => r.at && r.at === top), known = seen[head] ?? 0, a = asks.find(a => a.head === head), o = a?.options.find(o => o.value === a.answer), first = was[head] == null;
         want[head] = o ? list(o) : newest && (first || top > known) ? list(newest) : first ? list(own[0]) : was[head];
         if (!o) for (const r of own) assert.ok(r.at ? r.at <= Math.max(top, known) : list(r) === want[head], 'a text without a time never goes by without a question'); if (newest) { count.timed++; seen[head] = Math.max(known, top); }
-        if (own.some(r => list(r) === want[head] && (!r.at || r.at === top && top >= known))) { if (says[head] !== want[head]) asked[head] = want[head]; }
+        if (own.some(r => list(r) === want[head] && (!r.at || r.at === top && top >= known))) { if (says[head] !== want[head]) asked[head] = want[head]; if (!o && own.some(r => !r.at && list(r) === want[head]) && own.some(r => list(r) !== want[head])) vague.add(head); }         // vague: two texts, and she was not asked which one is later
         else if (o && says[head] != null && says[head] !== was[head] && a.options.some(o => !o.here && list(o) !== says[head])) { says[head] = null; count.unknown++; }        // she keeps what she changed here
       }
       for (const a of asks.filter(a => a.name && a.answer !== 'all')) { count.picked++; for (const { head } of a.options) if (head && head !== a.answer) want[head] = less(want[head], a.name); }
@@ -167,7 +167,7 @@ test('a van hangs straight exactly when its list is the newest text that the cha
       for (const w of [...names(day), ...runs.flatMap(r => r.lines).flatMap(L.words)]) assert.ok(names(next).has(w), 'lost ' + w); day = next; check('paste ' + JSON.stringify(some) + JSON.stringify(asks.map(a => [a.head ?? a.name, a.answer])));
     };
     for (let i = 0; i < 40; i++) {
-      if (asked && pick([0, 1])) { answer(pick([true, true, false])); continue; }
+      if (asked && pick([0, 1])) { answer(pick([true, true, false, 'part'])); continue; }
       const id = pick(Object.keys(day.kids).map(Number)), r = pick(day.runs), act = id == null ? asked ? 'go' : 'paste' : pick(['off', 'one', 'on', 'on', 'move', 'swap', 'stop', 'go', ...(asked ? [] : ['undo', 'send', 'send', 'send', 'paste', 'paste', 'paste', 'lose'])]);
       if (act === 'paste') { paste(); continue; } if (act === 'lose') { if (chat.length < 3 || pick([0, 1, 1])) continue; count.lost++; day = L.empty(TUESDAY); says = {}; seen = {}; firm = {}; steps = []; trail.push('lose'); while (!day.runs.length) paste(); continue; }
       const next = { off: () => L.off(day, id), one: () => L.off(day, id, [L.words(day.kids[id].text)[0]]), on: () => L.on(day, id), move: () => L.move(day, id, r.id, pick(r.kids.concat(null))), swap: () => L.edit(day, id, L.words(day.kids[id].text)[0] + ' 새' + i + '(정문)', true), stop: () => L.stop(day, r.id, true), go: () => L.stop(day, r.id, false), undo: () => day.past.length > 1 ? L.undo(day) : null,
@@ -176,7 +176,7 @@ test('a van hangs straight exactly when its list is the newest text that the cha
       day = next; check(act + ' ' + L.front(day.kids[id]?.text ?? ''));
     }
   }
-  for (const [what, least] of Object.entries({ pasted: 200, timed: 200, picked: 30, yes: 100, no: 50, unknown: 10, lost: 10, straight: 500, crooked: 500 })) assert.ok(count[what] >= least, what + ' ' + count[what]);
+  for (const [what, least] of Object.entries({ pasted: 200, timed: 200, picked: 30, yes: 100, no: 50, part: 50, unknown: 10, lost: 10, straight: 500, crooked: 500 })) assert.ok(count[what] >= least, what + ' ' + count[what]);
 });
 // ---- the way back. One day with everything in it, sent text by text; last a list that she wrote in the chat by hand, copied from the text before with its last line
 const PLAYED = (() => {
@@ -234,13 +234,13 @@ test('a van at another time is the same van; a child on two vans that no text sh
   const two = '4시 1호차\n누리(정문)\n다솔\n\n5시 1호차\n누리(정문)'; assert.deepEqual(hangs(put(L.empty(TUESDAY), two, a => a.options.find(o => o.head === '5시 1호차'))), { '4시 1호차': '다솔', '5시 1호차': '누리(정문)' }); assert.deepEqual(Object.values(hangs(put(L.empty(TUESDAY), two, a => a.options.at(-1)))), ['누리(정문), 다솔', '누리(정문)']);
   const both = put(L.empty(TUESDAY), two, a => a.options.at(-1)); put(L.empty(TUESDAY), L.copied(both, both.runs.map(r => r.id), at).copied.text); day = put(open(), '4시30분 1호차\n누리(101동엄마)', a => a.options.find(o => o.here)); assert.equal(L.lost(day).length, 0, 'what hangs here can be the later one');
 });
-test('the van she did not choose for a child has a wrong text in the chat, and the page says so; what she keeps against a text counts as not sent', () => {
+test('the van she did not choose for a child has a wrong text in the chat, and the page says so; what she keeps against a text hangs crooked', () => {
   const two = '4시 1호차\n누리(정문)\n다솔\n\n5시 1호차\n누리(정문)', five = a => a.options.find(o => o.head === '5시 1호차'); let day = put(L.empty(TUESDAY), two, five, true); const four = run(day, '4시 1호차');
   assert.deepEqual(hangs(day), { '4시 1호차': '다솔', '5시 1호차': '누리(정문)' }); assert.deepEqual(L.toSend(day), { changed: true, ids: [four.id] }); assert.equal(text(day), '[바뀜] 4시 1호차\n❌ 빠짐: 누리(정문)\n\n4시 1호차\n다솔'); assert.deepEqual(L.lost(day), []); assert.equal(L.toSend(send(day)).ids.length, 0);
   assert.equal(L.toSend(put(L.empty(TUESDAY), two, five)).ids.length, 2, 'not sent yet'); assert.equal(text(put(L.empty(TUESDAY), '4시 1호차\n누리 다솔(정문)\n\n5시 1호차\n누리(정문)', five, true)), '[바뀜] 4시 1호차\n❌ 빠짐: 누리(정문)\n\n4시 1호차\n다솔(정문)', 'one of two on a line');
   // a van that was sent and hangs crooked does not become straight by a text that is in the chat for long
   day = put(send(open()), '6시 1호차\n누리(학교)', a => a.options.find(o => o.head === '6시 1호차'), true); const crooked = run(day, '4시30분 1호차'); assert.equal(L.status(day, crooked), 'changed'); assert.equal(L.status(put(day, TEXT.split('\n\n')[0], a => a.options.find(o => o.here) ?? a.options.at(-1), true), crooked), 'changed');
-  day = L.off(send(open()), kid(open(), '누리')); day = put(day, '4시30분 1호차\n다솔(태권도)', a => a.options.find(o => o.here)); assert.equal(L.status(day, day.runs[0]), 'new', 'which text is the last one nobody knows'); assert.equal(L.status(L.undo(day), day.runs[0]), 'new');
+  day = L.off(send(open()), kid(open(), '누리')); day = put(day, '4시30분 1호차\n다솔(태권도)', a => a.options.find(o => o.here)); assert.equal(L.status(day, day.runs[0]), 'changed', 'which text is the last one nobody knows'); assert.equal(L.status(L.undo(day), L.undo(day).runs[0]), 'changed'); assert.equal(text(day), '[바뀜] 4시30분 1호차\n❌ 빠짐: 누리(101동엄마)\n⭕ 추가: 가온 소담(203동할머니)\n\n4시30분 1호차\n다솔(태권도)\n가온 소담(203동할머니)', 'the top fits both');
   // an answer belongs to the options she saw
   const one = L.parse('4시30분 1호차\n누리(101동엄마)').runs, more = L.parse('4시30분 1호차\n누리(101동엄마)\n\n4시30분 1호차\n다솔(태권도)').runs, [ask] = L.weigh(open(), one).asks, answers = { [ask.key]: ask.options[0].value }; assert.equal(L.weigh(open(), one, answers).open, false); assert.equal(L.weigh(open(), more, answers).open, true);
 });
@@ -262,4 +262,34 @@ test('two texts pasted without a line break are two vans; the answer that a text
   const day = L.paste(L.empty(TUESDAY), L.parse(TEXT).runs), all = day.runs.map(r => r.id), heard = L.heard(day, true); assert.deepEqual(L.asking(day), all); assert.equal(L.toSend(heard).ids.length, 0); assert.deepEqual(L.toSend(L.untold(heard)).ids, all); assert.deepEqual(L.asking(L.untold(heard)), all, 'and she is asked again');
   assert.equal(L.copied(day, all, at), null, 'no other text while the question is open'); assert.equal(L.paste(day, L.parse('6시 1호차\n아라').runs), null); assert.equal(L.undoable(day), null); assert.equal(L.paste(L.copied(open(), all, at), L.parse('6시 1호차\n아라').runs), null);
 });
+// the two ways to a cancelled van of which nobody was told, and their neighbours
+test('a van that does not go is told to the chat, whatever the chat may have of it', () => {
+  const two = '4시30분 2호차', off = d => L.stop(d, run(d, two).id, true), tells = (d, head = two) => { const { ids } = L.toSend(d); assert.ok(ids.includes(d.runs.find(r => r.off).id)); assert.ok(L.textOf(d, ids).includes('[바뀜] ' + head + '\n⛔ 오늘 안 가요'), L.textOf(d, ids)); }, here = a => a.options.find(o => o.here), pasted = a => a.options.find(o => !o.here), other = two + '\n하람(정문)';
+  tells(put(off(send(open())), other, here)); tells(off(put(send(open()), other + '\n\n5시 1호차\n이든(공부방)\n별하(정문)', pasted, false)));
+  tells(off(put(L.empty(TUESDAY), TEXT, undefined, 'part'))); tells(off(open()));                                       // after a loss: a list that was not sent, while the chat has one that the page has never seen
+  const id = run(open(), two).id, later = L.head(send(open()), id, '4시40분 2호차'); tells(L.stop(later, id, true)); assert.equal(text(L.stop(put(L.off(send(later), kid(later, '하람')), two + '\n아라', here), id, true)), '[바뀜] 4시40분 2호차\n⏰ 시각: 4시30분 2호차 → 4시40분 2호차\n⛔ 오늘 안 가요', 'by every time that the chat may know');
+  const done = send(send(off(send(open())))); assert.deepEqual(L.toSend(done).ids, []); assert.match(L.textOf(done, [run(done, two).id]), /⛔/, 'and it can be told once more');
+});
+test('two vans that turn out to be one: the newest text of both counts', () => {
+  const say = (d, minute) => { const c = L.copied(d, L.toSend(d).ids, new Date(2027, 0, 5, 13, minute)); return [L.told(c, true), c.copied.text]; }, both = a => a.options.at(-1), five = '5시 1호차', ten = '5시10분 1호차'; let [day, one] = say(open(TEXT + '\n라온(정문)'), 0), two, three;
+  [day, two] = say(L.head(day, run(day, five).id, ten), 5); [day, three] = say(L.off(day, kid(day, '이든')), 10); let page = put(put(L.empty(TUESDAY), one, undefined, true), three, both, true); assert.equal(page.runs.length, 4, 'nothing shows yet that they are one');
+  const plain = put(page, two); assert.equal(plain.runs.length, 3); assert.deepEqual(L.toSend(plain).ids, []);
+  [page] = say(L.add(page, run(page, five).id, '별하(정문)'), 20); page = put(page, two); assert.equal(page.runs.length, 3); assert.equal(L.status(page, run(page, ten)), 'changed'); assert.match(text(page), /⏰ 시각: 5시 1호차 → 5시10분 1호차\n(❌.*\n)*❌ 빠짐: 별하/);
+});
+test('after a loss an old text never hangs straight when she says that later ones were sent', () => {
+  const day = put(L.empty(TUESDAY), TEXT, undefined, 'part'); assert.deepEqual(L.toSend(day), { changed: true, ids: day.runs.map(r => r.id) }); assert.match(text(day), /^\[바뀜\] 4시30분 1호차\n✏️ 이 명단으로 봐 주세요\n/); assert.deepEqual(L.toSend(send(day)).ids, []);
+  const back = L.parse(text(day)); assert.deepEqual([back.stray, back.runs.length], [[], 3]);
+  const one = send(open()), sent = L.copied(L.off(one, kid(one, '누리')), [1], at), same = L.on(sent, kid(sent, '누리')); assert.equal(L.status(same, same.runs[0]), 'changed', 'the copied text may be in the chat already'); assert.equal(L.status(L.told(same, false), same.runs[0]), 'same');
+});
+test('a list by hand put in together with an older text of the page: "it is the last one" can mean either', () => {
+  let day = send(open()); const first = L.copied(open(), [1, 2, 3], new Date(2027, 0, 5, 13, 0)).copied.text; day = L.off(day, kid(day, '누리')); const hand = '4시30분 1호차\n다솔(태권도)\n가온 소담(203동할머니)';
+  day = put(day, first + '\n' + hand, undefined, true); assert.equal(L.status(day, run(day, '4시30분 1호차')), 'changed'); assert.match(text(day), /^\[바뀜\] 4시30분 1호차\n❌ 빠짐: 누리/);
+});
+test('a record of the time when the page kept one text for each van is read', () => {
+  const day = send(open()), { chat, ...rest } = day, old = { ...rest, before: { sent: {} }, sent: Object.fromEntries(Object.entries(chat).map(([id, [{ at, ...s }]]) => [id, s])) }, got = L.load(memory({ [L.KEY + TUESDAY]: JSON.stringify(old) }), TUESDAY).day; assert.deepEqual(L.toSend(got).ids, []); assert.match(text(L.off(got, kid(got, '누리'))), /❌ 빠짐: 누리/);
+});
+test('beside the true chat: what hangs straight is true, and whatever is wrong there is offered to her', () => {
+  const did = play(L, { seed: 11, rounds: 40 }); for (const [what, least] of Object.entries({ straight: 1000, 'straight, off': 200, 'wrong and offered': 800, 'wrong and offered, off': 100, named: 200, 'heard:true': 20, 'heard:false': 20, 'heard:part': 10, 'hand:sent': 30, 'hand:draft': 15, lose: 15, morrow: 10, untold: 20, undo: 50, time: 40 })) assert.ok(did[what] >= least, what + ' ' + did[what]); assert.ok(did.needless * 20 < did.straight, 'she is not asked to send what the chat has: ' + did.needless);
+});
+test('a wrong answer loses nothing for good: one text of each van, truly sent, sets all right', () => { const did = play(L, { seed: 5, rounds: 20, honest: false }); assert.ok(did.healed >= 60, did.healed); });
 test('the phone keeps the files as they are now', () => assert.equal(fs.readFileSync(path.join(LIST, 'kept.js'), 'utf8'), kept(), 'run: node web/make/list-kept.mjs'));
