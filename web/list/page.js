@@ -34,13 +34,13 @@ const COLOUR = { 1: 'one', 2: 'two', 3: 'three' }, colour = run => COLOUR[L.van(
 const bracket = text => text.slice(text.startsWith(L.front(text)) ? L.front(text).length : 0).trim().replace(/^[(（]([^()（）]*)[)）]$/, '$1');
 function piece(run, id, sent, of = day) {
   const kid = of.kids[id], away = kid.state === 'on' && L.holder(of, id), gone = away ? away !== run : kid.state !== 'on';
-  const look = 'bit cut' + id % 5 + (gone ? ' gone' : sent?.kids.some(k => k[0] === id && k[1] === kid.text) ? '' : ' paper') + (ui.dock?.id === id ? ' held' : '');
+  const look = 'bit cut' + id % 5 + (gone ? ' gone' : sent?.kids.some(k => k[1] === kid.text) ? '' : ' paper') + (ui.dock?.id === id ? ' held' : '');
   return button('kid', id, look, h('b', {}, L.front(kid.text)), h('small', {}, away && gone ? '→ ' + away.head : gone ? kid.then ? '지난번만 탔어요' : '안 타요' : bracket(kid.text)));
 }
 const slot = (run, before) => button('here', { run: run.id, before }, 'slot', h('b', {}, '여기'));
 function hang(run, of = day) {
   const sent = of.sent[run.id], is = L.status(of, run), placing = ui.dock?.is === 'place', shown = run.kids.filter(id => of.kids[id].state !== 'lost' && !(run.off && of.kids[id].state === 'on'));
-  sent?.kids.forEach(([id], i) => { if (!run.kids.includes(id) && of.kids[id]?.state === 'on') { const at = i ? shown.indexOf(sent.kids[i - 1][0]) + 1 : 0; shown.splice(at, 0, id); } });         // moved to another van, and the chat still says it here
+  if (is === 'changed') sent.kids.forEach(([id], i) => { if (!run.kids.includes(id) && of.kids[id]?.state === 'on') { const at = i ? shown.indexOf(sent.kids[i - 1][0]) + 1 : 0; shown.splice(at, 0, id); } });         // moved to another van, and the chat still says it here
   const rides = id => of.kids[id].state === 'on' && L.holder(of, id) === run, at = shown.findIndex(id => !rides(id) || !sent?.kids.some(k => k[0] === id)), left = at < shown.length / 2;
   const tilt = is !== 'changed' ? 0 : at >= 0 && left === rides(shown[at]) ? -2.6 : 2.6;             // whoever left makes that side lighter, whoever came makes it heavier
   return h('li', { class: 'run ' + colour(run) + ' ' + is + (run.off ? ' off' : '') + (L.minutesTo(run, new Date()) < -10 && of === day ? ' past' : '') + (ui.dock?.is === 'run' && ui.dock.run === run.id ? ' held' : ''), 'data-run': run.id, '--tilt': tilt + 'deg', 'data-tilt': tilt },
@@ -69,21 +69,23 @@ const DOCK = {
   also: ({ id }) => asked(L.holder(day, id).head + '에도 있어요', day.kids[id].text, [main('off', id, '거기도 안 타요'), button('close', null, '', '거기는 타요')]),
   all: ({ ids }) => asked('모두 어떻게 할까요?', ids.map(id => L.front(day.kids[id].text)).join(', '), [main('allTo', null, '모두 한 차로'), button('allOff', ids, '', '모두 안 타요'), close()]),
   allTo: () => [h('h2', {}, '모두 어느 차에 타요?'), vans('together', null, close())],
-  heard: ({ ids }) => asked('오늘 이 글을 ' + (ids.length > 1 ? '모두 ' : '') + '채팅에 보내셨어요?', null, [button('heard', ids, '', '오늘 보냈어요'), main('close', null, '아직 안 보냈어요')]),
   run({ run: id, at }) {
     const run = day.runs.find(r => r.id === id), was = L.minutes(run.head), now = at ?? was;
     if (run.off) return [h('h2', {}, run.head), h('p', {}, '오늘 안 가요'), h('div', {}, main('stop', { id, off: false }, '다시 가요'), close())];
     return [was == null ? h('h2', {}, run.head) : h('div', { class: 'clock' }, button('later', -5, '', '−5분'), h('h2', {}, L.retimed(run.head, now)), button('later', 5, '', '+5분')),
-      now !== was ? h('div', {}, main('retime', { id, at: now }, '이 시각으로 바꾸기'), close()) : [h('div', {}, main('add', id, '아이 넣기'), !day.copied && main('copy', [id], '이 차 글 복사')), h('div', {}, button('stop', { id, off: true }, '', '오늘 안 가요'), button('edit', { run: id }, '', '고치기'), close())]];
+      now !== was ? h('div', {}, main('retime', { id, at: now }, '이 시각으로 바꾸기'), close()) : [h('div', {}, main('add', id, '아이 넣기'), !open() && main('copy', [id], '이 차 글 복사')), h('div', {}, button('stop', { id, off: true }, '', '오늘 안 가요'), button('edit', { run: id }, '', '고치기'), close())]];
   },
   add: () => [h('h2', {}, day.runs.find(r => r.id === ui.dock.run).head + '에 누가 타요?'), input('line', ui.dock.line ?? '', '탈 아이', '이름(내리는 곳, 받는 분)'), h('div', { id: 'known' }), h('div', {}, main('add2', null, '넣기'), close())],
   edit: ({ id, run, line }) => [h('h2', {}, '글자 고치기'), input('line', line ?? (id ? day.kids[id].text : day.runs.find(r => r.id === run).head), '고칠 글', ''), h('div', {}, main('edit2', null, '이렇게 고치기'), close())],
   gone: ({ id, line }) => { const w = L.missing(day.kids[id].text, line).join(' '); return [h('h2', {}, '‘' + w + '’ 이름이 빠져요'), h('p', {}, '글자만 고친 건가요, 다른 아이인가요?'), h('div', {}, main('edit3', false, '글자만 고쳤어요'), main('edit3', true, '다른 아이예요'))]; },
 };
+// a text of which she has to say whether the chat has it. Until then no other one is copied or put in
+const open = () => day.copied || L.asking(day).length > 0;
 function dock() {
-  const { changed, ids } = L.toSend(day), back = L.undoable(day), c = day.copied;
+  const { changed, ids } = L.toSend(day), back = L.undoable(day), c = day.copied, asks = L.asking(day);
   if (ui.dock) return DOCK[ui.dock.is](ui.dock);
   if (c) { const old = L.toSend(L.told(day, true)).changed; return [h('h2', {}, old ? '아까 복사한 글, 보내셨어요?' : '채팅에 보내셨어요?'), old ? h('p', { class: 'warn' }, '방금 바꾼 것은 이 글에 없어요') : late(Object.keys(c.runs).map(Number)), h('pre', {}, c.text), h('div', {}, button('told', false, '', '아직이요'), button('told', true, 'main yes', '보냈어요'))]; }
+  if (asks.length) return asked('넣은 글, 오늘 ' + (asks.length > 1 ? '모두 ' : '') + '채팅에 보내셨어요?', null, [button('heard', true, '', '오늘 보냈어요'), main('heard', false, '아직 안 보냈어요')]);
   const said = !ids.length ? L.lost(day).length ? '아직 차가 없는 아이가 있어요' : '채팅과 똑같아요' : changed ? (ids.length > 1 ? '차 ' + ids.length + '대가' : day.runs.find(r => r.id === ids[0]).head + ',') + ' 채팅과 달라요' : '아직 안 보낸 차가 ' + ids.length + '대예요';
   return [h('h2', { class: changed ? 'loud' : '' }, said), changed && late(ids), h('div', {}, ids.length > 0 && button('copy', ids, changed ? 'main now' : 'main', changed ? '바뀐 글 복사' : '안 보낸 글 복사'), day.before && button('untold', null, '', '‘보냈어요’ 취소'), !ids.length && install && button('home', null, '', '홈 화면에 두기'),
     back && h('button', { type: 'button', 'data-do': 'undo', class: 'undo', 'aria-label': back + ' 되돌리기' }, h('b', {}, '되돌리기'), h('small', {}, back)))];
@@ -96,7 +98,7 @@ const jump = id => { const wall = page.querySelector('.wall'); wall.scrollTop = 
 function drawDay() {
   const placing = ui.dock?.is === 'place', was = page.className, lost = L.lost(day), scrolled = page.querySelector('.wall')?.scrollTop, now = new Date();
   if (placing && was === 'day') ui.at = scrolled; else if (was === 'day') ui.at = null;
-  const wall = wallOf(h('ol', {}, L.sorted(day).filter(r => !placing || r.id === ui.dock.run).map(r => hang(r))), !placing && button('view', 'paste', 'wide', '+ 차 글 붙여 넣기'), !placing && day.from && h('p', { class: 'from' }, short(day.from) + ' 명단에서 시작했어요'));
+  const wall = wallOf(h('ol', {}, L.sorted(day).filter(r => !placing || r.id === ui.dock.run).map(r => hang(r))), !placing && !open() && button('view', 'paste', 'wide', '+ 차 글 붙여 넣기'), !placing && day.from && h('p', { class: 'from' }, short(day.from) + ' 명단에서 시작했어요'));
   page.className = 'day' + (placing ? ' placing' : '');
   page.replaceChildren(h('header', {}, h('h1', {}, short(day.date).slice(0, -2)), !placing && rail()), wall,
     lost.length > 0 && !placing ? h('section', { class: 'floor' }, h('p', {}, '어느 차에도 없어요. 눌러서 정해 주세요'), h('div', {}, lost.map(id => button('kid', id, 'fell cut' + id % 5 + (ui.dock?.id === id ? ' held' : ''), L.front(day.kids[id].text))), lost.length > 1 && button('all', lost, 'every', '모두 함께'))) : '',
@@ -175,7 +177,7 @@ function question({ key, head, name, options, answer }) {
 }
 function drawRead() {
   const { runs, stray, cut } = L.parse(typed()), { asks, open } = L.weigh(day, runs, ui.answers), b = page.querySelector('[data-do="paste"]'); b.disabled = !runs.length || open; b.textContent = open ? '노란 칸에서 골라 주세요' : (stray.length || cut.length) && runs.length ? '노란 줄은 빼고 넣기' : '이대로 넣기';
-  const as = L.paste(runs.length ? day : L.empty(today()), typed().trim() ? runs : L.parse(EXAMPLE).runs, ui.answers, true), shown = as ? L.sorted({ runs: runs.length ? L.touched(as, runs) : as.runs }) : [], late = shown.filter(r => !as.from && (r.first?.top || r.first?.off)), fell = as ? L.lost(as) : [];
+  const as = L.paste(runs.length ? day : L.empty(today()), typed().trim() ? runs : L.parse(EXAMPLE).runs, ui.answers, true), shown = as ? L.sorted(as).filter(r => as.pasted.vans.includes(r.id)) : [], late = shown.filter(r => !as.from && (r.first?.top || r.first?.off)), fell = as ? L.lost(as) : [];
   page.querySelector('#read').replaceChildren(...[
     stray.length > 0 && h('p', { class: 'warn' }, h('b', {}, '어느 차인지 모르는 줄이에요. 위에 ‘4시30분 1호차’처럼 적어 주세요'), stray.map(s => h('span', {}, s))),
     cut.length > 0 && h('p', { class: 'warn' }, h('b', {}, '글이 잘렸어요. 전체를 복사해 주세요'), cut.map(s => h('span', {}, s))),
@@ -231,7 +233,7 @@ const ACTS = {
   copy: async ids => { if (!press(d => L.copied(d, ids, new Date()))) return; const { text } = day.copied; try { await navigator.clipboard.writeText(text); } catch { byHand(text); } },
   address: async () => { const at = location.origin + location.pathname; try { await navigator.clipboard.writeText(at); say('주소를 복사했어요. ' + (D.iphone(navigator.userAgent) ? '사파리' : '인터넷 앱') + ' 주소 칸에 붙여 넣으세요'); draw(); } catch { byHand(at); } }, stay: () => { ui.stay = true; say(); draw(); },
   home: () => { install?.prompt(); install = null; draw(); },
-  told: yes => press(d => L.told(d, yes)), heard: ids => press(d => L.heard(d, ids)), untold: () => press(L.untold),
+  told: yes => press(d => L.told(d, yes)), heard: yes => press(d => L.heard(d, yes)), untold: () => press(L.untold),
   answer: ({ key, value }) => { ui.answers = { ...ui.answers, [key]: value }; drawRead(); },
   view: v => { ui.view = v; ui.dock = null; ui.answers = {}; say(); draw(); }, old: d => { ui.old = d; ui.picked = []; ACTS.view('day'); }, jump,
   pick: key => { ui.picked = ui.picked.includes(key) ? ui.picked.filter(k => k !== key) : [...ui.picked, key]; say(); draw(); },
@@ -239,8 +241,7 @@ const ACTS = {
   paste: () => {
     const { runs } = L.parse(typed()), before = JSON.stringify(L.sorted(day).map(r => L.textOf(day, [r.id]))), known = day.runs.length;
     press(d => L.paste(d, runs, ui.answers), () => {
-      Object.assign(ui, { view: 'day', answers: {} }); draft(''); tidyUp(); const ids = L.touched(day, runs).filter(r => L.pasted(day, r) && L.status(day, r) !== 'same').map(r => r.id); if (ids.length) ui.dock = { is: 'heard', ids };
-      if (known && before === JSON.stringify(L.sorted(day).map(r => L.textOf(day, [r.id])))) say('명단은 그대로예요. 이미 들어 있는 글이에요');
+      Object.assign(ui, { view: 'day', answers: {} }); draft(''); tidyUp();      if (known && before === JSON.stringify(L.sorted(day).map(r => L.textOf(day, [r.id])))) say('명단은 그대로예요. 이미 들어 있는 글이에요');
     });
   },
 };

@@ -5,7 +5,7 @@ She writes the list of each van run into the chat by copying the last text and c
 ## The idea
 The day is one great mobile. Every run is a van on a wire, every child a piece of metal that hangs from it, with the place and the person to call on a tag below. The wall has the light of a window, and the shadows move with the hour. One rule carries every state, and it is a rule of form, not of colour:
 - **solid**: the chat says it. **Paper**: the chat does not say it yet. **A bare hook**: does not ride today.
-- **A van that hangs crooked has a wrong text in the chat.** It swings level when she says that the new text was sent. The side that lost a child goes up.
+- **A van that hangs crooked has a wrong text in the chat, and one that hangs straight has the right one.** It swings level when she says that the new text was sent. The side that lost a child goes up.
 - Whoever fell out of every list lies on **the yellow floor** above the thumb until she decides.
 
 Colour says only which van. The sister page `web/run` carries one run from the first child to the last; this one makes the lists before it.
@@ -36,11 +36,12 @@ The page is a handful of files at an address of its own: `sw.js`, `kept.js` and 
 
 ## The newest text wins
 One principle for every text that is pasted, after a loss and on any other day (`parse()`, `weigh()`, `paste()`): **the newest text of a van is its list. When the page cannot know which one is the newest, it asks.**
+- **A pasted text goes in as it stands, and what the page remembers of the chat (`sent`, `run.word`, `pasted`) is that text, letter for letter,** never one that the page shortened. Whatever differs from it is a change made here, like a tap: the van hangs crooked and the next text says so. Where nobody can know which text is the last one in the chat, the van counts as not sent.
 - **A text says when it was written.** Its last line is `✏️ 1/5 오후 2:05에 쓴 글 (K7R)` (written on 1/5 at 2:05 pm). The three letters fit only the lines above it. She writes a list by copying the last one and changing it, so the line would travel along with a wrong time; a text that was changed by hand no longer fits its letters and counts as one without a time. No two texts of a day have the same minute (`clock`).
-- **She is asked, by one tap for each van,** when a text without a time (by hand, cut, or of the time before this line) says something else than the newest text or than what hangs here; and when what hangs here was changed since. An older text with a time never asks and never wins.
-- **A name on two vans is asked about** (`어느 차에 타요?`), unless one text of this page shows it on both. In the real chat a name stands on two lists on 49 of 1,384 child-days, about once a day, so the question is rare.
+- **She is asked, by one tap for each van,** when a text without a time (by hand, cut, or of the time before this line) says something else than the newest text or than what hangs here; and when what hangs here was changed since. An older text with a time never asks and never wins. An answer belongs to the options she saw: when they change, she is asked again.
+- **A name on two vans is asked about** (`어느 차에 타요?`), unless one text of this page shows it on both. The child then stays away from the van she did not choose, and that van hangs crooked if the chat has the child on it. In the real chat a name stands on two lists on 49 of 1,384 child-days, about once a day, so the question is rare.
 - **Whoever stands in a pasted text and rides nowhere lies on the floor** until she decides, also when the chat already said that the child stays away: a text may be missing.
-- **The usual list comes from the oldest text.** Out of a correction it is what its top tells of the time before (`before()`); then the yellow box asks for the first text of the day. A van that got another time is still the same van (`was`).
+- **The usual list comes from the oldest text.** Out of a correction it is what its top tells of the time before (`before()`); then the yellow box asks for the first text of the day. A van that got another time is still the same van (`was`); two vans that stand in one text never become one, also when one takes the time of the other.
 - The line begins with ✏️ because every earlier version of this page skips such a line.
 
 ## Her text, measured on 1,127 messages with 2,377 runs (counts only)
@@ -55,7 +56,7 @@ One principle for every text that is pasted, after a loss and on any other day (
 - A line is kept as she wrote it. The word before the bracket is only shown larger. A line above the first heading is named in yellow, and left out only by a button that says so. What she pasted and did not put in yet is a draft of that day and is not shown on another.
 - Every child stands in exactly one run, whatever its state (`load()` refuses a day in which that is not so). Nobody leaves a list: a child is marked as not riding, moved, or lies on the floor (`lost()`).
 - No pasted text changes a van without a word: either it is newer by its own line, or she chose it. What is true of all orders is tested in all orders (720 of them, at once and one by one).
-- Copied is not sent. `sent` changes only by "보냈어요" (I sent it), and takes the text that was on the clipboard, not the lists of that moment. While the question is open no other text can be copied, so no correction goes out without its top; if she changed something meanwhile, the question says that it is about the earlier text. A text that she pasted may be in the chat already: she is asked once whether it was sent today (`heard()`), and can take the answer back. "보냈어요" never stands where the copy button stood.
+- Copied is not sent. `sent` changes only by "보냈어요" (I sent it), and takes the text that was on the clipboard, not the lists of that moment. While the question is open no other text can be copied, so no correction goes out without its top; if she changed something meanwhile, the question says that it is about the earlier text. A text that she pasted may be in the chat already: she is asked whether it was sent today (`asking()`, `heard()`), and can take the answer back. As long as one of the two questions is open, no other text is copied or pasted. If she says no to several texts at once, their vans count as not sent. "보냈어요" never stands where the copy button stood.
 - The same words before the bracket on two vans are never settled by the page: it says where they stand too, and asks (`others()` when a child is put in, `weigh()` when a text is pasted).
 - A change less than 20 minutes before the departure is marked as late in the text (`[늦게 바뀜]`), and she is reminded to call.
 - An undo changes the lists and never what the chat says; a run that the chat knows cannot be undone away.
