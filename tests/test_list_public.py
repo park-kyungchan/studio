@@ -248,6 +248,46 @@ class ListPublishWorkflowTests(unittest.TestCase):
         self.text = WORKFLOW.read_text(encoding="utf-8")
         self.lines = self.text.splitlines()
 
+    def test_a_wrong_commit_is_refused_with_a_plain_word(self):
+        step = WORKFLOW.read_text(encoding="utf-8").split("        run: |\n", 1)[1].split("\n      - uses:", 1)[0]
+        script = "\n".join(line[10:] for line in step.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            env = {"PATH": os.environ["PATH"], "HOME": tmp, "RUNNER_TEMP": tmp, "GIT_CONFIG_NOSYSTEM": "1"}
+
+            def git(*args):
+                who = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+                return subprocess.run(["git", *who, *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+            repo.mkdir()
+            git("init", "-q", "-b", "main")
+            git("commit", "-q", "--allow-empty", "-m", "before the page")
+            old = git("rev-parse", "HEAD")
+            shutil.copytree(WEB_LIST, repo / "web" / "list")
+            (repo / "deploy").mkdir()
+            shutil.copy2(SCRIPT, repo / "deploy" / "list-public")
+            git("add", "-A")
+            git("commit", "-q", "-m", "the page")
+            good = git("rev-parse", "HEAD")
+            git("commit", "-q", "--allow-empty", "-m", "later")
+            git("checkout", "-q", "-b", "side")
+            git("commit", "-q", "--allow-empty", "-m", "not merged")
+            side = git("rev-parse", "HEAD")
+            git("checkout", "-q", "main")
+            for commit, word in (
+                (side, "this commit is not on main"),
+                (old, "this commit is older than the page"),
+                (good[:12], "commit must be 40 lowercase hex characters"),
+                (good, None),
+            ):
+                done = subprocess.run(["bash", "-e", "-c", script], cwd=repo, env={**env, "COMMIT": commit}, capture_output=True, text=True, timeout=30)
+                if word:
+                    self.assertEqual((done.returncode, done.stderr.strip()), (1, word))
+                    self.assertFalse((Path(tmp) / "public").exists())
+                else:
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(set(os.listdir(Path(tmp) / "public")), set(EXPECTED_TEN))
+
     def test_only_workflow_dispatch_trigger(self):
         on_idx = self.lines.index("on:")
         triggers = []

@@ -36,7 +36,8 @@ jobs:
             ''|*[!0-9a-f]*) echo "commit must be 40 lowercase hex characters" >&2; exit 1 ;;
           esac
           test "${#COMMIT}" -eq 40 || { echo "commit must be 40 lowercase hex characters" >&2; exit 1; }
-          git merge-base --is-ancestor "$COMMIT" HEAD
+          git merge-base --is-ancestor "$COMMIT" HEAD || { echo "this commit is not on main" >&2; exit 1; }
+          git cat-file -e "$COMMIT:web/list/kept.js" 2>/dev/null || { echo "this commit is older than the page" >&2; exit 1; }
           rm -rf "$RUNNER_TEMP/src" "$RUNNER_TEMP/public"
           mkdir -p "$RUNNER_TEMP/src"
           git archive "$COMMIT" web/list | tar -x -C "$RUNNER_TEMP/src"
