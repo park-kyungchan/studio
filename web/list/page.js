@@ -92,16 +92,18 @@ function dock() {
 const clock = m => (Math.floor(m / 60) % 12 || 12) + ':' + String(m % 60).padStart(2, '0');
 const rail = () => h('nav', { 'aria-label': '시각' }, [...new Set(L.sorted(day).map(r => L.minutes(r.head)))].map(m => { const at = L.sorted(day).filter(r => L.minutes(r.head) === m); return button('jump', at[0].id, at.some(r => ['changed', 'old'].includes(L.status(day, r))) ? 'loud' : '', m == null ? '?' : clock(m)); }));
 const wallOf = (...inside) => { const now = new Date(), e = h('div', { class: 'wall' }, inside); e.style.setProperty('--sun', Math.max(-8, Math.min(12, (now.getHours() - 14) * 3 + now.getMinutes() / 20)) + 'px'); return e; };
+// one sentence for all vans whose usual list came out of a text, on the day itself and where the next one starts
+const fromText = d => { const vans = L.inside(d); return vans.length > 0 && h('section', { class: 'inside' }, h('p', {}, h('b', {}, vans.map((r, i) => [i > 0 && ', ', h('span', {}, r.head)])), '넣은 글로 만든 명단이라 하루만 바뀐 것도 들어 있을 수 있어요. 아이가 다 있는지, 차가 맞는지 한 번 봐 주세요'), vans.filter(r => r.read.length).map(r => h('p', {}, vans.length > 1 && h('b', {}, r.head), r.read.map(l => h('span', {}, l))))); };
 const jump = id => { const wall = page.querySelector('.wall'); wall.scrollTop = page.querySelector('[data-run="' + id + '"]').offsetTop; };
 function drawDay() {
   const placing = ui.dock?.is === 'place', was = page.className, lost = L.lost(day), scrolled = page.querySelector('.wall')?.scrollTop, now = new Date();
   if (placing && was === 'day') ui.at = scrolled; else if (was === 'day') ui.at = null;
-  const wall = wallOf(h('ol', {}, L.sorted(day).filter(r => !placing || r.id === ui.dock.run).map(r => hang(r))), !placing && !day.copied && button('view', 'paste', 'wide', '+ 차 글 붙여 넣기'), !placing && day.from && h('p', { class: 'from' }, short(day.from) + ' 명단에서 시작했어요'));
+  const wall = wallOf(!placing && fromText(day), h('ol', {}, L.sorted(day).filter(r => !placing || r.id === ui.dock.run).map(r => hang(r))), !placing && !day.copied && button('view', 'paste', 'wide', '+ 차 글 붙여 넣기'), !placing && day.from && h('p', { class: 'from' }, short(day.from) + ' 명단에서 시작했어요'));
   page.className = 'day' + (placing ? ' placing' : '');
   page.replaceChildren(h('header', {}, h('h1', {}, short(day.date).slice(0, -2)), !placing && rail()), wall,
     lost.length > 0 && !placing ? h('section', { class: 'floor' }, h('p', {}, '어느 차에도 없어요. 눌러서 정해 주세요'), h('div', {}, lost.map(id => button('kid', id, 'fell cut' + id % 5 + (ui.dock?.id === id ? ' held' : ''), L.front(day.kids[id].text))), lost.length > 1 && button('all', lost, 'every', '모두 함께'))) : '',
     h('footer', {}, ui.say && h('p', { role: 'status', class: ui.look }, ui.say), dock()));
-  if (scrolled == null) { const next = L.sorted(day).find(r => (L.minutesTo(r, now) ?? 0) > -10); if (next) jump(next.id); } else if (!placing) wall.scrollTop = ui.at ?? scrolled;
+  if (scrolled == null) { const next = was !== 'start' && L.sorted(day).find(r => (L.minutesTo(r, now) ?? 0) > -10); if (next) jump(next.id); } else if (!placing) wall.scrollTop = ui.at ?? scrolled;
   if (ui.goal) { jump(ui.goal); ui.goal = null; }
   page.querySelector('.bit.held, .run.held')?.scrollIntoView({ block: 'nearest' });
   swing(); known();
@@ -145,11 +147,10 @@ const foot = (...rows) => h('footer', {}, ui.say && h('p', { role: 'status', cla
 const lines = () => broken && h('p', { class: 'bad' }, '오늘 기록이 있는데 읽을 수 없어요. 새로 시작해도 그 기록은 지우지 않아요.');
 const pick = (o, i) => { const on = ui.picked.includes(o.key), b = button('pick', o.key, 'bit cut' + i % 5 + (on ? '' : ' paper'), h('b', {}, o.name ? L.front(o.name) : o.head), h('small', {}, (on ? '✓ 오늘도 ' : '') + o.say), o.name && h('i', {}, o.head)); b.setAttribute('aria-pressed', on); return b; };
 function drawStart() {                                                        // the lists of the day she starts from hang there already, on paper
-  const old = L.load(store, ui.old).day, only = L.onlyThen(old), inside = L.inside(old), as = L.start(L.empty(today()), old, ui.picked), scrolled = page.querySelector('.wall')?.scrollTop ?? 0;
+  const old = L.load(store, ui.old).day, only = L.onlyThen(old), as = L.start(L.empty(today()), old, ui.picked), scrolled = page.querySelector('.wall')?.scrollTop ?? 0;
   page.className = 'start';
-  page.replaceChildren(head('오늘은 ' + short(today())), wallOf(lines(),
-    only.length > 0 && h('section', {}, h('h2', {}, short(old.date) + '에만 이랬어요'), h('p', {}, '오늘도 그러면 눌러 주세요'), h('div', { class: 'arm' }, only.map(pick))),
-    inside.length > 0 && h('section', { class: 'inside' }, h('h2', {}, short(old.date) + '에 바뀐 글로 만든 명단이에요'), inside.map(({ head, lines }) => h('p', {}, h('b', {}, head), lines.map(l => h('span', {}, l)))), h('p', {}, '그날만 그랬으면 시작한 뒤에 고쳐 주세요. 그 전에 바뀐 것은 몰라요. 빠진 아이가 없는지 봐 주세요')), h('ol', { inert: true }, L.sorted(as).map(r => hang(r, as)))),
+  page.replaceChildren(head('오늘은 ' + short(today())), wallOf(lines(), fromText(old),
+    only.length > 0 && h('section', {}, h('h2', {}, short(old.date) + '에만 이랬어요'), h('p', {}, '오늘도 그러면 눌러 주세요'), h('div', { class: 'arm' }, only.map(pick))), h('ol', { inert: true }, L.sorted(as).map(r => hang(r, as)))),
   foot(main('start', null, h('b', {}, short(old.date) + ' 명단으로 시작'), h('small', {}, ago(old.date) + ' · 차 ' + old.base.length + '대')), [button('view', 'other', '', '다른 날 명단'), button('view', 'paste', '', '글 붙여 넣기')]));
   page.querySelector('.wall').scrollTop = scrolled;
 }

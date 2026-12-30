@@ -78,30 +78,26 @@ export function play(L, { seed, rounds, honest = true, exact = true }) {
   return count;
 }
 
-// A day of corrections, then the phone loses everything, she puts in the last texts, and a week goes by. Whatever is not as it was before the changes has to be named on the start screen; so has whoever a text names, today
+// A day that starts from last week's lists, with changes before and after the first text, the same text copied again, a list by hand. Then the phone loses everything, and she puts in the last texts: on that day, or on another weekday as those of last week.
+// Today and a week later: whatever is not as in the lists before the changes, the sentence stands and names the van; and whoever a text names is on the page
 export function weeks(L, { seed, rounds }) {
   const roll = n => (seed = seed * 48271 % 2147483647) % n, pick = a => a[roll(a.length)], count = {}, did = what => { count[what] = (count[what] ?? 0) + 1; };
   for (let round = 0; round < rounds; round++) {
-    const DAY = '2027-01-05', chat = [], times = {}, now = new Date(2027, 0, 5, 13), blocks = t => L.vansIn(L.parse(t).runs).map(v => v.is), about = () => 'week ' + round + '\n' + chat.join('\n----\n'); let day = L.paste(L.empty(DAY), blocks(FIRST));
-    const send = alone => { for (let ids; (ids = L.toSend(day).ids).length;) { const c = L.copied(day, alone ? [ids[0]] : ids, now); chat.push(c.copied.text); for (const r of day.runs) if (c.copied.runs[r.id]) times[vanOf(r.head)] = (times[vanOf(r.head)] ?? -1) + 1; day = L.told(c, true); } };
-    send(false); const usual = usualOf(day);
-    for (let n = pick([1, 1, 2]); n--; send(pick([true, false]))) for (let i = pick([1, 2, 4]); i--;) {
+    const chat = [], now = new Date(2027, 0, 5, 13), blocks = t => L.vansIn(L.parse(t).runs).map(v => v.is), about = () => 'week ' + round + '\n' + chat.join('\n----\n'); let day = L.start(L.empty('2027-01-05'), L.paste(L.empty('2026-12-29'), blocks(FIRST)));
+    const usual = usualOf(day), copy = ids => { const c = L.copied(day, ids, now); chat.push(c.copied.text); day = L.told(c, true); }, send = alone => { for (let ids; (ids = L.toSend(day).ids).length;) copy(alone ? [ids[0]] : ids); };
+    const some = n => { for (let i = n; i--;) {
       const id = pick(Object.keys(day.kids).map(Number)), run = pick(day.runs), w = names([day.kids[id].text])[0];
       day = { off: () => L.off(day, id), one: () => L.off(day, id, [w]), move: () => L.move(day, id, run.id, pick(run.kids.concat(null))), swap: () => L.edit(day, id, w + ' 새' + i + n + '(정문)', true), place: () => L.edit(day, id, day.kids[id].text.replace(/\(.*/, '(후문)')), add: () => L.add(day, run.id, pick(SOME), pick(run.kids.concat(null))), stop: () => L.stop(day, run.id, true), time: () => L.head(day, run.id, pick(VANS[vanOf(run.head)])) }[pick(['off', 'one', 'move', 'move', 'swap', 'place', 'add', 'stop', 'time'])]() ?? day;
-    }
+    } };
+    assert.deepEqual(L.inside(day), [], 'the sentence ends with the start'); some(pick([0, 1, 2])); send(false); for (let n = pick([0, 1, 2]); n--; send(pick([true, false]))) some(pick([1, 2, 4]));
+    if (!roll(3)) { did('copied again'); copy([pick(day.runs).id]); } if (!roll(3)) { did('by hand'); const r = pick(day.runs); chat.push([r.head, ...r.kids.map(k => day.kids[k].text).filter(() => roll(3)), pick(SOME)].join('\n')); }
     // the last text of each van, one by one in any order; sometimes one van is left out
-    const last = van => chat.findLast(t => read(t).some(b => vanOf(b.head) === van)), is = t => read(last(vanOf(t.head))).some(b => equal(b, t)), out = pick([0, 1, 2, null, null, null]); day = L.empty(DAY);
-    for (const van of [0, 1, 2].sort(() => roll(3) - 1).filter(v => v !== out)) { const texts = blocks(last(van)); day = L.paste(day, texts, texts.map(t => is(t) ? 'last' : L.hung(day, t, texts) && !L.hung(day, t, texts).old ? 'here' : 'later')); }
-    const here = names(Object.values(day.kids).map(k => k.text)); for (const r of day.runs.filter(r => !r.old && !r.off)) for (const line of L.parse(last(vanOf(r.head))).runs.find(b => vanOf(b.head) === vanOf(r.head)).top.filter(l => l[0] === '❌')) for (const w of names([line.replace(/^❌[^:]*: /u, '')])) { did('taken out'); assert.ok(here.includes(w), 'NAMED IN THE TEXT AND NOWHERE ON THE PAGE ' + w + '\n' + about()); }
-    const next = usualOf(L.start(L.empty('2027-01-12'), day)), told = L.inside(day), said = JSON.stringify([L.onlyThen(day), told]), waits = van => !next.some(n => n.van === van && !n.old), sure = van => times[van] < 2 || !told.some(t => vanOf(t.head) === van);
-    const at = (lists, w) => lists.flatMap(l => l.lines.filter(k => names([k]).includes(w)).map(k => l.van + k.slice(k.indexOf('(')))).sort().join();
-    for (const w of new Set([...usual, ...next].flatMap(l => names(l.lines)))) {
-      const vans = [...usual, ...next].filter(l => names(l.lines).includes(w)).map(l => l.van); if (vans.some(waits)) { did('asked for the list'); continue; } if (at(usual, w) === at(next, w)) { did('as before'); continue; }
-      if (said.includes(w)) did('named'); else { did('only the word that earlier changes are not known'); assert.ok(!vans.every(sure), 'NEXT WEEK IS OTHER WITHOUT A WORD ' + w + ': ' + at(usual, w) + ' / ' + at(next, w) + '\n' + said + '\n' + about()); }
-    }
-    for (const u of usual) {
-      const n = next.find(n => n.van === u.van); if (waits(u.van) || !sure(u.van)) continue; if (n.head !== u.head) { did('time'); assert.ok(said.includes(u.head + ' → ' + n.head), 'ANOTHER TIME WITHOUT A WORD\n' + about()); }
-      const both = names(u.lines).filter(w => names(n.lines).includes(w) && !said.includes(w)); if (both.join() !== names(n.lines).filter(w => both.includes(w)).join()) { did('order'); assert.match(said, /순서/, 'ANOTHER ORDER WITHOUT A WORD\n' + about()); }
+    const last = van => chat.findLast(t => read(t).some(b => vanOf(b.head) === van)), is = t => read(last(vanOf(t.head))).some(b => equal(b, t)), out = pick([0, 1, 2, null, null, null]), other = !roll(3); day = L.empty(other ? '2027-01-06' : '2027-01-05'); if (other) did('another weekday');
+    for (const van of [0, 1, 2].sort(() => roll(3) - 1).filter(v => v !== out)) { const texts = blocks(last(van)); day = L.paste(day, texts, texts.map(t => is(t) ? other ? 'new' : 'last' : L.hung(day, t, texts) && !L.hung(day, t, texts).old ? 'here' : 'later')); }
+    const here = names(Object.values(day.kids).map(k => k.text)); for (const r of day.runs.filter(r => !r.old && !r.off && vanOf(r.head) !== out)) for (const line of L.parse(last(vanOf(r.head))).runs.find(b => vanOf(b.head) === vanOf(r.head)).top.filter(l => l[0] === '❌')) for (const w of names([line.replace(/^❌[^:]*: /u, '')])) { did('taken out'); assert.ok(here.includes(w), 'NAMED IN THE TEXT AND NOWHERE ON THE PAGE ' + w + '\n' + about()); }
+    const said = L.inside(day).map(r => vanOf(r.head)), next = L.start(L.empty('2027-01-13'), day), today = day.runs.map(r => ({ van: vanOf(r.head), head: r.head, old: r.old || r.off, lines: r.kids.filter(k => day.kids[k].state === 'on').map(k => day.kids[k].text) }));
+    for (const [when, lists] of [['today', today], ['next week', usualOf(next)]]) for (const l of lists) {
+      const u = usual.find(u => u.van === l.van); if (l.old) { did('asked for the list'); continue; } if (equal(u, l)) { did('as before'); continue; } did(when + ' is other'); assert.ok(said.includes(l.van), 'OTHER WITHOUT A WORD, ' + when + ': ' + l.head + ' ' + l.lines + '\n' + about());
     }
   }
   return count;

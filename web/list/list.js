@@ -1,9 +1,9 @@
 // The van lists of one day. Pure: no screen, no clock of its own. README.md beside this file says how to extend it.
-// day = { v: 1, date, from, next, kids: { id: { text, state, of?, then? } }, runs: [{ id, head, off, old?, top?, kids: [id] }], base, sent, copied, before, past }
+// day = { v: 1, date, from, next, kids: { id: { text, state, of?, then? } }, runs: [{ id, head, off, old?, kids: [id] }], base, sent, copied, before, past }
 //   kids    one line as she wrote it. state: 'on' | 'off' (does not ride today; then: rode only on the day this one started from) | 'lost' (fell out of a list, she has not decided). Every kid stands in exactly one run, whatever its state
 //   old     the page has no list of this van that counts: she said that the chat has a later one, or none was ever put in. Only a text that she puts in ends it. Such a van shows no child, takes none, and its list is never offered as a text
-//   top     the lines on top of the corrected text that the usual list of this van was read from: that list has the changes of that day in it, see inside()
-//   base    the lists before the changes of today: [{ id, head, kids: [[id, text]] }]. The next same weekday starts from these; who only stays away stands in them too
+//   base    the lists before the changes of today: [{ id, head, kids: [[id, text]], read? }]. The next same weekday starts from these; who only stays away stands in them too
+//           read: this usual list was read from a text that she put in, see inside(); the lines above the list in that text, or none
 //   sent    { run id: snap() } the last text of that van in the chat, because she said so; copied: the text on the clipboard of which she has not said it yet
 export const KEY = 'studio-list/', DRAFT = 'studio-list-draft', BROKEN = 'studio-list-broken/';
 
@@ -155,7 +155,7 @@ export const paste = (day, texts, said = []) => {
     }
     for (const { t, run, word } of into) {
       if (word === 'last') d.sent[run.id] = snap(d, run); else if (t.rival || (d.sent[run.id] && agree(d.sent[run.id], t))) delete d.sent[run.id];             // the one she did not choose may be the last one in the chat, or the page took this one for it
-      const usual = d.base.find(r => r.id === run.id); if (usual ? !usual.kids.length : !d.from) { if (t.top?.length) run.top = t.top; d.base = d.base.filter(r => r !== usual); const list = whole(d, run); d.base.push({ ...list, kids: list.kids.filter(([id]) => !inBase(d, id)) }); }             // who came over from another usual list stays in that one
+      const usual = d.base.find(r => r.id === run.id); if (usual ? !usual.kids.length : !d.from) { d.base = d.base.filter(r => r !== usual); const list = whole(d, run); d.base.push({ ...list, ...(!run.old && { read: t.top ?? [] }), kids: list.kids.filter(([id]) => !inBase(d, id)) }); }             // who came over from another usual list stays in that one
     }
   });
   return said.some(word => word === 'last' || word === 'later') ? { ...next, past: [] } : next;
@@ -238,8 +238,8 @@ export function onlyThen(day) {
   }
   return [...items.values()].map(i => ({ ...i, say: i.say.join(', ') }));
 }
-// The usual list of a van that was read from a corrected text has the changes of that day in it: the page only says which, and she decides after the start. Who was taken out is in the list again, but nobody knows at which place
-export const inside = day => sorted(day).filter(r => r.top).map(r => ({ head: r.head, lines: r.top.map(l => l + (day.base.find(b => b.id === r.id)?.kids.some(k => l.startsWith('❌ 빠짐: ' + k[1])) ? ' (명단에 있어요. 자리를 봐 주세요)' : '')) }));
+// The vans whose usual list was read from a text that she put in, whatever the text looked like: what was so for one day only may be in it, and the page cannot know. It says so until the next day has started from these lists
+export const inside = day => sorted({ runs: day.base.filter(r => r.read) });
 export const start = (day, old, chosen = []) => change(day, '명단으로 시작', d => {
   if (d.runs.length) return false;
   Object.assign(d, { from: old.date, next: Math.max(d.next, old.next), kids: {}, runs: old.base.map(({ id, head, kids }) => ({ id, head, off: false, kids: kids.map(k => k[0]) })) });
