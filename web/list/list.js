@@ -122,7 +122,7 @@ export const stop = (day, id, off) => change(day, day.runs.find(r => r.id === id
 export const drop = (day, id) => day.runs.some(r => r.id === id && r.old && !r.kids.length) && !day.sent[id] && !day.copied?.runs[id] ? change(day, '차 빼기', d => { d.runs = d.runs.filter(r => r.id !== id); }) : null;
 // The texts she puts in, one for each van (vansIn), and her word on each. A text goes in only as the newest one of its van:
 //   'last'   it is the last one in the chat: from now on the chat says what hangs here
-//   'new'    it is newer than the chat: nothing of the van was sent today, or she has just written it
+//   'new'    it is newer than the chat: nothing of the van was sent today, or she has just written it. That a van does not go may then be of last week: without a list here it waits for one
 //   'later'  the chat has a later one: this one stays out, and the van waits for that one (old)
 //   'here'   what hangs here is later: this one stays out
 // Whoever stood in the van and is not in its text is lost until she decides. No step back leads behind what she said of the chat
@@ -134,7 +134,7 @@ export const paste = (day, texts, said = []) => {
       const word = said[i] ?? 'new'; let run = d.runs.find(r => r.id === places[i]); if (word === 'here') return;
       const fresh = !run; if (fresh) d.runs.push(run = { id: d.next++, head: t.head, off: false, kids: [] });
       if (word === 'later') { Object.assign(run, { off: false, old: true }); delete d.sent[run.id]; return; }
-      Object.assign(run, { head: t.head, off: !!t.off }); if (!t.off) delete run.old; else if (fresh) run.old = true; into.push({ t, run, word });
+      Object.assign(run, { head: t.head, off: !!t.off && !(said[i] === 'new' && (fresh || (run.old && !run.off))) }); if (!t.off) delete run.old; else if (fresh) run.old = true; into.push({ t, run, word });
     });
     // everybody gets down first, then everybody gets a place: a child that was moved is the same child
     const lists = into.filter(p => !p.t.off), down = new Map(lists.flatMap(({ run }) => run.kids.splice(0).map(id => [id, run]))), rows = lists.flatMap(({ t, run }) => t.lines.map(text => ({ text, run }))), parted = [];

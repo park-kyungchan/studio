@@ -189,6 +189,10 @@ test('a usual list that was read from a text is marked until the next day has st
   // a van that waited for its list gets it from a text on a day that began with last week's lists; one that does not go has no list to look at
   const none = put(L.empty(TUESDAY), '[바뀜] 4시30분 1호차\n⛔ 오늘 안 가요', 'last'); assert.deepEqual(says(none), []); assert.deepEqual(says(put(week(none), LATE, 'last')), [one]);
 });
+test('a van that did not go last week waits for its list today, and is never offered as not going', () => {
+  const OFF = '[바뀜] 5시 1호차\n⛔ 오늘 안 가요', day = put(L.empty(TUESDAY), LATE + '\n\n' + OFF, 'new'); assert.equal(is(day, five), 'old'); assert.ok(!run(day, five).off); assert.doesNotMatch(text(day), /⛔|5시/);
+  assert.equal(is(put(day, five + '\n이든(공부방)'), five), 'new'); assert.ok(run(put(L.empty(TUESDAY), OFF, 'last'), five).off, 'of today it counts'); assert.ok(run(put(open(), OFF), five).off, 'and so where its list hangs');
+});
 test('two vans in one text, one of which takes the time of the other, stay two vans', () => {
   let day = send(open('4시 1호차\n누리(정문)\n\n4시30분 1호차\n다솔(태권도)')); const [a, b] = day.runs.map(r => r.id); day = L.head(L.head(day, b, '5시 1호차'), a, '4시30분 1호차'); const sent = text(day), vans = L.vansIn(L.parse(sent).runs);
   assert.match(sent, /⏰ 시각: 4시 1호차 → 4시30분 1호차[^]*⏰ 시각: 4시30분 1호차 → 5시 1호차/); assert.deepEqual(vans.map(v => v.texts.map(t => [t.head, ...t.lines])), [[['4시30분 1호차', '누리(정문)']], [['5시 1호차', '다솔(태권도)']]]);
