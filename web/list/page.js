@@ -145,10 +145,11 @@ const foot = (...rows) => h('footer', {}, ui.say && h('p', { role: 'status', cla
 const lines = () => broken && h('p', { class: 'bad' }, '오늘 기록이 있는데 읽을 수 없어요. 새로 시작해도 그 기록은 지우지 않아요.');
 const pick = (o, i) => { const on = ui.picked.includes(o.key), b = button('pick', o.key, 'bit cut' + i % 5 + (on ? '' : ' paper'), h('b', {}, o.name ? L.front(o.name) : o.head), h('small', {}, (on ? '✓ 오늘도 ' : '') + o.say), o.name && h('i', {}, o.head)); b.setAttribute('aria-pressed', on); return b; };
 function drawStart() {                                                        // the lists of the day she starts from hang there already, on paper
-  const old = L.load(store, ui.old).day, only = L.onlyThen(old), as = L.start(L.empty(today()), old, ui.picked), scrolled = page.querySelector('.wall')?.scrollTop ?? 0;
+  const old = L.load(store, ui.old).day, only = L.onlyThen(old), inside = L.inside(old), as = L.start(L.empty(today()), old, ui.picked), scrolled = page.querySelector('.wall')?.scrollTop ?? 0;
   page.className = 'start';
   page.replaceChildren(head('오늘은 ' + short(today())), wallOf(lines(),
-    only.length > 0 && h('section', {}, h('h2', {}, short(old.date) + '에만 이랬어요'), h('p', {}, '오늘도 그러면 눌러 주세요'), h('div', { class: 'arm' }, only.map(pick))), h('ol', { inert: true }, L.sorted(as).map(r => hang(r, as)))),
+    only.length > 0 && h('section', {}, h('h2', {}, short(old.date) + '에만 이랬어요'), h('p', {}, '오늘도 그러면 눌러 주세요'), h('div', { class: 'arm' }, only.map(pick))),
+    inside.length > 0 && h('section', { class: 'inside' }, h('h2', {}, short(old.date) + '에 바뀐 글로 만든 명단이에요'), inside.map(({ head, lines }) => h('p', {}, h('b', {}, head), lines.map(l => h('span', {}, l)))), h('p', {}, '그날만 그랬으면 시작한 뒤에 고쳐 주세요. 그 전에 바뀐 것은 몰라요. 빠진 아이가 없는지 봐 주세요')), h('ol', { inert: true }, L.sorted(as).map(r => hang(r, as)))),
   foot(main('start', null, h('b', {}, short(old.date) + ' 명단으로 시작'), h('small', {}, ago(old.date) + ' · 차 ' + old.base.length + '대')), [button('view', 'other', '', '다른 날 명단'), button('view', 'paste', '', '글 붙여 넣기')]));
   page.querySelector('.wall').scrollTop = scrolled;
 }

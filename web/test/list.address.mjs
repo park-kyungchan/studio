@@ -32,8 +32,9 @@ for (const [name, ua, size] of [['chat-android', ANDROID + ' KAKAOTALK/26.11.0 (
   await put(chat[0]); await press('이대로 넣기'); await look('sent-today'); await press('차마다 달라요'); await press('더 나중 글이 있어요'); await press('더 나중 글이 있어요'); assert.match(await page.locator('label').innerText(), /4시 1호차, 5시 2호차, 채팅에 있는 마지막 글을/); await press('돌아가기'); await look('two-wait'); assert.match(await foot(), /차 2대는 채팅의 마지막 글이 필요해요/); assert.doesNotMatch(await wall(), /누리|마루/);
   // then all the others at once: of the three lists of one van she says which one is later
   await press('글 넣기'); for (const t of [chat[1], HAND, chat[2], chat[3]]) await put(t); assert.equal(await page.locator('.ask').count(), 1); assert.match(await page.locator('.ask h2').innerText(), /^4시 1호차, 어느 글이/); assert.ok(await page.locator('[data-do="ask"]').isDisabled()); await look('question'); await press(/^별하/); await look('answered');
-  await press('이대로 넣기'); await press('네, 모두 마지막'); await look('restored'); assert.match(await wall(), /4시 1호차\s+보냄\s+별하\s+정문\s+5시 2호차\s+오늘 안 가요/); assert.match(await foot(), /채팅과 똑같아요/);
-  await press('+ 차 글 붙여 넣기'); await put(HAND); await press('이대로 넣기'); await press('네, 마지막이에요'); assert.match(await foot(), /명단은 그대로예요/); await context.close(); }
+  await press('이대로 넣기'); await press('네, 모두 마지막'); await look('restored'); assert.match(await wall(), /4시 1호차\s+보냄\s+별하\s+정문\s+누리\s+안 타요\s+다솔\s+안 타요\s+5시 2호차\s+오늘 안 가요/, 'whom the corrections took out is in sight, also if the list by hand is the last'); assert.match(await foot(), /채팅과 똑같아요/);
+  await press('+ 차 글 붙여 넣기'); await put(HAND); await press('이대로 넣기'); await press('네, 마지막이에요'); assert.match(await foot(), /명단은 그대로예요/);
+  await context.clock.setSystemTime(new Date('2027-01-19T14:00:00+09:00')); await page.reload(); assert.match(await wall(), /바뀐 글로 만든 명단이에요\s+4시 1호차[^]*빠짐: 누리[^]*빠짐: 다솔[^]*별하[^]*누리[^]*다솔/); await look('the-week-after'); await context.close(); }
 
 // an Android phone: the browser and the icon on the home screen keep one store. First screen, the offer of the icon when all is sent, the second day
 const context = await phone(); let page = await open(context); await shot(page, 'first'); await make(page);

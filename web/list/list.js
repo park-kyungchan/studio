@@ -1,7 +1,8 @@
 // The van lists of one day. Pure: no screen, no clock of its own. README.md beside this file says how to extend it.
-// day = { v: 1, date, from, next, kids: { id: { text, state, of?, then? } }, runs: [{ id, head, off, old?, kids: [id] }], base, sent, copied, before, past }
+// day = { v: 1, date, from, next, kids: { id: { text, state, of?, then? } }, runs: [{ id, head, off, old?, top?, kids: [id] }], base, sent, copied, before, past }
 //   kids    one line as she wrote it. state: 'on' | 'off' (does not ride today; then: rode only on the day this one started from) | 'lost' (fell out of a list, she has not decided). Every kid stands in exactly one run, whatever its state
 //   old     the page has no list of this van that counts: she said that the chat has a later one, or none was ever put in. Only a text that she puts in ends it. Such a van shows no child, takes none, and its list is never offered as a text
+//   top     the lines on top of the corrected text that the usual list of this van was read from: that list has the changes of that day in it, see inside()
 //   base    the lists before the changes of today: [{ id, head, kids: [[id, text]] }]. The next same weekday starts from these; who only stays away stands in them too
 //   sent    { run id: snap() } the last text of that van in the chat, because she said so; copied: the text on the clipboard of which she has not said it yet
 export const KEY = 'studio-list/', DRAFT = 'studio-list-draft', BROKEN = 'studio-list-broken/';
@@ -14,22 +15,22 @@ const TIME = /(\d{1,2})(?:\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?|:(\d\d))/, HALF
 export const isHead = line => line.length <= 20 && !/[(（]/.test(line) && TIME.test(line) && (/\d\s*호/.test(line) || !clean(line.replace(TIME, '')));
 // two texts pasted one behind the other without a line break: 가온(정문)5시 2호차 is a child and the heading of the next van
 const apiece = raw => { const m = /^(.*[)）])(\d[^()（）]*)$/.exec(raw); return m && isHead(clean(m[2])) && van(m[2]) ? [m[1], m[2]] : [raw]; };
-// -> { runs: [{ head, lines, off, was, away, n }], stray: [line], cut: [head] }, one run for each list in the box
-//   off, was, away   what a corrected text says on top of its list: the van does not go; its time before; who was taken out and is on no other van    n  which text of the box it stands in
+// -> { runs: [{ head, lines, off, was, top, n }], stray: [line], cut: [head] }, one run for each list in the box
+//   off, was, top   what a corrected text says above its list: the van does not go; its time before; every line of it, as it stands    n  which text of the box it stands in
 //   stray  lines above the first heading, or under one whose time cannot be read: nobody knows their van    cut  a top without its list
 export function parse(text) {
   const runs = [], stray = [], cut = []; let run = null, tops = [], top = null, n = 0;
   const close = () => { cut.push(...tops.map(t => t.head)); tops = []; top = run = null; n++; };
   for (const raw of String(text ?? '').replace(/(\S)(?=\[(?:늦게 )?바뀜\] )/gu, '$1\n').split(/\r\n|[\n\r\u{2028}\u{2029}]/u).flatMap(apiece)) {
     let line = clean(raw); if (FROM_PC.test(line)) { close(); line = clean(line.replace(FROM_PC, '')); }
-    const [, head] = TOP.exec(line) ?? [], [, sign, rest] = /^(❌|⏰)[^:]*: (.+)/u.exec(line) ?? [];
-    if (head) { if (run) close(); tops.push(top = { head, away: [] }); continue; }
-    if (sign === '⏰' && top) top.was = rest.split(' → ')[0]; if (sign === '❌' && !/ → /.test(rest)) (top?.away ?? stray).push(rest);
-    if (/^⛔/u.test(line) && top) { runs.push({ head: top.head, lines: [], off: true, was: top.was, away: [], n }); tops = tops.filter(t => t !== top); }
+    const [, head] = TOP.exec(line) ?? [], [, sign, rest] = /^(❌|⏰)[^:]*: (.+?)(?: → .+)?$/u.exec(line) ?? [];
+    if (head) { if (run) close(); tops.push(top = { head, top: [] }); continue; }
+    if (sign === '⏰' && top) top.was = rest; if (sign === '❌' && !top) stray.push(rest); if (top && !run && /^[❌⭕✏⏰↕]/u.test(line)) top.top.push(line);
+    if (/^⛔/u.test(line) && top) { runs.push({ head: top.head, lines: [], off: true, was: top.was, top: [], n }); tops = tops.filter(t => t !== top); }
     if (!line || OURS.test(line)) continue;
     if (!isHead(line)) { if (HALF_HEAD(line)) run = null; (run ? run.lines : stray).push(line); continue; }
     const own = tops.find(t => sameRun(t.head, line)); if (!own && top) close(); tops = tops.filter(t => t !== own);
-    runs.push(run = { head: line, lines: [], off: false, was: own?.was, away: own?.away ?? [], n });
+    runs.push(run = { head: line, lines: [], off: false, was: own?.was, top: own?.top ?? [], n });
   }
   close(); return { runs, stray, cut };
 }
@@ -47,10 +48,10 @@ const agree = (a, b) => says(a) === says(b);
 export function vansIn(runs, answers = {}) {
   const vans = [], of = (r, ok) => vans.find(v => v.texts.some(t => ok(t, r)));
   for (const r of runs) {
-    const v = of(r, (t, r) => sameRun(t.head, r.head)) ?? of(r, (t, r) => t.n !== r.n && (sameRun(t.head, r.was) || sameRun(t.was, r.head))) ?? vans[vans.push({ texts: [] }) - 1], had = v.texts.find(t => agree(t, r));
-    if (had) had.away = [...had.away, ...r.away]; else v.texts.push({ ...r });
+    const v = of(r, (t, r) => sameRun(t.head, r.head)) ?? of(r, (t, r) => t.n !== r.n && (sameRun(t.head, r.was) || sameRun(t.was, r.head))) ?? vans[vans.push({ texts: [], top: new Set() }) - 1];
+    for (const line of r.top) v.top.add(line); if (!v.texts.some(t => agree(t, r))) v.texts.push({ ...r });
   }
-  for (const v of vans) { v.key = JSON.stringify(v.texts.map(says).sort()); v.is = v.texts.length > 1 ? v.texts.find(t => says(t) === answers[v.key]) : v.texts[0]; for (const t of v.texts) t.rival = v.texts.length > 1; }
+  for (const v of vans) { v.key = JSON.stringify(v.texts.map(says).sort()); v.is = v.texts.length > 1 ? v.texts.find(t => says(t) === answers[v.key]) : v.texts[0]; for (const t of v.texts) Object.assign(t, { rival: v.texts.length > 1, top: [...v.top] }); }             // whichever counts, all that the tops say of the van is kept
   return vans;
 }
 // the van that hangs here already for a text
@@ -147,11 +148,14 @@ export const paste = (day, texts, said = []) => {
     const gone = (text, run) => words(text).filter(w => !rows.some(r => (r.run === run || r.fresh) && tail(r.text) === tail(text) && words(r.text).includes(w))), fell = state => state === 'on' ? 'lost' : state;
     for (const { id, run, text, was } of parted) { const some = gone(was.text, run); if (some.length) d.kids[born(d, only(was.text, some), run.id, null, fell(was.state))].of = { id, was: was.text, rest: text }; }
     for (const [id, run] of down) { const kid = d.kids[id], some = gone(kid.text, run); if (!some.length) { delete d.kids[id]; continue; } Object.assign(kid, { text: only(kid.text, some), state: fell(kid.state) }); run.kids.push(id); }
-    // whom the text itself names as taken out stays away: a hook in sight, and in the usual list
-    for (const { t, run } of lists) for (const text of t.away ?? []) { const same = Object.keys(d.kids).map(Number).filter(id => d.kids[id].text === text), here = same.find(id => run.kids.includes(id) && d.kids[id].state === 'lost'); if (here) d.kids[here].state = 'off'; else if (!same.length) born(d, text, run.id, null, 'off'); }
+    // whom the top names as taken out: a hook in sight; who went over to a van whose list does not have the child: on the floor. Both are in the usual list
+    for (const { t, run } of lists) for (const line of t.top ?? []) {
+      const [, text, over] = /^❌[^:]*: (.+?)( → .+)?$/u.exec(line) ?? []; if (!text) continue; const is = Object.keys(d.kids).map(Number).filter(id => tail(d.kids[id].text) === tail(text) && !missing(text, d.kids[id].text).length), here = is.find(id => run.kids.includes(id) && d.kids[id].state === 'lost');
+      if (!is.length) born(d, text, run.id, null, over ? 'lost' : 'off'); else if (here && !over) d.kids[here].state = 'off';
+    }
     for (const { t, run, word } of into) {
       if (word === 'last') d.sent[run.id] = snap(d, run); else if (t.rival || (d.sent[run.id] && agree(d.sent[run.id], t))) delete d.sent[run.id];             // the one she did not choose may be the last one in the chat, or the page took this one for it
-      const usual = d.base.find(r => r.id === run.id); if (usual ? !usual.kids.length : !d.from) { d.base = d.base.filter(r => r !== usual); const list = whole(d, run); d.base.push({ ...list, kids: list.kids.filter(([id]) => !inBase(d, id)) }); }             // who came over from another usual list stays in that one
+      const usual = d.base.find(r => r.id === run.id); if (usual ? !usual.kids.length : !d.from) { if (t.top?.length) run.top = t.top; d.base = d.base.filter(r => r !== usual); const list = whole(d, run); d.base.push({ ...list, kids: list.kids.filter(([id]) => !inBase(d, id)) }); }             // who came over from another usual list stays in that one
     }
   });
   return said.some(word => word === 'last' || word === 'later') ? { ...next, past: [] } : next;
@@ -234,6 +238,8 @@ export function onlyThen(day) {
   }
   return [...items.values()].map(i => ({ ...i, say: i.say.join(', ') }));
 }
+// The usual list of a van that was read from a corrected text has the changes of that day in it: the page only says which, and she decides after the start. Who was taken out is in the list again, but nobody knows at which place
+export const inside = day => sorted(day).filter(r => r.top).map(r => ({ head: r.head, lines: r.top.map(l => l + (day.base.find(b => b.id === r.id)?.kids.some(k => l.startsWith('❌ 빠짐: ' + k[1])) ? ' (명단에 있어요. 자리를 봐 주세요)' : '')) }));
 export const start = (day, old, chosen = []) => change(day, '명단으로 시작', d => {
   if (d.runs.length) return false;
   Object.assign(d, { from: old.date, next: Math.max(d.next, old.next), kids: {}, runs: old.base.map(({ id, head, kids }) => ({ id, head, off: false, kids: kids.map(k => k[0]) })) });
