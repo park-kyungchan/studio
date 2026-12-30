@@ -1,0 +1,58 @@
+name: list-publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full 40-character lowercase hex commit SHA on main
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: list-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build public set from commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+          case "$COMMIT" in
+            ''|*[!0-9a-f]*) echo "commit must be 40 lowercase hex characters" >&2; exit 1 ;;
+          esac
+          test "${#COMMIT}" -eq 40 || { echo "commit must be 40 lowercase hex characters" >&2; exit 1; }
+          git merge-base --is-ancestor "$COMMIT" HEAD
+          rm -rf "$RUNNER_TEMP/src" "$RUNNER_TEMP/public"
+          mkdir -p "$RUNNER_TEMP/src"
+          git archive "$COMMIT" web/list | tar -x -C "$RUNNER_TEMP/src"
+          deploy/list-public "$RUNNER_TEMP/src/web/list" "$RUNNER_TEMP/public"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/public
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment: github-pages
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

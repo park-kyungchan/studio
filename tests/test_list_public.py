@@ -1,0 +1,253 @@
+"""Tests for deploy/list-public and .github/workflows/list-publish.yml."""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "deploy" / "list-public"
+WEB_LIST = ROOT / "web" / "list"
+WORKFLOW = ROOT / ".github" / "workflows" / "list-publish.yml"
+
+EXPECTED_TEN = (
+    "sw.js",
+    "kept.js",
+    "index.html",
+    "page.js",
+    "list.css",
+    "list.js",
+    "door.js",
+    "list.webmanifest",
+    "icon-192.png",
+    "icon-512.png",
+)
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_kept(folder, files_map, version="testversion1"):
+    text = (
+        "// test kept.js\n"
+        "self.KEPT = " + json.dumps({"version": version, "files": files_map}, indent=1) + ";\n"
+    )
+    (folder / "kept.js").write_text(text, encoding="utf-8")
+
+
+def _read_kept(folder):
+    text = (folder / "kept.js").read_text(encoding="utf-8")
+    return json.loads(text[text.index("{") : text.rindex("}") + 1])
+
+
+def _run(src, dst):
+    return subprocess.run(
+        [str(SCRIPT), str(src), str(dst)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+class ListPublicTests(unittest.TestCase):
+    def _copy_web_list(self, tmp):
+        src = Path(tmp) / "src"
+        shutil.copytree(WEB_LIST, src)
+        return src
+
+    def test_repo_web_list_publishes_exact_ten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "public"
+            done = _run(WEB_LIST, dst)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(set(os.listdir(dst)), set(EXPECTED_TEN))
+            for name in EXPECTED_TEN:
+                self.assertEqual((dst / name).read_bytes(), (WEB_LIST / name).read_bytes(), name)
+            lines = done.stdout.strip().splitlines()
+            expected_version = _read_kept(WEB_LIST)["version"]
+            self.assertEqual(lines[-1], f"version {expected_version}")
+            printed = {}
+            for line in lines[:-1]:
+                digest, name = line.split("  ", 1)
+                printed[name] = digest
+            self.assertEqual(set(printed), set(EXPECTED_TEN))
+            for name in EXPECTED_TEN:
+                self.assertEqual(printed[name], _sha256((WEB_LIST / name).read_bytes()), name)
+
+    def test_refuses_extra_allowed_looking_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            meta = _read_kept(src)
+            meta["files"]["README.md"] = _sha256((src / "README.md").read_bytes())
+            _write_kept(src, meta["files"], meta["version"])
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("README.md", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_parent_traversal_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            outside = Path(tmp) / "outside.txt"
+            outside.write_bytes(b"secret")
+            meta = _read_kept(src)
+            meta["files"]["../outside.txt"] = _sha256(b"secret")
+            _write_kept(src, meta["files"], meta["version"])
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("../outside.txt", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_one_byte_changed_in_page_js(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            page = bytearray((src / "page.js").read_bytes())
+            page[-1] ^= 1
+            (src / "page.js").write_bytes(bytes(page))
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("page.js", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            (src / "door.js").unlink()
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("door.js", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_symlink_list_css(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            real = Path(tmp) / "real.css"
+            real.write_bytes((src / "list.css").read_bytes())
+            (src / "list.css").unlink()
+            os.symlink(real, src / "list.css")
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("list.css", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_weakened_csp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            html = (src / "index.html").read_text(encoding="utf-8")
+            self.assertIn("default-src 'none'; ", html)
+            (src / "index.html").write_text(html.replace("default-src 'none'; ", "", 1), encoding="utf-8")
+            meta = _read_kept(src)
+            meta["files"]["index.html"] = _sha256((src / "index.html").read_bytes())
+            _write_kept(src, meta["files"], meta["version"])
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("index.html", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_existing_destination_and_keeps_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "public"
+            dst.mkdir()
+            marker = dst / "keep.txt"
+            marker.write_text("unchanged", encoding="utf-8")
+            done = _run(WEB_LIST, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertTrue(dst.is_dir())
+            self.assertEqual(os.listdir(dst), ["keep.txt"])
+            self.assertEqual(marker.read_text(encoding="utf-8"), "unchanged")
+
+    def test_accepts_earlier_six_file_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            omitted = ("door.js", "list.webmanifest", "icon-192.png", "icon-512.png")
+            meta = _read_kept(src)
+            for name in omitted:
+                (src / name).unlink()
+                meta["files"].pop(name, None)
+            _write_kept(src, meta["files"], "olderversion")
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            expected = set(EXPECTED_TEN) - set(omitted)
+            self.assertEqual(set(os.listdir(dst)), expected)
+            for name in expected:
+                self.assertEqual((dst / name).read_bytes(), (src / name).read_bytes(), name)
+            self.assertEqual(done.stdout.strip().splitlines()[-1], "version olderversion")
+
+
+class ListPublishWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.text = WORKFLOW.read_text(encoding="utf-8")
+        self.lines = self.text.splitlines()
+
+    def test_only_workflow_dispatch_trigger(self):
+        on_idx = self.lines.index("on:")
+        triggers = []
+        for line in self.lines[on_idx + 1 :]:
+            if line and not line.startswith(" "):
+                break
+            m = re.match(r"^  ([A-Za-z_][A-Za-z0-9_-]*):", line)
+            if m:
+                triggers.append(m.group(1))
+        self.assertEqual(triggers, ["workflow_dispatch"])
+
+    def test_uses_pinned_to_40_hex(self):
+        uses = []
+        for line in self.lines:
+            m = re.search(r"\buses:\s*(\S+)", line)
+            if m:
+                uses.append(m.group(1))
+        self.assertGreaterEqual(len(uses), 3)
+        for ref in uses:
+            self.assertRegex(ref, r"^[^@\s]+@[0-9a-f]{40}$", ref)
+
+    def test_no_secrets_and_only_expected_write_permissions(self):
+        self.assertNotIn("secrets.", self.text)
+        write_lines = [line.strip() for line in self.lines if ": write" in line]
+        self.assertEqual(sorted(write_lines), ["id-token: write", "pages: write"])
+
+    def test_both_jobs_guarded_by_main_ref(self):
+        jobs_idx = self.lines.index("jobs:")
+        job_lines = self.lines[jobs_idx + 1 :]
+        guard_count = sum(1 for line in job_lines if "refs/heads/main" in line)
+        self.assertEqual(guard_count, 2)
+
+    def test_no_expression_inside_run_blocks(self):
+        in_run = False
+        run_indent = 0
+        for line in self.lines:
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+            if in_run:
+                if stripped and indent <= run_indent:
+                    in_run = False
+                else:
+                    self.assertNotIn("${{", line, f"expression in run block: {line}")
+                    continue
+            if re.match(r"^(?:-\s+)?run:\s*", stripped):
+                self.assertNotIn("${{", stripped, f"expression on run line: {line}")
+                if stripped.endswith("|") or stripped.endswith(">"):
+                    in_run = True
+                    run_indent = indent
+
+
+if __name__ == "__main__":
+    unittest.main()

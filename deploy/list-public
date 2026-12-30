@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Copy the fixed public set of web/list into a new directory after verifying it."""
+import hashlib
+import json
+import os
+import shutil
+import stat
+import sys
+
+ALLOWED = (
+    "sw.js",
+    "kept.js",
+    "index.html",
+    "page.js",
+    "list.css",
+    "list.js",
+    "door.js",
+    "list.webmanifest",
+    "icon-192.png",
+    "icon-512.png",
+)
+REQUIRED = ("index.html", "page.js", "list.css", "list.js")
+CSP = (
+    "content=\"default-src 'none'; script-src 'self'; style-src 'self'; "
+    "worker-src 'self'; img-src 'self'; manifest-src 'self'; "
+    "base-uri 'none'; form-action 'none'\""
+)
+
+
+class Refusal(Exception):
+    def __init__(self, target, reason):
+        self.target = target
+        self.reason = reason
+
+
+def _no_dups(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key {k}")
+        out[k] = v
+    return out
+
+
+def _read_regular(folder, name):
+    path = os.path.join(folder, name)
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise Refusal(name, f"missing or unreadable ({exc.strerror or exc})")
+    if not stat.S_ISREG(st.st_mode):
+        raise Refusal(name, "not a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise Refusal(name, f"cannot open safely ({exc.strerror or exc})")
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _publish(src, dst):
+    if os.path.lexists(dst):
+        raise Refusal(dst, "destination already exists")
+    kept_raw = _read_regular(src, "kept.js")
+    try:
+        kept_text = kept_raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refusal("kept.js", "not valid UTF-8")
+    start, end = kept_text.find("{"), kept_text.rfind("}")
+    if start < 0 or end <= start:
+        raise Refusal("kept.js", "missing JSON object")
+    try:
+        meta = json.loads(kept_text[start : end + 1], object_pairs_hook=_no_dups)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise Refusal("kept.js", f"invalid JSON ({exc})")
+    if not isinstance(meta, dict):
+        raise Refusal("kept.js", "JSON root must be an object")
+    version = meta.get("version")
+    files = meta.get("files")
+    if not isinstance(version, str) or not version or "\n" in version or "\r" in version:
+        raise Refusal("kept.js", "invalid version")
+    if not isinstance(files, dict):
+        raise Refusal("kept.js", "files must be an object")
+    for name in files:
+        if name not in ALLOWED:
+            raise Refusal(name, "not in allowed set")
+    for name in REQUIRED:
+        if name not in files:
+            raise Refusal(name, "required file missing from kept.js")
+
+    order = list(dict.fromkeys(("sw.js", "kept.js", *files.keys())))
+    payload = {}
+    digests = {}
+    for name in order:
+        data = kept_raw if name == "kept.js" else _read_regular(src, name)
+        digest = _sha256(data)
+        if name in files:
+            expected = files[name]
+            if not isinstance(expected, str) or digest != expected:
+                raise Refusal(name, "sha256 mismatch")
+        if name == "index.html" and CSP not in data.decode("utf-8", errors="replace"):
+            raise Refusal(name, "missing required content security policy")
+        payload[name] = data
+        digests[name] = digest
+
+    try:
+        os.mkdir(dst)
+    except FileExistsError:
+        raise Refusal(dst, "destination already exists")
+    except OSError as exc:
+        raise Refusal(dst, f"cannot create directory ({exc.strerror or exc})")
+    try:
+        for name in order:
+            out_path = os.path.join(dst, name)
+            with open(out_path, "wb") as fh:
+                fh.write(payload[name])
+        if set(os.listdir(dst)) != set(order):
+            raise Refusal(dst, "written file set mismatch")
+        for name in order:
+            written = _read_regular(dst, name)
+            if _sha256(written) != digests[name]:
+                raise Refusal(name, "read-back sha256 mismatch")
+    except Refusal:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise
+    except OSError as exc:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise Refusal(dst, f"write failed ({exc.strerror or exc})")
+
+    for name in order:
+        print(f"{digests[name]}  {name}")
+    print(f"version {version}")
+
+
+def main(argv):
+    try:
+        if len(argv) != 3:
+            raise Refusal("usage", "expected <src> <new-dir>")
+        _publish(argv[1], argv[2])
+    except Refusal as exc:
+        target = str(exc.target).replace("\n", " ").replace("\r", " ")
+        reason = str(exc.reason).replace("\n", " ").replace("\r", " ")
+        sys.stderr.write(f"{target}: {reason}\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
