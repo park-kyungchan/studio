@@ -94,7 +94,7 @@ const rail = () => h('nav', { 'aria-label': '시각' }, [...new Set(L.sorted(day
 const wallOf = (...inside) => { const now = new Date(), e = h('div', { class: 'wall' }, inside); e.style.setProperty('--sun', Math.max(-8, Math.min(12, (now.getHours() - 14) * 3 + now.getMinutes() / 20)) + 'px'); return e; };
 // one sentence for all vans whose usual list came out of a text, on the day itself and where the next one starts
 const fromText = d => { const vans = L.inside(d); return vans.length > 0 && h('section', { class: 'inside' }, h('p', {}, h('b', {}, vans.map((r, i) => [i > 0 && ', ', h('span', {}, r.head)])), '넣은 글로 만든 명단이라 하루만 바뀐 것도 들어 있을 수 있어요. 아이가 다 있는지, 차가 맞는지 한 번 봐 주세요'), vans.filter(r => r.read.length).map(r => h('p', {}, vans.length > 1 && h('b', {}, r.head), r.read.map(l => h('span', {}, l))))); };
-const jump = id => { const wall = page.querySelector('.wall'); wall.scrollTop = page.querySelector('[data-run="' + id + '"]').offsetTop; };
+const jump = id => { const wall = page.querySelector('.wall'), run = page.querySelector('[data-run="' + id + '"]'); wall.scrollTop = run.offsetTop + run.parentNode.offsetTop - 14; };             // what stands above the vans counts too; 14: the edge of the wall
 function drawDay() {
   const placing = ui.dock?.is === 'place', was = page.className, lost = L.lost(day), scrolled = page.querySelector('.wall')?.scrollTop, now = new Date();
   if (placing && was === 'day') ui.at = scrolled; else if (was === 'day') ui.at = null;
