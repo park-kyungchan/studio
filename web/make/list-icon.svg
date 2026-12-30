@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+ <!-- the icon of web/list: one van on its wire with two children, in the colours of list.css. What counts stays inside the middle circle, which every phone shows -->
+ <rect width="512" height="512" fill="#dfe9ec"/>
+ <path d="M190 0h150L222 512H72zM372 0h52L306 512h-52z" fill="#fff6dc"/>
+ <path d="M256 0v150" stroke="#15171c" stroke-width="12"/>
+ <g transform="rotate(-5 256 150)">
+  <path d="M112 146h226c38 0 62 30 62 66v24c0 14-10 24-24 24H112c-14 0-24-10-24-24v-66c0-14 10-24 24-24z" fill="#c62f1a"/>
+  <path d="M322 168h16c22 0 36 16 38 40h-66z" fill="#fff"/>
+  <g fill="#15171c"><circle cx="156" cy="260" r="27"/><circle cx="334" cy="260" r="27"/></g><g fill="#c9ced3"><circle cx="156" cy="260" r="9"/><circle cx="334" cy="260" r="9"/></g>
+ </g>
+ <g transform="rotate(-5 256 306)"><path d="M112 306h288M170 306v34M342 306v24" stroke="#15171c" stroke-width="12" fill="none"/></g>
+ <ellipse cx="173" cy="384" rx="62" ry="36" transform="rotate(-4 173 384)" fill="#c62f1a"/>
+ <ellipse cx="340" cy="358" rx="60" ry="36" transform="rotate(5 340 358)" fill="#ffc400"/>
+</svg>

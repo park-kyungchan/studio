@@ -1,6 +1,6 @@
 // node --test web/test/list.test.mjs    Every child here is invented.
 import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import path from 'node:path';
-import * as L from '../list/list.js'; import { LIST, kept } from '../make/list-kept.mjs';
+import * as L from '../list/list.js'; import * as D from '../list/door.js'; import { LIST, kept } from '../make/list-kept.mjs';
 
 const TEXT = '4시30분 1호차\n누리(101동엄마)\n다솔(태권도)\n가온 소담(203동할머니)\n\n4시30분 2호차\n하람(정문)\n새론(105동)\n\n5시 1호차\n이든(공부방)';
 const TUESDAY = '2027-01-05', NEXT = '2027-01-12', at = new Date('2027-01-05T14:00:00');
@@ -125,5 +125,19 @@ test('a record that cannot be read is said to be there; a save counts only when 
   for (const bad of ['{', 'null', '{"v":2}', JSON.stringify({ ...day, date: NEXT }), JSON.stringify({ ...day, runs: [] })]) assert.ok(L.load(memory({ [L.KEY + TUESDAY]: bad }), TUESDAY).broken, bad);
   const kept = memory({ [L.KEY + TUESDAY]: '{' }); assert.ok(L.aside(kept, TUESDAY, 7)); assert.equal(kept.getItem(L.BROKEN + 7), '{'); assert.equal(L.aside({ ...kept, setItem() { throw new Error('full'); } }, TUESDAY, 8), false, 'without a copy it stays where it is');
   assert.equal(L.save({ setItem() {}, getItem: () => null }, day), false); assert.ok(L.load({ getItem() { throw new Error('shut'); } }, TUESDAY).broken);
+});
+test('a window that would lose her lists leads her on; every other one lets her begin', () => {
+  const droid = 'Mozilla/5.0 (Linux; Android 16; SM-S931N', apple = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) ', at = 'https://a.example/';
+  for (const [ua, is] of [[droid + '; wv) Chrome/143 Mobile Safari/537.36 KAKAOTALK/26.11.0 (INAPP)', 'chat'], [droid + '; wv) Chrome/143 Mobile Safari/537.36', 'chat'], [apple + 'Mobile/22H20 KAKAOTALK 26.11.0', 'chat'], [apple + 'Mobile/22H20 Safari Line/15.1.0', 'chat'], [apple + 'Mobile/22H20', 'chat'],
+    [apple + 'Version/18.7 Mobile/15E148 Safari/604.1', 'tab'], [apple + 'CriOS/143.0 Mobile/15E148 Safari/604.1', 'tab'], [droid + ') AppleWebKit/537.36 Chrome/143 Mobile Safari/537.36', 'home'], [droid + ') AppleWebKit/537.36 SamsungBrowser/29.0 Chrome/136 Mobile Safari/537.36', 'home'], ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/143 Safari/537.36', 'home']]) assert.equal(D.place(ua, false), is, ua);
+  assert.equal(D.place(apple + 'Mobile/15E148', true), 'home', 'from the icon of an iPhone'); assert.equal(D.out(droid + ') KAKAOTALK', at), 'kakaotalk://web/openExternal?url=https%3A%2F%2Fa.example%2F'); assert.equal(D.out(droid + '; wv)', at), 'intent://a.example/#Intent;scheme=https;end'); assert.equal(D.out(apple + 'Line/15', at), null);
+});
+test('a phone that lost everything gets the lists back from the chat: the last texts, corrections among them', () => {
+  let day = send(open()); day = send(L.off(day, kid(day, '누리'))); day = L.move(day, kid(day, '하람'), run(day, '5시 1호차').id); const last = L.textOf(day, day.runs.map(r => r.id)), again = L.paste(L.empty(TUESDAY), L.parse(last).runs);
+  assert.match(last, /^\[바뀜\]/); assert.deepEqual(L.parse(last).stray, []); assert.equal(text(again), L.textOf(send(day), day.runs.map(r => r.id)));
+});
+test('two texts pasted without a line break are two vans; the answer that a text was sent today can be taken back', () => {
+  assert.deepEqual(L.parse('4시 1호차\n가온(정문)5시 2호차\n마루(201동)').runs, [{ head: '4시 1호차', lines: ['가온(정문)'] }, { head: '5시 2호차', lines: ['마루(201동)'] }]); assert.equal(L.parse('4시 1호차\n가온(정문) 5시 2호차').runs[0].lines.length, 1, 'a note behind a gap stays a note');
+  const day = open(), all = day.runs.map(r => r.id), heard = L.heard(day, all); assert.equal(L.toSend(heard).ids.length, 0); assert.deepEqual(L.toSend(L.untold(heard)).ids, all); assert.equal(L.untold(heard).copied, null);
 });
 test('the phone keeps the files as they are now', () => assert.equal(fs.readFileSync(path.join(LIST, 'kept.js'), 'utf8'), kept(), 'run: node web/make/list-kept.mjs'));

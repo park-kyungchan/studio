@@ -11,10 +11,12 @@ const FROM_PC = /^\[[^\]]+\] \[(?:오전|오후) \d{1,2}:\d\d\] ?/;             
 const NOBODY = '(타는 아이 없어요)', OURS = /^(?:\[(?:늦게 )?바뀜\]|❌|⭕|✏️|⏰|⛔|↕️|\(타는 아이 없어요\)|-{5,})/u;     // what textOf() wrote on top of an earlier text
 const TIME = /(\d{1,2})(?:\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?|:(\d\d))/, HALF_HEAD = line => /\d\s*호차/.test(line) && !/[(（]/.test(line);
 export const isHead = line => line.length <= 20 && !/[(（]/.test(line) && TIME.test(line) && (/\d\s*호/.test(line) || !clean(line.replace(TIME, '')));
+// two texts pasted one behind the other without a line break: 가온(정문)5시 2호차 is a child and the heading of the next van
+const apiece = raw => { const m = /^(.*[)）])(\d[^()（）]*)$/.exec(raw); return m && isHead(clean(m[2])) && van(m[2]) ? [m[1], m[2]] : [raw]; };
 // -> { runs: [{ head, lines }], stray: [line] }; stray: lines above the first heading, or under one whose time cannot be read: nobody knows their van
 export function parse(text) {
   const runs = [], stray = []; let run = null;
-  for (const raw of String(text ?? '').split(/\r\n|[\n\r\u2028\u2029]/)) {
+  for (const raw of String(text ?? '').split(/\r\n|[\n\r\u2028\u2029]/).flatMap(apiece)) {
     let line = clean(raw); if (FROM_PC.test(line)) { run = null; line = clean(line.replace(FROM_PC, '')); }
     if (!line || OURS.test(line)) continue;
     if (isHead(line)) runs.push(run = { head: line, lines: [] }); else { if (HALF_HEAD(line)) run = null; (run ? run.lines : stray).push(line); }
@@ -146,7 +148,7 @@ export function textOf(day, ids, now) {
 export const copied = (day, ids, now) => ({ ...day, before: null, copied: { at: now.toISOString(), text: textOf(day, ids, now), runs: Object.fromEntries(day.runs.filter(r => ids.includes(r.id)).map(r => [r.id, snap(day, r)])) } });
 export const told = (day, yes) => day.copied && { ...day, sent: yes ? { ...day.sent, ...day.copied.runs } : day.sent, copied: null, before: yes ? { sent: day.sent, copied: day.copied } : null };
 // she pasted what stands in the chat already
-export const heard = (day, ids) => ({ ...day, sent: { ...day.sent, ...Object.fromEntries(day.runs.filter(r => ids.includes(r.id)).map(r => [r.id, snap(day, r)])) } });
+export const heard = (day, ids) => ({ ...day, before: { sent: day.sent, copied: null }, sent: { ...day.sent, ...Object.fromEntries(day.runs.filter(r => ids.includes(r.id)).map(r => [r.id, snap(day, r)])) } });
 export const untold = day => day.before && { ...day, ...day.before, before: null };
 export const minutesTo = (run, now) => { const at = minutes(run.head); return at == null ? null : at - now.getHours() * 60 - now.getMinutes(); };
 
