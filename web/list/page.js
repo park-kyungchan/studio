@@ -69,7 +69,7 @@ const DOCK = {
   also: ({ id }) => asked(L.holder(day, id).head + '에도 있어요', day.kids[id].text, [main('off', id, '거기도 안 타요'), button('close', null, '', '거기는 타요')]),
   all: ({ ids }) => asked('모두 어떻게 할까요?', ids.map(id => L.front(day.kids[id].text)).join(', '), [main('allTo', null, '모두 한 차로'), button('allOff', ids, '', '모두 안 타요'), close()]),
   allTo: () => [h('h2', {}, '모두 어느 차에 타요?'), vans('together', null, close())],
-  heard: ({ ids }) => asked('오늘 이 글을 채팅에 보내셨어요?', null, [button('heard', ids, '', '오늘 보냈어요'), main('close', null, '아직 안 보냈어요')]),
+  heard: ({ ids }) => asked('오늘 이 글을 ' + (ids.length > 1 ? '모두 ' : '') + '채팅에 보내셨어요?', null, [button('heard', ids, '', '오늘 보냈어요'), main('close', null, '아직 안 보냈어요')]),
   run({ run: id, at }) {
     const run = day.runs.find(r => r.id === id), was = L.minutes(run.head), now = at ?? was;
     if (run.off) return [h('h2', {}, run.head), h('p', {}, '오늘 안 가요'), h('div', {}, main('stop', { id, off: false }, '다시 가요'), close())];
@@ -122,7 +122,7 @@ function known() {                                                            //
 }
 
 // ---- before the first list: a window that would lose it leads her on. What was hung inside the chat falls; the home screen of an iPhone is a hook of its own
-const doored = () => here === 'chat' || here === 'tab' && !ui.stay && !day.runs.length && !L.earlier(store, '9').length;
+const doored = () => here === 'chat' || here === 'tab' && !ui.stay && !day.runs.length && !L.earlier(store, '9').length && !drafted();
 function drawDoor() {
   page.className = 'door ' + here; page.replaceChildren(head('오늘 명단'), ...(here === 'chat' ? inChat() : inTab()));
 }
@@ -135,7 +135,7 @@ function inChat() {
 function inTab() {
   const step = (look, title, small) => h('li', {}, h('i', { class: look, 'aria-hidden': 'true' }, look === 'icon' && h('img', { src: 'icon-192.png', alt: '' })), h('span', {}, h('b', {}, title), h('small', {}, small)));
   return [wallOf(h('section', {}, h('h2', {}, '홈 화면에 추가해서 쓰세요'), h('p', {}, h('b', {}, '이미 있으면 홈 화면에서 여세요.'), ' 그 명단은 여기서 안 보여요.'), h('p', {}, '인터넷 창에 둔 명단은 7일 동안 안 열면 아이폰이 지울 수 있어요.')),
-    h('ol', { class: 'steps' }, step('share', '사파리 막대에서 공유를 눌러요', '안 보이면 ⋯ 안에 있어요'), step('plus', '‘홈 화면에 추가’, 그다음 ‘추가’', '안 보이면 아래로 내려 보세요'), step('icon', '홈 화면에서 ‘오늘 명단’을 열어요', '거기서 시작하면 돼요'))),
+    h('ol', { class: 'steps' }, step('share', '화면 막대에서 공유를 눌러요', '안 보이면 ⋯ 안에 있어요'), step('plus', '‘홈 화면에 추가’, 그다음 ‘추가’', '안 보이면 아래로 내려 보세요'), step('icon', '홈 화면에서 ‘오늘 명단’을 열어요', '거기서 시작하면 돼요'))),
   foot(button('stay', null, 'plain', '여기서 새로 시작하기'))];
 }
 
@@ -156,7 +156,9 @@ function drawOther() {
   page.className = 'start';
   page.replaceChildren(head('어느 날 명단으로 할까요?'), h('div', { class: 'form' }, L.earlier(store, today()).slice(0, 40).map(d => { const got = L.load(store, d).day; return got ? got.base.length > 0 && button('old', d, 'wide', short(d) + ' · ' + ago(d)) : h('p', { class: 'bad' }, short(d) + ' 기록은 읽을 수 없어요'); })), foot(button('view', 'day', '', '돌아가기')));
 }
-const typed = () => page.querySelector('#text')?.value ?? '', draft = t => { try { localStorage.setItem(L.DRAFT, t); } catch { /* only a help */ } }, drafted = () => { try { return localStorage.getItem(L.DRAFT) ?? ''; } catch { return ''; } };
+const typed = () => page.querySelector('#text')?.value ?? '', draft = t => { try { localStorage.setItem(L.DRAFT, t && today() + '\n' + t); } catch { /* only a help */ } };
+// only of today: the texts of a Saturday must not stand under the question for those of a Monday
+const drafted = () => { try { const [date, ...lines] = (localStorage.getItem(L.DRAFT) ?? '').split('\n'); return date === today() ? lines.join('\n') : ''; } catch { return ''; } };
 function drawPaste() {
   page.className = 'start';
     const name = DAYS[L.weekday(today())], first = !day.runs.length && !ui.old, last = first && L.earlier(store, today()).find(d => L.load(store, d).day?.base.length);
@@ -165,11 +167,12 @@ function drawPaste() {
   drawRead();
 }
 function drawRead() {
-  const { runs, stray } = L.parse(typed()), b = page.querySelector('[data-do="paste"]'); b.disabled = !runs.length; b.textContent = stray.length && runs.length ? '노란 줄은 빼고 넣기' : '이대로 넣기';
+  const { runs, stray, changed } = L.parse(typed()), b = page.querySelector('[data-do="paste"]'); b.disabled = !runs.length; b.textContent = stray.length && runs.length ? '노란 줄은 빼고 넣기' : '이대로 넣기';
   page.querySelector('#read').replaceChildren(...[
     stray.length > 0 && h('p', { class: 'warn' }, h('b', {}, '어느 차인지 모르는 줄이에요. 위에 ‘4시30분 1호차’처럼 적어 주세요'), stray.map(s => h('span', {}, s))),
+    changed.length > 0 && h('p', { class: 'warn' }, h('b', {}, '바뀐 글이에요. 그날 이 차에 먼저 보낸 글이 있으면 함께 넣어 주세요'), changed.flatMap(c => [...c.away.map(a => c.head + '에서 빠졌어요: ' + a), ...(c.list ? [] : [c.head + ': 이 글에는 명단이 없어요'])]).map(s => h('span', {}, s))),
   ].filter(Boolean));
-  const as = L.paste(L.empty(today()), runs.length || stray.length ? runs : L.parse(EXAMPLE).runs); page.querySelector('.form ol').inert = true; page.querySelector('.form ol').className = runs.length ? '' : 'ghost'; page.querySelector('.form ol').replaceChildren(...(as ? L.sorted(as).map(r => hang(r, as)) : []));
+  const as = L.paste(L.empty(today()), typed().trim() ? runs : L.parse(EXAMPLE).runs); page.querySelector('.form ol').inert = true; page.querySelector('.form ol').className = runs.length ? '' : 'ghost'; page.querySelector('.form ol').replaceChildren(...(as ? L.sorted(as).map(r => hang(r, as)) : []));
 }
 const EXAMPLE = '4시30분 1호차\n누리(101동엄마)\n다솔(태권도)\n가온(정문)', EXAMPLE_DAY = () => L.paste(L.empty(today()), L.parse(EXAMPLE).runs);
 const VIEW = { day: drawDay, start: drawStart, other: drawOther, paste: drawPaste };
@@ -242,8 +245,8 @@ page.addEventListener('click', e => {
   if (last && b.dataset.do !== 'later' && tap.at - last.at < (last.act === 'copy' ? 900 : 450) && Math.hypot(tap.x - last.x, tap.y - last.y) < 30) return;
   last = tap; ACTS[b.dataset.do](b.dataset.a == null ? undefined : JSON.parse(b.dataset.a));
 });
-page.addEventListener('paste', e => {                                          // one text behind the other: each begins on a line of its own
-  const box = e.target, text = e.clipboardData?.getData('text'); if (box.id !== 'text' || !text) return; e.preventDefault();
+page.addEventListener('paste', e => {                                          // one text behind the other: each begins on a line of its own. A piece of a line goes where she put the finger
+  const box = e.target, text = e.clipboardData?.getData('text'); if (box.id !== 'text' || !text || !(/\n/.test(text.trim()) || L.isHead(text.trim()))) return; e.preventDefault();
   const { value, selectionStart: from, selectionEnd: to } = box, before = from && value[from - 1] !== '\n' ? '\n' : '', after = to < value.length && value[to] !== '\n' ? '\n' : '';
   box.setRangeText(before + text + after, from, to, 'end'); box.dispatchEvent(new Event('input', { bubbles: true }));
 });

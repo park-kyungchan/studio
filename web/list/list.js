@@ -8,20 +8,25 @@ export const KEY = 'studio-list/', DRAFT = 'studio-list-draft', BROKEN = 'studio
 // ---- her text: a line with a time and a van is a heading, every other line is one kid, nothing is dropped without being named
 const clean = s => String(s ?? '').normalize('NFC').replace(/[\u200b\u200e\u200f\u2060\ufeff]/g, '').trim();
 const FROM_PC = /^\[[^\]]+\] \[(?:오전|오후) \d{1,2}:\d\d\] ?/;               // what KakaoTalk on a PC puts before each message
-const NOBODY = '(타는 아이 없어요)', OURS = /^(?:\[(?:늦게 )?바뀜\]|❌|⭕|✏️|⏰|⛔|↕️|\(타는 아이 없어요\)|-{5,})/u;     // what textOf() wrote on top of an earlier text
+const NOBODY = '(타는 아이 없어요)', OURS = /^(?:\[(?:늦게 )?바뀜\]|❌|⭕|✏️|⏰|⛔|↕️|\(타는 아이 없어요\)|-{5,})/u, TOP = /^\[(?:늦게 )?바뀜\]\s*(.+)/, GONE = /^❌ 빠짐:\s*(.+)/u;     // what textOf() wrote on top of an earlier text
 const TIME = /(\d{1,2})(?:\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?|:(\d\d))/, HALF_HEAD = line => /\d\s*호차/.test(line) && !/[(（]/.test(line);
 export const isHead = line => line.length <= 20 && !/[(（]/.test(line) && TIME.test(line) && (/\d\s*호/.test(line) || !clean(line.replace(TIME, '')));
 // two texts pasted one behind the other without a line break: 가온(정문)5시 2호차 is a child and the heading of the next van
 const apiece = raw => { const m = /^(.*[)）])(\d[^()（）]*)$/.exec(raw); return m && isHead(clean(m[2])) && van(m[2]) ? [m[1], m[2]] : [raw]; };
-// -> { runs: [{ head, lines }], stray: [line] }; stray: lines above the first heading, or under one whose time cannot be read: nobody knows their van
+// -> { runs: [{ head, lines, away? }], stray: [line], changed: [{ head, away, list }] }; stray: lines above the first heading, or under one whose time cannot be read: nobody knows their van
+//   away     only in a correction of this page: whoever its top says was taken out. A correction comes behind the plain text of its van, however she pasted them
+//   changed  corrections without the plain text of that van: what was changed before them nobody can read here. list: false, its van has no list at all (it did not go)
 export function parse(text) {
-  const runs = [], stray = []; let run = null;
+  const runs = [], stray = [], tops = []; let run = null;
   for (const raw of String(text ?? '').split(/\r\n|[\n\r\u2028\u2029]/).flatMap(apiece)) {
     let line = clean(raw); if (FROM_PC.test(line)) { run = null; line = clean(line.replace(FROM_PC, '')); }
+    const [, head] = TOP.exec(line) ?? [], [, gone] = GONE.exec(line) ?? [];
+    if (head) tops.push({ head, away: [], open: true }); else if (gone) (tops.at(-1)?.away ?? stray).push(gone); else if (/^⛔/.test(line) && tops.length) tops.at(-1).open = false;
     if (!line || OURS.test(line)) continue;
-    if (isHead(line)) runs.push(run = { head: line, lines: [] }); else { if (HALF_HEAD(line)) run = null; (run ? run.lines : stray).push(line); }
+    if (isHead(line)) { const top = tops.find(t => t.open && sameRun(t.head, line)); runs.push(run = { head: line, lines: [], ...(top && { away: top.away }) }); if (top) top.open = false; } else { if (HALF_HEAD(line)) run = null; (run ? run.lines : stray).push(line); }
   }
-  return { runs, stray };
+  const of = (t, plain) => runs.some(r => sameRun(r.head, t.head) && !(plain && r.away));
+  return { runs: runs.sort((a, b) => !!a.away - !!b.away), stray, changed: tops.filter(t => !of(t, true)).map(t => ({ head: t.head, away: t.away, list: of(t) })) };
 }
 // minutes after midnight; the vans go from noon to the evening, so 1 to 7 is the afternoon. null: no time in it
 export function minutes(head) { const m = TIME.exec(head); return m && (m[1] % 12 + (m[1] % 12 < 8 ? 12 : 0)) * 60 + (m[3] ? 30 : +(m[2] ?? m[4] ?? 0)); }
@@ -86,7 +91,8 @@ export const edit = (day, id, text, away) => clean(text) && clean(text) !== day.
 }) : null;
 export const head = (day, id, text) => isHead(clean(text)) ? change(day, '차 시각', d => { d.runs.find(r => r.id === id).head = clean(text); }) : null;
 export const stop = (day, id, off) => change(day, day.runs.find(r => r.id === id).head + (off ? ' 안 가요' : ' 다시 가요'), d => { d.runs.find(r => r.id === id).off = off; });
-// The texts she pasted. A run that is here already takes the new text; whoever stood in it and is not in the text is lost until she decides
+// The texts she pasted. A run that is here already takes the new text; whoever stood in it and is not in the text is lost until she decides;
+// so is whoever the top of a correction names and no pasted list holds, and the usual list keeps that child
 export const paste = (day, runs) => runs.length ? change(day, '글 붙여 넣기', d => {
   for (const { head, lines } of runs) {
     let run = d.runs.find(r => sameRun(r.head, head)); const fresh = !run; if (fresh) d.runs.push(run = { id: d.next++, head, off: false, kids: [] });
@@ -98,6 +104,10 @@ export const paste = (day, runs) => runs.length ? change(day, '글 붙여 넣기
       if (again) { d.kids[again].text = text; ride(d, again); put(d, again, run.id); } else born(d, text, run.id);
     }
     if (fresh && !d.from) d.base.push(whole(d, run));
+  }
+  for (const { head, away = [] } of runs) for (const line of away) {
+    const [text, to] = line.split(' → '), run = d.runs.find(r => sameRun(r.head, head)); if ((to ? Object.values(d.kids) : run.kids.map(id => d.kids[id])).some(k => k.text === text)) continue;
+    const id = born(d, text, run.id, null, 'lost'); if (!d.from) d.base.find(r => r.id === run.id)?.kids.push([id, text]);
   }
 }) : null;
 
