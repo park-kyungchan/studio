@@ -1,11 +1,11 @@
 // Written by web/make/list-kept.mjs. Do not edit: run it again.
 self.KEPT = {
- "version": "de50ea916637",
+ "version": "52c99454ab5e",
  "files": {
   "index.html": "edc8ec7c7672484617d3ebbd476d57be1129c5a65357d6e39232f338d04afbaf",
-  "page.js": "876f3dd1d564590c9c81a8a8d637deb157c5ecfb6af94a81e37ef5035f64a3a8",
-  "list.css": "9a54b3508755a01da59033b19ab9c36754c7d7ee82cbc8dc59298d08973e1e6d",
-  "list.js": "3c1951e9900b151177516e0e85658c6170373056a6aa28482359cab1485be9b0",
+  "page.js": "9843ecb6cd046ac899572ce189cd5e1afe72ad36e53ed8d1e9dc66a7eb92bdcf",
+  "list.css": "e9e97af0fe44d1d99d1bfc3a7cc3d2f815fe3ead0af2978ee3c8d6663b455d44",
+  "list.js": "a89bdc68279f1aefa9dd36a3877230f667c45547a107ec701875a6ae273a8636",
   "door.js": "151ec7d582c55fb9838bf387b0bc22818970eb3ac4a7850a119ffda6547a74db",
   "list.webmanifest": "d637f72a6039d79972768186f607ecf872160aa34fb16e2bc1e53e520de30cf6",
   "icon-192.png": "dc27dd77e67c67f742d7b9d9c606fd5437914209d99da0aeb0d64bf7bd838969",
