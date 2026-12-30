@@ -34,8 +34,15 @@ def _sha256(data):
 
 def _write_kept(folder, files_map, version="testversion1"):
     text = (
-        "// test kept.js\n"
-        "self.KEPT = " + json.dumps({"version": version, "files": files_map}, indent=1) + ";\n"
+        "// Written by web/make/list-kept.mjs. Do not edit: run it again.\n"
+        "self.KEPT = "
+        + json.dumps(
+            {"version": version, "files": files_map},
+            indent=1,
+            separators=(",", ": "),
+            ensure_ascii=False,
+        )
+        + ";\n"
     )
     (folder / "kept.js").write_text(text, encoding="utf-8")
 
@@ -174,23 +181,66 @@ class ListPublicTests(unittest.TestCase):
             self.assertEqual(os.listdir(dst), ["keep.txt"])
             self.assertEqual(marker.read_text(encoding="utf-8"), "unchanged")
 
-    def test_accepts_earlier_six_file_set(self):
+    def test_refuses_name_missing_from_kept_js(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = self._copy_web_list(tmp)
             dst = Path(tmp) / "public"
-            omitted = ("door.js", "list.webmanifest", "icon-192.png", "icon-512.png")
             meta = _read_kept(src)
-            for name in omitted:
-                (src / name).unlink()
-                meta["files"].pop(name, None)
-            _write_kept(src, meta["files"], "olderversion")
+            meta["files"].pop("door.js")
+            _write_kept(src, meta["files"], meta["version"])
             done = _run(src, dst)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            expected = set(EXPECTED_TEN) - set(omitted)
-            self.assertEqual(set(os.listdir(dst)), expected)
-            for name in expected:
-                self.assertEqual((dst / name).read_bytes(), (src / name).read_bytes(), name)
-            self.assertEqual(done.stdout.strip().splitlines()[-1], "version olderversion")
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("door.js", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_code_after_object_in_kept_js(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            kept = src / "kept.js"
+            kept.write_text(kept.read_text(encoding="utf-8") + "self.EXTRA = 1;\n", encoding="utf-8")
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("kept.js", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_policy_in_comment_beside_weaker_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            html = (src / "index.html").read_text(encoding="utf-8")
+            m = re.search(r'<meta http-equiv="Content-Security-Policy"[^>]*>', html)
+            self.assertIsNotNone(m)
+            replaced = (
+                f"<!-- {m.group(0)} -->\n"
+                '<meta http-equiv="Content-Security-Policy" content="default-src *">'
+            )
+            (src / "index.html").write_text(html.replace(m.group(0), replaced, 1), encoding="utf-8")
+            meta = _read_kept(src)
+            meta["files"]["index.html"] = _sha256((src / "index.html").read_bytes())
+            _write_kept(src, meta["files"], meta["version"])
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("index.html", done.stderr)
+            self.assertFalse(dst.exists())
+
+    def test_refuses_non_utf8_index_html(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._copy_web_list(tmp)
+            dst = Path(tmp) / "public"
+            html_bytes = (src / "index.html").read_bytes() + b"\xff"
+            (src / "index.html").write_bytes(html_bytes)
+            meta = _read_kept(src)
+            meta["files"]["index.html"] = _sha256(html_bytes)
+            _write_kept(src, meta["files"], meta["version"])
+            done = _run(src, dst)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertIn("index.html", done.stderr)
+            self.assertFalse(dst.exists())
 
 
 class ListPublishWorkflowTests(unittest.TestCase):
