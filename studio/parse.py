@@ -148,7 +148,8 @@ def _inspect_exif(path: Path, ext: str) -> tuple[str | None, str]:
     while pos + 4 <= len(data) and data[pos] == 0xFF:
         if (mk := data[pos + 1]) in (0xD9, 0xDA): done_scan = True; break
         if (sl := struct.unpack(">H", data[pos + 2:pos + 4])[0]) < 2: break
-        if mk == 0xE1 and (seg := data[pos + 4:pos + 2 + sl]).startswith(b"Exif\x00\x00") and len(tf := seg[6:]) >= 8 and tf[:2] in (b"II", b"MM"):
+        if mk == 0xE1 and (seg := data[pos + 4:pos + 2 + sl]).startswith(b"Exif\x00\x00"):
+            if len(tf := seg[6:]) < 8 or tf[:2] not in (b"II", b"MM"): break  # damaged record: unchecked, never "absent"
             e = "<" if tf[:2] == b"II" else ">"; off = struct.unpack(e + "I", tf[4:8])[0]
             if 8 <= off <= len(tf) - 2 and off + 2 + struct.unpack(e + "H", tf[off:off + 2])[0] * 12 <= len(tf):
                 done_scan = True; es = ifd(tf, e, off); exo = next((v for t, _, _, v in es if t == 0x8769), None)
@@ -189,7 +190,7 @@ def _collect_lines(text: str, mt: int) -> tuple[str, int, bool]:
         if chs + add_ch > mt: trunc = True; break
         out_lines.append(ln); chs += add_ch; last_line = lno
     return "\n".join(out_lines), last_line, trunc
-_THOUSANDS_L, _THOUSANDS_R = re.compile(r"(?<!\d)\d{1,3}$"), re.compile(r"\d{3}")
+_THOUSANDS_L, _THOUSANDS_R = re.compile(r"(?<!\d)\d{1,3}$"), re.compile(r"\d{3}(?!\d)")
 def _csv_rows_quoted(text: str, sep: str = ","):
     i, n, row = 0, len(text), []
     while i < n:
@@ -221,7 +222,7 @@ def _detect_csv_sep(text: str) -> str | None:
     for row in _csv_rows_quoted(text, ","):
         if not any(v.strip() for v, _ in row): continue
         # A first record without an amount (a header, "학년,점수") proves the comma; "김가나 185,000" does not.
-        amount = any(not q1 and _THOUSANDS_L.search(v1) and _THOUSANDS_R.fullmatch(v2) for (v1, q1), (v2, _) in zip(row, row[1:]))
+        amount = any(not q1 and _THOUSANDS_L.search(v1) and _THOUSANDS_R.match(v2) for (v1, q1), (v2, _) in zip(row, row[1:]))
         return None if amount else ","
     return None
 def _child_parse(path: Path, ext: str, stem: str, fp, sep: str | None = None):

@@ -2187,4 +2187,40 @@ class StudioUnitCaseTests(unittest.TestCase):
         for d in (dest_root.parent, dest_root, dest_root / "a", dest_root / "a" / "b"):
             self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700, d)
         self.assertEqual(stat.S_IMODE(os.stat(dest_root / "a" / "b" / "ok.txt").st_mode), 0o600)
+
+    def test_case30_amount_with_unit_is_asked_and_damaged_exif_is_unchecked(self):
+        # README guarantee 5: an unquoted amount with a unit never proves the comma
+        for name, txt, want in (
+            ("won", "김가나 185,000원\n이다라 92,500원\n", None),
+            ("count", "연필 185,000개\n공책 92,500개\n", None),
+            ("won_after_comma", "김가나,185,000원\n이다라,92,500원\n", None),
+            ("trailing_space", "김가나 185,000 \n이다라 92,500 \n", None),
+            ("header_quoted_won", '이름,금액\n김가나,"185,000원"\n', ","),
+            ("headless_quoted_won", '김가나,"185,000원"\n이다라,"92,500원"\n', ","),
+            ("header_proves_comma", "학년,점수\n3,100점\n", ","),
+            ("four_digits_right", "김가나 1,2345원\n이다라 1,2345원\n", ","),
+        ):
+            self.assertEqual(parsemod._detect_csv_sep(txt), want, name)
+
+        for unit in ("원", "개"):
+            lines = [f"가나다 185,000{unit}", f"라마바 92,500{unit}"]
+            p = self.tmp / f"unit_{unit}.csv"
+            p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            evs = _parse_events(p, ".csv", p.stem)
+            self.assertEqual(len(evs), 1, unit)
+            self.assertEqual(evs[0]["kind"], "csv", unit)
+            self.assertTrue(evs[0]["read_status"].startswith("partial"), unit)
+            self.assertEqual(evs[0]["meta"]["reason"], "구분 기호를 사람이 정해야 함: intake --sep", unit)
+            conn = _RowStubConn([], texts=[(p.name, "csv", evs[0]["extracted_text"])])
+            self.assertEqual([r["text"] for r in lookmod.load_rows(conn, "1", p.name)["rows"]], lines, unit)
+
+        # README guarantee 6: a damaged EXIF record is unchecked; a photo without one is absent
+        pic, tail = self.tmp / "damaged.jpg", b"\xff\xda\x00\x02"
+        for tf in (b"", b"II*\x00", b"XX*\x00\x08\x00\x00\x00\x00\x00"):
+            seg = b"Exif\x00\x00" + tf
+            pic.write_bytes(b"\xff\xd8\xff\xe1" + struct.pack(">H", len(seg) + 2) + seg + tail)
+            self.assertEqual(parsemod._inspect_exif(pic, ".jpg"), (None, "unchecked"), tf)
+        pic.write_bytes(b"\xff\xd8" + tail)
+        self.assertEqual(parsemod._inspect_exif(pic, ".jpg"), (None, "absent"))
+
 if __name__ == "__main__": unittest.main()
